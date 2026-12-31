@@ -1,5 +1,6 @@
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use bad_econ_core::Device;
+use bad_econ_diagnostics::{Database, Report, duckdb};
 use bad_econ_domain::{
     ActorKind, ColumnIndex, Detail, Economy, Experiment, Field, Good, GroupTarget, Scenario,
     StateColumn, enterprise::ExpansionPolicy, labor::UnionStanding,
@@ -7,16 +8,14 @@ use bad_econ_domain::{
 use bad_econ_simulation::Simulation;
 use std::{
     fmt::{self, Display, Formatter},
-    fs,
     io::{BufWriter, Write},
     ops::Range,
-    path::{Path, PathBuf},
-    process::{Child, ChildStdin, Command, Stdio},
+    path::Path,
+    process::{Child, ChildStdin, Stdio},
 };
 
 const SNAPSHOT_DAYS: u32 = 5;
 const DISTRICTS: u32 = 4;
-const SETUP: &str = include_str!("decisions.sql");
 
 const BOUGHT: [Good; 8] = [
     Good::Bread,
@@ -109,7 +108,6 @@ pub struct Survey {
     pub detail: Detail,
     pub days: u32,
     pub seeds: Vec<u64>,
-    pub output: PathBuf,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -421,14 +419,15 @@ impl Sheet {
             .map(|column| format!("'{column}': '{}'", Self::kind(column)))
             .collect::<Vec<_>>()
             .join(", ");
-        let sheet = folder.join(format!("{}-{seed}.parquet", self.name()));
+        let sheet = format!("{}-{seed}.parquet", self.name());
         let query = format!(
             "SET preserve_insertion_order = false; COPY (SELECT {seed}::BIGINT AS seed, * FROM \
              read_csv('/dev/stdin', header = false, auto_detect = false, columns = {{{columns}}})) \
              TO '{}' (FORMAT parquet, COMPRESSION zstd)",
-            sheet.display()
+            sheet
         );
         let mut duckdb = duckdb()
+            .current_dir(folder)
             .args(["-c", &query])
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -440,17 +439,6 @@ impl Sheet {
             lines: BufWriter::with_capacity(1 << 20, lines),
         })
     }
-}
-
-fn duckdb() -> Command {
-    Command::new("duckdb")
-}
-
-fn finished(status: std::process::ExitStatus) -> Result<()> {
-    status
-        .success()
-        .then_some(())
-        .ok_or_else(|| anyhow!("DuckDB stopped with {status}"))
 }
 
 impl Page {
@@ -473,7 +461,11 @@ impl Page {
     fn close(mut self) -> Result<()> {
         self.lines.flush()?;
         drop(self.lines);
-        finished(self.duckdb.wait()?)
+        let status = self.duckdb.wait()?;
+        status
+            .success()
+            .then_some(())
+            .with_context(|| format!("DuckDB stopped with {status}"))
     }
 }
 
@@ -532,22 +524,23 @@ impl Book {
 }
 
 impl Survey {
-    pub fn record(&self, device: &Device) -> Result<()> {
-        let folder = self.output.with_extension("sheets");
-        fs::create_dir_all(&folder)?;
+    pub fn record(&self, device: &Device, database: &Database) -> Result<()> {
+        let run = database.begin(Report::Decisions)?;
         self.seeds.iter().try_for_each(|&seed| {
             eprintln!("recording seed {seed}");
-            self.world(seed, device, &folder)
+            self.world(seed, device, run.folder())
         })?;
-        let opened = duckdb()
-            .arg(fs::canonicalize(&folder)?.with_extension("duckdb.new"))
-            .args(["-c", SETUP])
-            .current_dir(&folder)
-            .stdout(Stdio::null())
-            .status()?;
-        finished(opened)?;
-        fs::rename(folder.with_extension("duckdb.new"), &self.output)?;
-        Ok(fs::remove_dir_all(&folder)?)
+        run.finish(&serde_json::json!({
+            "people": self.people,
+            "days": self.days,
+            "seeds": self.seeds,
+            "groups": self.detail.people,
+            "firm_groups": self.detail.firms,
+            "order_groups": self.detail.orders,
+            "device": device.name,
+            "workgroup": device.workgroup()
+        }))?;
+        Ok(())
     }
 
     fn world(&self, seed: u64, device: &Device, folder: &Path) -> Result<()> {

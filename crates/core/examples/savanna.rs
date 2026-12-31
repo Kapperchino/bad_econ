@@ -218,9 +218,15 @@ fn main() -> Result<()> {
         );
         Ok(())
     })?;
-    println!(
-        "{patches} patches: {:.1} days/s",
-        300.0 / started.elapsed().as_secs_f64()
-    );
+    let elapsed = started.elapsed().as_secs_f64();
+    bad_econ_diagnostics::Throughput {
+        device: &world.device.name,
+        workgroup: world.device.workgroup(),
+        workload: "savanna",
+        rows: patches,
+        milliseconds: &[elapsed * 1000.0 / f64::from(300)],
+    }
+    .record()?;
+    println!("{patches} patches: {:.1} days/s", 300.0 / elapsed);
     Ok(())
 }

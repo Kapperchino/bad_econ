@@ -4,6 +4,7 @@ mod replay;
 use anyhow::{Context, Result};
 use bad_econ::{
     decisions::Survey,
+    diagnostics::{Report as Data, Stream},
     parity::{Plan, Report},
     query::{self, Answer, Trait},
 };
@@ -55,15 +56,29 @@ enum Command {
     #[command(about = "Print the scenario configuration")]
     Scenario(ExportArgs),
     #[command(about = "Print the compiled day schedule and the reason for each step")]
-    ExplainSchedule(ScenarioArgs),
+    ExplainSchedule {
+        #[command(flatten)]
+        scenario: ScenarioArgs,
+        #[command(flatten)]
+        diagnostics: bad_econ::cli::Diagnostics,
+    },
     #[command(about = "Record chosen days closely and report faults, changes and timings")]
     Debug(DebugArgs),
     #[command(about = "Show where a day goes on the GPU and the CPU, and what the GPU waits for")]
     Profile(ProfileArgs),
-    #[command(about = "Collect a portable profile, optionally under a native GPU profiler")]
+    #[command(about = "Record a profile under a native GPU profiler")]
     Capture(capture::CaptureArgs),
-    #[command(about = "Find the first stage where two recordings made with --contents differ")]
+    #[command(
+        about = "Find the first stage where two DuckDB run IDs recorded with --contents differ"
+    )]
     Compare(CompareArgs),
+    #[command(about = "Export a recorded DuckDB timeline for Perfetto")]
+    ExportTimeline {
+        #[arg(long)]
+        database: Option<PathBuf>,
+        run_id: u64,
+        output: PathBuf,
+    },
     #[command(about = "List the tables and columns that --watch can name")]
     Tables(ScenarioArgs),
     #[command(about = "Measure startup and daily throughput")]
@@ -161,6 +176,8 @@ struct ScenarioArgs {
 #[derive(Args)]
 struct RunArgs {
     #[command(flatten)]
+    diagnostics: bad_econ::cli::Diagnostics,
+    #[command(flatten)]
     audits: Audits,
     #[arg(long, conflicts_with = "scenario")]
     restore: Option<PathBuf>,
@@ -174,10 +191,10 @@ struct RunArgs {
     checkpoint: Option<PathBuf>,
     #[arg(long, default_value_t = 0)]
     checkpoint_every: u32,
-    #[arg(long)]
-    trajectory: Option<PathBuf>,
-    #[arg(long)]
-    network: Option<PathBuf>,
+    #[arg(long, help = "Store daily observations in DuckDB")]
+    trajectory: bool,
+    #[arg(long, help = "Store trade network samples in DuckDB")]
+    network: bool,
     #[arg(long, default_value_t = 7)]
     structure_every: u32,
     #[arg(long)]
@@ -186,6 +203,8 @@ struct RunArgs {
 
 #[derive(Args)]
 struct DebugArgs {
+    #[command(flatten)]
+    diagnostics: bad_econ::cli::Diagnostics,
     #[arg(long, conflicts_with = "scenario")]
     restore: Option<PathBuf>,
     #[command(flatten)]
@@ -207,17 +226,14 @@ struct DebugArgs {
         help = "Fingerprint what each launch writes, so that recordings can be compared"
     )]
     contents: bool,
-    #[arg(
-        long,
-        help = "Time each launch on the GPU and save a timeline for ui.perfetto.dev"
-    )]
-    timeline: Option<PathBuf>,
-    #[arg(long, help = "Save the whole recording as JSON")]
-    recording: Option<PathBuf>,
+    #[arg(long, help = "Time each launch separately for the recorded timeline")]
+    timed: bool,
 }
 
 #[derive(Args)]
 struct ProfileArgs {
+    #[command(flatten)]
+    diagnostics: bad_econ::cli::Diagnostics,
     #[command(flatten)]
     audits: Audits,
     #[arg(long, conflicts_with = "scenario")]
@@ -234,19 +250,19 @@ struct ProfileArgs {
     days: NonZeroU32,
     #[arg(long, default_value_t = 64)]
     workgroup: u32,
-    #[arg(long, help = "Save the days as a timeline for ui.perfetto.dev")]
-    timeline: Option<PathBuf>,
     #[arg(
         long,
-        help = "Save GPU batches, host queue calls, transfers and per-system timings as JSON"
+        help = "Record static operations and memory sites for each source line"
     )]
-    submissions: Option<PathBuf>,
+    sources: bool,
 }
 
 #[derive(Args)]
 struct CompareArgs {
-    left: PathBuf,
-    right: PathBuf,
+    #[command(flatten)]
+    diagnostics: bad_econ::cli::Diagnostics,
+    left: u64,
+    right: u64,
 }
 
 #[derive(Args)]
@@ -259,6 +275,8 @@ struct ExportArgs {
 
 #[derive(Args)]
 struct BenchmarkArgs {
+    #[command(flatten)]
+    diagnostics: bad_econ::cli::Diagnostics,
     #[command(flatten)]
     audits: Audits,
     #[arg(long, conflicts_with_all = ["scenario", "sizes"])]
@@ -284,8 +302,6 @@ struct BenchmarkArgs {
         help = "Report each system's launches, or also its GPU time, which slows the run"
     )]
     meter: Meter,
-    #[arg(long)]
-    output: Option<PathBuf>,
 }
 
 #[derive(Args, Clone, Copy, Default)]
@@ -316,6 +332,8 @@ impl Audits {
 
 #[derive(Args)]
 struct ParityArgs {
+    #[command(flatten)]
+    diagnostics: bad_econ::cli::Diagnostics,
     #[arg(long, default_value_t = 100_000)]
     people: u32,
     #[arg(
@@ -375,11 +393,9 @@ struct ParityArgs {
     experiment: Experiment,
     #[arg(
         long,
-        help = "An earlier report; fails if a headline gap has grown since"
+        help = "Compare against this parity run ID and fail on a headline regression"
     )]
-    against: Option<PathBuf>,
-    #[arg(long, help = "Save the report as JSON")]
-    output: Option<PathBuf>,
+    against: Option<u64>,
 }
 
 #[derive(Args)]
@@ -436,12 +452,8 @@ struct DecisionsArgs {
         help = "Seeds to record; a pattern that holds in several is not chance"
     )]
     seeds: Vec<u64>,
-    #[arg(
-        long,
-        default_value = "target/decisions.duckdb",
-        help = "Where to save the database"
-    )]
-    output: PathBuf,
+    #[command(flatten)]
+    diagnostics: bad_econ::cli::Diagnostics,
 }
 
 impl DecisionsArgs {
@@ -454,9 +466,11 @@ impl DecisionsArgs {
             },
             days: self.days,
             seeds: self.seeds,
-            output: self.output,
         }
-        .record(&Device::headless(DEFAULT_WORKGROUP)?)
+        .record(
+            &Device::headless(DEFAULT_WORKGROUP)?,
+            &self.diagnostics.db(),
+        )
     }
 }
 
@@ -646,15 +660,37 @@ fn main() -> Result<()> {
         Command::Scenario(args) => {
             write_output(args.output.as_deref(), args.scenario.scenario()?.config())
         }
-        Command::ExplainSchedule(args) => {
-            let simulation = Simulation::new(args.scenario()?, Device::headless(64)?)?;
-            print!("{}", simulation.explain_schedule());
-            Ok(())
+        Command::ExplainSchedule {
+            scenario,
+            diagnostics,
+        } => {
+            let simulation = Simulation::new(scenario.scenario()?, Device::headless(64)?)?;
+            let plan = simulation.explain_schedule();
+            print!("{plan}");
+            diagnostics.record(
+                Data::Schedule,
+                &serde_json::json!({
+                    "device": simulation.device().name,
+                    "workgroup": simulation.device().workgroup(),
+                    "scenario_hash": simulation.scenario().fingerprint()?,
+                    "schedule": plan.lines().collect::<Vec<_>>()
+                }),
+            )
         }
         Command::Debug(args) => args.debug(),
         Command::Profile(args) => args.profile(),
         Command::Capture(args) => args.run(),
         Command::Compare(args) => args.compare(),
+        Command::ExportTimeline {
+            database,
+            run_id,
+            output,
+        } => bad_econ::cli::Diagnostics {
+            database,
+            label: None,
+        }
+        .db()
+        .export_timeline(run_id, &output),
         Command::Tables(args) => {
             let simulation = Simulation::new(args.scenario()?, Device::headless(64)?)?;
             print!("{}", simulation.inventory());
@@ -779,9 +815,9 @@ impl DebugArgs {
             true => Lens::default().contents(),
             false => Lens::default(),
         };
-        let lens = match self.timeline {
-            Some(_) => lens.timed(),
-            None => lens,
+        let lens = match self.timed {
+            true => lens.timed(),
+            false => lens,
         };
         self.watches
             .iter()
@@ -795,30 +831,34 @@ impl DebugArgs {
         (0..self.skip).try_for_each(|_| simulation.advance())?;
         let recording = simulation.record(self.lens(), self.days)?;
         print!("{recording}");
-        save_json(self.timeline.as_deref(), &recording.timeline())?;
-        save_json(self.recording.as_deref(), &recording)
+        self.diagnostics
+            .trace(Data::Debug, &recording, &recording.timeline())
     }
 }
 
 impl ProfileArgs {
     fn profile(self) -> Result<()> {
+        if self.sources {
+            bad_econ_core::system::RuleSource::enable();
+        }
         let start = Start::of(self.restore.as_deref(), &self.scenario)?;
         let mut simulation = start.simulation(Device::headless(self.workgroup)?)?;
         (0..self.skip)
             .try_for_each(|_| simulation.advance_with(self.audits.on(simulation.day() + 1)))?;
         let profile = simulation.profile_with(self.days.get(), |day| self.audits.on(day))?;
-        if let Some(path) = &self.submissions {
-            write_output(Some(path), &profile.submissions(simulation.device()))?;
-        }
         print!("{profile}");
-        save_json(self.timeline.as_deref(), &profile.timeline())
+        self.diagnostics.trace(
+            Data::Profile,
+            &profile.submissions(simulation.device()),
+            &profile.timeline(),
+        )
     }
 }
 
 impl CompareArgs {
     fn compare(&self) -> Result<()> {
-        let left: Recording = read_json(&self.left)?;
-        let right: Recording = read_json(&self.right)?;
+        let left: Recording = self.diagnostics.read(self.left, Data::Debug)?;
+        let right: Recording = self.diagnostics.read(self.right, Data::Debug)?;
         match left.divergence(&right)? {
             Some(divergence) => println!("{divergence}"),
             None => println!("the recordings are the same"),
@@ -827,13 +867,22 @@ impl CompareArgs {
     }
 }
 
-fn explain_failure(simulation: &mut Simulation, finished: u32) {
+fn explain_failure(
+    simulation: &mut Simulation,
+    finished: u32,
+    diagnostics: &bad_econ::cli::Diagnostics,
+) {
     let replayed = simulation
         .device()
         .sync()
         .and_then(|()| simulation.investigate());
     match replayed {
-        Ok(recording) => eprint!("replaying the failed day: {recording}"),
+        Ok(recording) => {
+            eprint!("replaying the failed day: {recording}");
+            if let Err(error) = diagnostics.trace(Data::Debug, &recording, &recording.timeline()) {
+                eprintln!("Could not save the failure in DuckDB. {error:#}");
+            }
+        }
         Err(_) => eprintln!(
             "the GPU stopped answering on day {}; run `debug --skip {finished}` with the same \
              scenario options to find the launch responsible",
@@ -848,12 +897,26 @@ impl RunArgs {
         let startup = Instant::now();
         let mut simulation = launch.simulation(Device::headless(self.workgroup)?)?;
         let startup_seconds = startup.elapsed().as_secs_f64();
-        let mut trajectory = create(self.trajectory.as_deref())?;
-        let mut network = create(self.network.as_deref())?
-            .map(|writer| {
-                NetworkReport::new(&simulation, self.structure_every).map(|report| (writer, report))
-            })
+        let db = self.diagnostics.db();
+        let sampled = self.trajectory || self.network;
+        let requested = self.diagnostics.database.is_some()
+            || self.diagnostics.label.is_some()
+            || std::env::var_os("BAD_ECON_DATABASE").is_some();
+        let run = (sampled || requested)
+            .then(|| db.begin(Data::Run))
             .transpose()?;
+        let mut trajectory = run
+            .as_ref()
+            .filter(|_| self.trajectory)
+            .map(|r| r.stream(Stream::Trajectory))
+            .transpose()?;
+        let mut network = match &run {
+            Some(run) if self.network => Some((
+                run.stream(Stream::Network)?,
+                NetworkReport::new(&simulation, self.structure_every)?,
+            )),
+            _ => None,
+        };
         let start = Instant::now();
         (0..self.days).try_for_each(|finished| -> Result<()> {
             let day = simulation.day() + 1;
@@ -865,7 +928,7 @@ impl RunArgs {
             };
             let advanced = simulation.advance_with(audit);
             if advanced.is_err() {
-                explain_failure(&mut simulation, finished);
+                explain_failure(&mut simulation, finished, &self.diagnostics);
             }
             advanced?;
             match simulation.current_snapshot() {
@@ -893,28 +956,31 @@ impl RunArgs {
             }
         })?;
         let property = simulation.property_snapshot()?;
-        write_output(
-            self.output.as_deref(),
-            &RunReport {
-                property,
-                backend: &simulation.device().name,
-                startup_seconds,
-                seconds: start.elapsed().as_secs_f64(),
-                snapshot: &simulation.snapshot,
-                opening: simulation.scenario().opening_totals(),
-                last_day_phases: &simulation.timings,
-                readback_bytes: simulation.readback_bytes(),
-                memory: simulation.memory_usage(),
-                memory_budget_bytes: simulation.device().memory_budget.bytes(),
-                memory_budget: &simulation.device().memory_budget,
-            },
-        )?;
+        let report = RunReport {
+            property,
+            backend: &simulation.device().name,
+            startup_seconds,
+            seconds: start.elapsed().as_secs_f64(),
+            snapshot: &simulation.snapshot,
+            opening: simulation.scenario().opening_totals(),
+            last_day_phases: &simulation.timings,
+            readback_bytes: simulation.readback_bytes(),
+            memory: simulation.memory_usage(),
+            memory_budget_bytes: simulation.device().memory_budget.bytes(),
+            memory_budget: &simulation.device().memory_budget,
+        };
+        drop(trajectory);
+        drop(network);
+        if let Some(run) = run {
+            run.finish(&report)?;
+        }
+        write_output(self.output.as_deref(), &report)?;
         self.save_checkpoint(&mut simulation)
     }
 
     fn save_checkpoint(&self, simulation: &mut Simulation) -> Result<()> {
         if let Some(path) = &self.checkpoint {
-            let mut file = BufWriter::new(File::create(path)?);
+            let mut file = BufWriter::new(File::create(bad_econ::cli::json_path(path)?)?);
             serde_json::to_writer(&mut file, &simulation.checkpoint()?)?;
             file.flush()?;
         }
@@ -932,14 +998,12 @@ impl BenchmarkArgs {
     }
 
     fn benchmark(&self) -> Result<()> {
-        self.workloads()
+        let reports = self
+            .workloads()
             .into_iter()
-            .try_fold(Vec::new(), |mut reports, workload| {
-                reports.push(self.measure(workload)?);
-                write_output(self.output.as_deref(), &reports)?;
-                Ok(reports)
-            })
-            .map(drop)
+            .map(|workload| self.measure(workload))
+            .collect::<Result<Vec<_>>>()?;
+        self.diagnostics.record(Data::Benchmark, &reports)
     }
 
     fn measure(&self, workload: Workload) -> Result<serde_json::Value> {
@@ -1043,8 +1107,7 @@ impl ParityArgs {
         }
         let before = self
             .against
-            .as_deref()
-            .map(read_json::<Report>)
+            .map(|id| self.diagnostics.read::<Report>(id, Data::Parity))
             .transpose()?;
         let plan = Plan {
             people: self.people,
@@ -1060,7 +1123,7 @@ impl ParityArgs {
         };
         let report = plan.compare(&Device::headless(DEFAULT_WORKGROUP)?)?;
         print!("{report}");
-        save_json(self.output.as_deref(), &report)?;
+        self.diagnostics.record(Data::Parity, &report)?;
         if let Some(limit) = self.distribution_limit {
             match report.smallest_distribution_target(limit) {
                 Some(groups) => println!(
@@ -1183,7 +1246,12 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
 }
 
 fn create(path: Option<&Path>) -> Result<Option<BufWriter<File>>> {
-    Ok(path.map(File::create).transpose()?.map(BufWriter::new))
+    Ok(path
+        .map(bad_econ::cli::json_path)
+        .transpose()?
+        .map(File::create)
+        .transpose()?
+        .map(BufWriter::new))
 }
 
 fn save_json(path: Option<&Path>, value: &impl Serialize) -> Result<()> {
@@ -1207,7 +1275,7 @@ fn write_output(path: Option<&Path>, value: &impl Serialize) -> Result<()> {
                 .filter(|parent| !parent.as_os_str().is_empty())
                 .map(std::fs::create_dir_all)
                 .transpose()?;
-            Ok(std::fs::write(path, text)?)
+            Ok(std::fs::write(bad_econ::cli::json_path(path)?, text)?)
         }
         None => {
             println!("{text}");

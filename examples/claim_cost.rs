@@ -88,6 +88,19 @@ fn main() -> Result<()> {
         }
     }
     world.check()?;
+    let observations = systems
+        .iter()
+        .zip(&times)
+        .map(|(system, elapsed)| bad_econ_diagnostics::Throughput {
+            device: &device.name,
+            workgroup: device.workgroup(),
+            workload: system.spec.name,
+            rows: ROWS,
+            milliseconds: elapsed,
+        })
+        .collect::<Vec<_>>();
+    bad_econ_diagnostics::Database::default()
+        .record(bad_econ_diagnostics::Report::Throughput, &observations)?;
     for (system, mut samples) in systems.iter().zip(times) {
         samples.sort_by(f64::total_cmp);
         println!("{} median {:.3} ms", system.spec.name, samples[SAMPLES / 2]);

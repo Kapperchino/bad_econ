@@ -16,14 +16,14 @@ impl Steps {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct ProfiledStep {
     pub name: String,
     pub launches: u64,
     pub elapsed: Duration,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Profile {
     pub days: u32,
     pub steps: Vec<ProfiledStep>,

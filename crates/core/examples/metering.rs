@@ -46,6 +46,8 @@ network!(derived,);
 network!(recount, #[every(1)]);
 
 struct Trial {
+    device: String,
+    workgroup: u32,
     sample: Box<dyn FnMut() -> Result<f64>>,
     times: Vec<f64>,
 }
@@ -77,6 +79,8 @@ macro_rules! trial {
         let totals = projection!(Network, |total| total);
         world.run(WARMUP)?;
         let mut day = WARMUP;
+        let device = world.device.name.clone();
+        let workgroup = world.device.workgroup();
         let sample = move || {
             let start = Instant::now();
             world.run(DAYS)?;
@@ -88,6 +92,8 @@ macro_rules! trial {
             Ok(elapsed.as_secs_f64() * 1000.0 / f64::from(DAYS))
         };
         Trial {
+            device,
+            workgroup,
             sample: Box::new(sample),
             times: Vec::with_capacity(SAMPLES),
         }
@@ -106,6 +112,17 @@ fn main() -> Result<()> {
             trial.measure()?;
         }
     }
+    let observations = [("inferred", &derived), ("recount", &recount)].map(|(workload, trial)| {
+        bad_econ_diagnostics::Throughput {
+            device: &trial.device,
+            workgroup: trial.workgroup,
+            workload,
+            rows: METERS,
+            milliseconds: &trial.times,
+        }
+    });
+    bad_econ_diagnostics::Database::default()
+        .record(bad_econ_diagnostics::Report::Throughput, &observations)?;
     println!("{METERS} meters, one edit per day, {SAMPLES} batches of {DAYS} days");
     println!(
         "Median with inferred changes     {:.3} ms/day",

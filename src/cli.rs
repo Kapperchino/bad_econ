@@ -1,4 +1,7 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
+use bad_econ_diagnostics::{Database, Report};
+use serde::{Serialize, de::DeserializeOwned};
+use std::path::PathBuf;
 use std::{num::NonZeroU32, ops::Range, path::Path, time::Instant};
 
 #[derive(Clone, Copy, Debug)]
@@ -21,16 +24,62 @@ impl Trials {
 }
 
 pub fn record_each<T>(
-    path: &Path,
+    diagnostics: &Diagnostics,
     sizes: &[T],
     measure: impl Fn(&T) -> Result<serde_json::Value>,
 ) -> Result<()> {
-    sizes
-        .iter()
-        .try_fold(Vec::new(), |mut reports, size| {
-            reports.push(measure(size)?);
-            std::fs::write(path, serde_json::to_vec_pretty(&reports)?)?;
-            Ok(reports)
-        })
-        .map(drop)
+    let reports = sizes.iter().map(measure).collect::<Result<Vec<_>>>()?;
+    diagnostics.record(Report::Throughput, &reports)
+}
+
+#[derive(clap::Args, Default)]
+pub struct Diagnostics {
+    #[arg(
+        long,
+        help = "Append to a DuckDB file (default target/diagnostics.duckdb)"
+    )]
+    pub database: Option<PathBuf>,
+    #[arg(long, help = "Label this run in the database")]
+    pub label: Option<String>,
+}
+
+impl Diagnostics {
+    pub fn db(&self) -> Database {
+        let path = self.database.clone().unwrap_or_else(Database::default_path);
+        Database::new(path, self.label.clone())
+    }
+
+    pub fn record(&self, kind: Report, value: &impl Serialize) -> Result<()> {
+        self.db().record(kind, value)?;
+        Ok(())
+    }
+
+    pub fn trace(
+        &self,
+        kind: Report,
+        value: &impl Serialize,
+        timeline: &impl Serialize,
+    ) -> Result<()> {
+        self.db().trace(kind, value, timeline)?;
+        Ok(())
+    }
+
+    pub fn read<T: DeserializeOwned>(&self, id: u64, kind: Report) -> Result<T> {
+        self.db().load(id, kind)
+    }
+}
+
+pub fn json_path(path: &Path) -> Result<&Path> {
+    let database = path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("duckdb"))
+        || (path.is_file() && std::fs::metadata(path)?.len() >= 12 && {
+            use std::io::Read;
+            let mut header = [0u8; 12];
+            std::fs::File::open(path)?.read_exact(&mut header)?;
+            &header[8..] == b"DUCK"
+        });
+    (!database)
+        .then_some(path)
+        .context("use --database for DuckDB and a separate path for JSON exports")
 }

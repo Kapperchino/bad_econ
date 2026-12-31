@@ -1,20 +1,23 @@
 use anyhow::{Context, Result, anyhow};
+use bad_econ::diagnostics::{Database, Stream};
 use bad_econ_domain::Good;
 use clap::Parser;
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 #[derive(Parser)]
 struct Arguments {
+    #[arg(long, default_value_os_t = Database::default_path())]
+    database: PathBuf,
     #[arg(long, default_value_t = 365)]
     from: u64,
     #[arg(long, default_value_t = 730)]
     to: u64,
-    #[arg(long, value_delimiter = ',')]
-    baseline: Vec<PathBuf>,
-    #[arg(long, value_delimiter = ',')]
-    candidate: Vec<PathBuf>,
+    #[arg(long, required = true, value_delimiter = ',')]
+    baseline: Vec<u64>,
+    #[arg(long, required = true, value_delimiter = ',')]
+    candidate: Vec<u64>,
     #[arg(
         long,
         value_delimiter = ',',
@@ -106,21 +109,19 @@ fn ratio(numerator: f64, denominator: f64) -> Option<f64> {
     (denominator > 0.0).then(|| numerator / denominator)
 }
 
-fn read(path: &Path, from: u64, to: u64) -> Result<Totals> {
-    let text =
-        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    text.lines()
-        .filter(|line| !line.is_empty())
-        .try_fold(Totals::default(), |mut totals, line| {
-            let sample = serde_json::from_str::<Value>(line)?;
-            if sample["day"]
-                .as_u64()
-                .is_some_and(|day| (from..=to).contains(&day))
-            {
-                totals.sample(&sample);
-            }
-            Ok(totals)
-        })
+fn read(db: &Database, id: u64, from: u64, to: u64) -> Result<Totals> {
+    let mut totals = Totals::default();
+    for sample in db.samples::<Value>(id, Stream::Network)? {
+        if sample["day"]
+            .as_u64()
+            .is_some_and(|day| (from..=to).contains(&day))
+        {
+            totals.sample(&sample);
+        }
+    }
+    (!totals.counts.is_empty())
+        .then_some(totals)
+        .with_context(|| format!("no network samples in run {id} between days {from} and {to}"))
 }
 
 fn metrics(totals: &Totals, goods: &[Good]) -> Vec<(String, Option<f64>)> {
@@ -209,8 +210,12 @@ fn main() -> Result<()> {
                 .ok_or_else(|| anyhow!("unknown good {name}"))
         })
         .collect::<Result<Vec<_>>>()?;
-    let load = |path: &PathBuf| -> Result<_> {
-        Ok(metrics(&read(path, arguments.from, arguments.to)?, &goods))
+    let db = Database::new(arguments.database, None);
+    let load = |&id: &u64| -> Result<_> {
+        Ok(metrics(
+            &read(&db, id, arguments.from, arguments.to)?,
+            &goods,
+        ))
     };
     let pairs = arguments
         .baseline

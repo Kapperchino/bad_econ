@@ -1,13 +1,13 @@
 # GPU performance experiments
 
-Build once with `cargo build --release --locked`. Run the examples from the repository root. On Windows the executable is `target/release/bad_econ.exe`.
+Install the [DuckDB CLI](https://duckdb.org/install/) and see the [query guide](diagnostics.md). Build once with `cargo build --release --locked`. Run the examples from the repository root. On Windows the executable is `target/release/bad_econ.exe`.
 
 See [the Metal replay](metal-replay.md) for the one-billion-person comparison and daily samples.
 
 ## Replay days 5 through 24
 
 ```sh
-target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --prime --repeat 2 --save-start target/day4.json --output target/replay.json
+target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --prime --repeat 2 --save-start target/day4.json --label replay
 ```
 
 This generates one billion people in one million population groups and saves the end of day 4. Choose a new filename for the checkpoint. Large JSON checkpoints can take several gigabytes. Omit `--save-start` to keep the start in memory only.
@@ -18,10 +18,10 @@ Generated scenarios default to two warmup days. With `--restore`, warmup default
 
 ### Check saved replays
 
-Use the first file as the reference and supply one or more other reports. This reads the existing GPU results without running the simulation again.
+Use the first run ID as the reference and supply one or more other replay IDs from the same database. Replace the example IDs with those printed by your builds. This reads the existing GPU results without running the simulation again.
 
 ```sh
-target/release/bad_econ compare-replays target/baseline.json target/guarded.json target/metal-verified.json
+target/release/bad_econ compare-replays 1 2 3
 ```
 
 The command checks every trial, including those in the reference. The scenario, workgroup size, arithmetic, policy table, hash version and starting state must match. It then compares days, audit modes, phase order, event counts, frontier depths and final state hashes. A mismatch exits with an error and identifies the first difference in the recorded data. Replays contain hashes at the two ends of the window. If only the final hashes differ, shorter windows can narrow the divergence to a particular day.
@@ -41,15 +41,15 @@ Wait for the JSON line containing `ready`. Send a JSON object per line on standa
 {"days":20,"workgroup":128,"repeat":2}
 ```
 
-Each response is one JSON line. An empty object uses the command defaults. A malformed request produces an `error` response and the next request can still run. With `--prime` each request gets its own priming run. Close standard input to finish.
+Each successful response contains `run_id`, `median_day_ms` and `mean_day_ms` on one JSON line. Full trials are in DuckDB. An empty object uses the command defaults. A malformed request produces an `error` response and the next request can still run. With `--prime` each request gets its own priming run. Close standard input to finish.
 
 ## Compare audit intervals
 
 ```sh
-target/release/bad_econ bench-ab --people 1000000000 --groups 1000000 --warmup 4 --days 20 --repeat 2 --candidate-audit-every 10 --output target/audits.json
+target/release/bad_econ bench-ab --people 1000000000 --groups 1000000 --warmup 4 --days 20 --repeat 2 --candidate-audit-every 10 --label audits
 ```
 
-Both sides start from the same day and use the same workgroup size by default when comparing intervals. The baseline uses normal daily reports. Add `--baseline-audit-every 1` to compare against strict daily checks. Each measured day records the audit mode in the JSON output.
+Both sides start from the same day and use the same workgroup size by default when comparing intervals. The baseline uses normal daily reports. Add `--baseline-audit-every 1` to compare against strict daily checks. Each measured day records the audit mode in `benchmark_days.audit`.
 
 | Mode | Work at the end of the day |
 |---|---|
@@ -66,16 +66,16 @@ In Rust, `Simulation::advance()` keeps the default behavior. With `advance_with(
 ## Compare two configurations or builds
 
 ```sh
-target/release/bad_econ bench-ab --restore target/day4.json --days 20 --repeat 2 --baseline-workgroup 64 --candidate-workgroup 128 --output target/widths.json
+target/release/bad_econ bench-ab --restore target/day4.json --days 20 --repeat 2 --baseline-workgroup 64 --candidate-workgroup 128 --label widths
 ```
 
 Both sides get an untimed full window. Measured rounds alternate A then B and B then A on the same device. For separate builds, save the baseline executable before rebuilding and pass its path.
 
 ```sh
-target/release/bad_econ bench-ab --restore target/day4.json --days 20 --repeat 2 --baseline-bin target/baseline --candidate-bin target/release/bad_econ --output target/builds.json
+target/release/bad_econ bench-ab --restore target/day4.json --days 20 --repeat 2 --baseline-bin target/baseline --candidate-bin target/release/bad_econ --label builds
 ```
 
-Both builds must support `replay` and the saved checkpoint format. The two processes run sequentially with the same workgroup size by default. Omit either binary to use the running executable for that side. Comparisons fail if the device, scenario, arithmetic, starting state or replay checks differ.
+Both builds must support `replay --database` and the saved checkpoint format. The two processes run sequentially with the same workgroup size by default. Omit either binary to use the running executable for that side. Comparisons fail if the device, scenario, arithmetic, starting state or replay checks differ.
 
 The report includes both sets of samples. Speedups divide baseline time by candidate time, so 1.2 means the candidate runs 1.2 times as fast. Positive byte deltas mean the candidate used more memory. Keep other GPU workloads and builds idle for timing decisions.
 
@@ -90,30 +90,22 @@ This writes 32 fields on each of one million GPU rows. All three kernels store t
 ## Inspect submissions and kernel execution
 
 ```sh
-target/release/bad_econ capture --directory target/day5 -- --restore target/day4.json --skip 0 --days 1
+target/release/bad_econ profile --restore target/day4.json --skip 0 --days 1 --label day-five
 ```
 
-Use a new directory. Arguments after `--` go to `profile`. It normally skips two days before recording. The example records the first day after the checkpoint. Every successful capture includes three files.
+The example profiles the first day after the checkpoint. For source locations, repeat with `--sources`. Use the run ID to [query the results](diagnostics.md). To view a timeline in [Perfetto](https://ui.perfetto.dev/), export to a new file with `target/release/bad_econ export-timeline 5 target/day5.json`, substituting your run ID.
 
-| File | Contents |
-| --- | --- |
-| `launch.json` | Executable and exact argument list |
-| `submissions.json` | Device, clock quality, CPU calls, transfers, GPU batches, passes and per-system costs |
-| `timeline.json` | [Perfetto](https://ui.perfetto.dev/) timeline with CPU, queue and GPU tracks |
-
-For a direct run, use `profile --restore target/day4.json --skip 0 --submissions target/queue.json --timeline target/trace.json`.
-
-- `claim_peak` gives the size in bytes and system names of the largest ownership mark reservation for the world, including setup and skipped days. It is empty when the world has never reserved marks. The allocator can retain other memory in addition to that buffer.
-- `calls` measures host intervals for submit, barrier encoding, flush, read, write and sync. These can overlap. Barrier counts cover explicit buffer transitions or memory barriers issued by the backend. Their host times measure encoding. GPU stalls require a native trace.
+- `profiles.claim_peak_bytes` and `profiles.claim_systems` give the size in bytes and system names of the largest ownership mark reservation for the world, including setup and skipped days. It is empty when the world has never reserved marks. The allocator can retain other memory in addition to that buffer.
+- `queue_calls` measures host intervals for submit, barrier encoding, flush, read, write and sync. These can overlap. Barrier counts cover explicit buffer transitions or memory barriers issued by the backend. Their host times measure encoding. GPU stalls require a native trace.
 - Transfer bytes count logical operations through the simulation device. Hardware memory traffic can differ, especially on unified memory.
-- `places` groups host time, GPU time and idle time by simulation scope. For the periodic firm review, look under `firm_review` to separate reading firms, finding mergers, collecting connections, settlement, patch preparation and commit. Parent scopes include their children.
-- `batches` covers timed work with at least one tagged operation. A stream submission can contain only writes. The profiler's own timestamp collection is excluded from the stream submission count. Completion observation can lag GPU completion.
+- `gpu_places` groups host time, GPU time and idle time by simulation scope. For the periodic firm review, look under `firm_review` to separate reading firms, finding mergers, collecting connections, settlement, patch preparation and commit. Parent scopes include their children.
+- `gpu_batches` covers timed work with at least one tagged operation. A stream submission can contain only writes. The profiler's own timestamp collection is excluded from the stream submission count. Completion observation can lag GPU completion.
 - Check `lost_batches`, `host_timed_batches` and `clock_uncertainty_ns` first. A batch clock of `host_estimate` means device timestamps were unavailable. The overall busy time joins gaps up to 5 microseconds. Multiple kernels can share a pass, so adding per-system busy times can double count it. `exclusive_ns` isolates time spent running alone.
 - Profiling changes command encoding and adds measurement overhead. Use replay or A/B results to judge throughput.
 
 ## Add a native profiler
 
-Portable capture works without external software. The optional adapters wrap the same child process, including setup and skipped days. Use `--dry-run` before the separator to print the invocation without creating files.
+Use a new directory for native artifacts. Arguments after `--` go to `profile`. The adapters wrap the entire process, including setup and skipped days. DuckDB records the invocation in `captures` alongside the profile. Use `--dry-run` before the separator to print the invocation without creating files.
 
 ```sh
 target/release/bad_econ capture --tool nsight --directory target/vulkan -- --restore target/day4.json --skip 0

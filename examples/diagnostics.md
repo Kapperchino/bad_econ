@@ -1,0 +1,86 @@
+# Query simulation runs in DuckDB
+
+Install the [DuckDB CLI](https://duckdb.org/install/) on your PATH. The commands below use DuckDB 2.0.1. Run them from the repository root.
+
+```sh
+cargo build --locked --release --bin bad_econ
+target/release/bad_econ profile --people 10000 --groups 1000 --skip 1 --label warm
+target/release/bad_econ replay --people 10000 --groups 1000 --days 3 --prime --label baseline
+duckdb -readonly target/diagnostics.duckdb
+```
+
+Each measurement prints its numeric run ID. Use `--database PATH` to select a file for a command or set `BAD_ECON_DATABASE` for the whole session, including examples. The command-line path takes precedence. Labels may repeat. IDs identify runs within one database. Close the DuckDB shell before starting another writer.
+
+```sql
+SELECT run_id, captured_at, kind, label, device FROM run_summary ORDER BY run_id DESC LIMIT 10;
+SELECT run_id, command FROM runs ORDER BY run_id DESC LIMIT 1;
+SHOW TABLES;
+```
+
+Tables appear on first use. A run, its full report in `run_documents.payload` and its queryable rows commit together after measurement. A failed transaction leaves no partial report. Checkpoints and scenario files remain independent of the database.
+
+## Account for GPU time
+
+```sql
+SELECT run_id, elapsed_ns / 1e6 AS elapsed_ms, single_pass_ns / 1e6 AS single_ms,
+       shared_pass_ns / 1e6 AS shared_ms, concurrent_ns / 1e6 AS concurrent_ms,
+       bridged_ns / 1e6 AS short_gaps_ms, idle_ns / 1e6 AS idle_ms
+FROM gpu_time ORDER BY run_id DESC;
+
+SELECT system, launches, exclusive_ns / 1e6 AS alone_ms, busy_ns / 1e6 AS busy_ms
+FROM gpu_systems WHERE run_id = (SELECT max(run_id) FROM profiles)
+ORDER BY exclusive_ns DESC LIMIT 10;
+```
+
+The five components in the first query add up to elapsed time. A single active pass contributes to either single-launch or shared time. Multiple active passes contribute once to concurrent time. Busy time also includes gaps bridged by the profiler, up to five microseconds. In the second query, busy time can belong to several systems. Check `profiles.lost_batches`, `host_timed_batches` and `clock_uncertainty_ns` before interpreting small differences.
+
+Use `gpu_places` for phases, `queue_calls` for host activity, and `gpu_batches`, `gpu_passes` and `gpu_launches` for submission details. Join launches to passes on `(run_id, batch_id, pass_id)`. A shared pass has one duration for all its launches. For native profiling, `capture` records the tool invocation in `captures` and leaves the native trace in its requested directory.
+
+Add `--sources` to `profile` for static operation counts before backend optimization. Each variant can run many times. These counts do not measure elapsed time.
+
+```sql
+SELECT system, variant, location, operations, global_loads, global_stores
+FROM source_lines WHERE run_id = (SELECT max(run_id) FROM source_lines)
+ORDER BY operations DESC LIMIT 10;
+```
+
+## Compare runs
+
+Replace the IDs below with the IDs printed by your commands.
+
+```sh
+target/release/bad_econ compare-replays 2 3
+target/release/bad_econ debug --contents --timed --label watched
+target/release/bad_econ compare 4 5
+target/release/bad_econ export-timeline 4 target/watched.json
+target/release/bad_econ parity --against 6
+```
+
+Both debug runs need `--contents` for fingerprint comparisons. Use `debug_events`, `debug_faults`, `debug_writes` and `recordings` for fault analysis. Both debug and profile runs populate `timeline` with named tracks and nanosecond offsets. Export to a new file to view a run in [Perfetto](https://ui.perfetto.dev/).
+
+```sql
+SELECT run_id, day, phase, stage, system, event, fault, first_row, occurrences
+FROM debug_faults ORDER BY run_id DESC, event_id LIMIT 20;
+
+SELECT run_id, sample, arm, audit, count(*) AS days, median(milliseconds) AS median_ms
+FROM benchmark_days GROUP BY ALL ORDER BY run_id DESC, sample, arm, audit;
+
+SELECT run_id, sample, arm, phase, avg(milliseconds) AS mean_ms, sum(events) AS events
+FROM benchmark_phases GROUP BY ALL ORDER BY run_id DESC, mean_ms DESC;
+```
+
+Use `benchmarks` for summaries, `benchmark_trials` for hashes and readback bytes, `benchmark_systems` for launch metering and `comparisons` for A/B speedups. Include `run_id, sample, arm, trial, day` when joining phases to days. See [GPU performance experiments](performance.md) for the timing boundaries.
+
+## Other measurements
+
+| Producer | Query |
+| --- | --- |
+| `decisions` | `FROM shared_by(money_band)` or `FROM firms_shared_by(trade)`. Each result includes its own run ID. |
+| `parity` | `parity_plans`, `parity_gaps` and `parity_distributions` |
+| `run --trajectory --network` | `SELECT run_id, stream, day, sample FROM run_samples`. Pass numeric IDs to `compression_error --reference 7 --grouped 8` or `network_ab --baseline 7 --candidate 8`. |
+| `run --label example` | `run_phases` for the final day and `run_documents` for the complete observation. An ordinary unsampled run only records when given a label or database. |
+| `explain-schedule` | `schedule_lines` ordered by `run_id, line` |
+| GPU benchmark examples | `throughput` holds individual samples in milliseconds per operation or simulation step. |
+| GPU test runner | `test_timings`, `test_output` and `test_logs`. The latest passing duration per test guides shard balancing. |
+
+Other simulations can use `bad_econ_diagnostics::Database::default()` directly. Call `record(Report::Steps, &profile)` for a `world::Profile` or `trace(Report::Profile, &profile.submissions(device), &profile.timeline())` for a `DayProfile`. Query `profiled_steps` for the first form and the GPU tables above for the second.

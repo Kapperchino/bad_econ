@@ -81,13 +81,16 @@ The three group options do not depend on each other: some parts can be grouped w
 
 Run them with `cargo run --release -- COMMAND`, and add `--help` for every option.
 
+Install the [DuckDB CLI](https://duckdb.org/install/) on your PATH for diagnostics and benchmarks. Runs append to `target/diagnostics.duckdb`. See the [query guide](examples/diagnostics.md) for run IDs, grouping, timing breakdowns and comparisons.
+
 | Command | What it does |
 | --- | --- |
 | `run` | Advance some days without a window and print a report. It can save and restore checkpoints. |
 | `scenario` | Print the full configuration of a scenario as JSON. |
 | `debug` | Record chosen days closely: faults, changes to a cell, timings. |
 | `profile` | Show where a day goes on the GPU and the CPU, and what the GPU waits for. |
-| `capture` | Collect portable GPU timings, optionally inside a native profiler. |
+| `capture` | Record GPU timings inside a native profiler. |
+| `export-timeline` | Export one debug or profile run for Perfetto. |
 | `compare` | Find the first stage where two recordings differ. |
 | `tables` | List the tables and columns that `debug --watch` can name. |
 | `explain-schedule` | Print the order of a day's steps and the reason for it. |
@@ -105,20 +108,20 @@ When a day fails, `run` replays it and prints which rule raised the fault and at
 
 ```sh
 cargo run --release -- debug --skip 6 --days 1 --watch Actor::cash@17
-cargo run --release -- debug --skip 6 --timeline day.json
+cargo run --release -- debug --skip 6 --timed
 ```
 
-The first prints every change to one cell and the system that made it. The second saves a GPU timeline for [Perfetto](https://ui.perfetto.dev).
+The first prints every change to one cell and the system that made it. The second measures each GPU launch. Both save a timeline in DuckDB.
 
 ## Find out why a day is slow
 
 To measure one billion people in a million household groups, run this command twice with the same build and GPU.
 
 ```sh
-cargo run --release --locked -- benchmark --sizes 1000000000 --groups 1000000 --warmup 4 --days 20 --output target/billion.json
+cargo run --release --locked -- benchmark --sizes 1000000000 --groups 1000000 --warmup 4 --days 20 --label billion
 ```
 
-Save the second report under a different name. Compare the daily times for days 5 through 24, including the firm reviews on days 10 and 20. On Vulkan, CubeCL saves compiled shaders on disk according to [cubecl.toml](cubecl.toml). A day that uses a shader for the first time after a rebuild can include compilation time even after warmup.
+Each measurement gets a new run ID. Compare the daily times for days 5 through 24, including the firm reviews on days 10 and 20. On Vulkan, CubeCL saves compiled shaders on disk according to [cubecl.toml](cubecl.toml). A day that uses a shader for the first time after a rebuild can include compilation time even after warmup.
 
 The default checks balances and produces a report every day. Add `--audit-every 10` to keep daily conservation checks while collecting detailed statistics and checking every shipment slot on days 10, 20 and so on. Runs, benchmarks and replays also reconcile on the final day. Use `--audit-every 1` for the strictest daily checks.
 
@@ -127,7 +130,7 @@ For repeated experiments, see [GPU performance experiments](examples/performance
 To inspect a single day, run the profiler.
 
 ```sh
-cargo run --release -- profile --people 1000000 --skip 6 --timeline day.json
+cargo run --release -- profile --people 1000000 --skip 6 --label day-seven
 ```
 
 This runs six days, profiles the seventh and prints:
@@ -138,7 +141,7 @@ This runs six days, profiles the seventh and prints:
 - crowded launches: 65,536 rows or more for each thread group, on fewer groups than the GPU has cores,
 - shaders compiled during the day, which slow only the first day that needs them.
 
-Open `day.json` in [Perfetto](https://ui.perfetto.dev) to see the same day as one timeline, with the CPU above the GPU. Click a launch to see its rows and thread groups.
+Use `cargo run --release -- export-timeline 7 day.json` with the printed run ID in place of 7. Open `day.json` in [Perfetto](https://ui.perfetto.dev) to see the same day as one timeline, with the CPU above the GPU. Click a launch to see its rows and thread groups.
 
 The profiler covers Metal and Vulkan. Vulkan has been tested through `wgpu` on macOS and Windows. Keep in mind:
 
@@ -147,16 +150,16 @@ The profiler covers Metal and Vulkan. Vulkan has been tested through `wgpu` on m
 - Rows are what the launch expected to handle. The real number can be lower.
 - On Vulkan, copies between launches are not timed and count as idle.
 
-`debug --timeline` and `benchmark --meter durations` time each launch by itself. They give each system's own cost, but not the gaps.
+`debug --timed` and `benchmark --meter durations` time each launch by itself. They give each system's own cost, but not the gaps.
 
 ## Measure the effects of grouping
 
 ```sh
-cargo parity --output before.json
-cargo parity --against before.json
+cargo parity --label before
+cargo parity --against 8
 ```
 
-The first command runs 100,000 people for 60 days on eight seeds, ungrouped and in 10,000, 1,000 and 100 groups, and saves the comparison. It takes about two minutes on an Apple M5 Pro. The second repeats it after a change to the model, lists the gaps that moved, and fails if a headline gap grew.
+Replace 8 with the run ID from the first command. The first command runs 100,000 people for 60 days on eight seeds, ungrouped and in 10,000, 1,000 and 100 groups, and saves the comparison. It takes about two minutes on an Apple M5 Pro. The second repeats it after a change to the model, lists the gaps that moved, and fails if a headline gap grew.
 
 The report has three parts:
 
@@ -170,7 +173,7 @@ Add `--settled 8` to let both versions live eight days before the day that is co
 
 ### Measure population compression error
 
-Use `cargo parity --order-groups each --groups 10000,1000,100` to keep orders separate both in ordinary runs and when tracing days from a saved world. Parity keeps firms separate. Add `--distribution-limit 10` to require savings CDF, production mix and production volume gaps to be strictly below 10% for every seed over the final `--averaged` days. The command prints the smallest tested household target that passes for every seed. A failing target still causes the command to fail. Each seed lists its final allocated household rows alongside the target. The JSON report saves this count as `closing_rows` and records the three gaps as fractions.
+Use `cargo parity --order-groups each --groups 10000,1000,100` to keep orders separate both in ordinary runs and when tracing days from a saved world. Parity keeps firms separate. Add `--distribution-limit 10` to require savings CDF, production mix and production volume gaps to be strictly below 10% for every seed over the final `--averaged` days. The command prints the smallest tested household target that passes for every seed. A failing target still causes the command to fail. Each seed lists its final allocated household rows alongside the target. The `parity_distributions` table saves this count as `closing_rows` and records the three gaps as fractions.
 
 Add `--consumption-limit 10` to check consumption volume across all goods and bread eaten per person in each savings fifth. All six gaps must stay strictly below 10% for every seed. The two limits can be used together. The report lists the five bread gaps from poorest to richest and saves them as fractions under `consumption.bread_by_savings`. The smallest target printed for the distribution check covers only savings and production.
 
@@ -192,7 +195,7 @@ cargo run --release -- query alone.json grouped.json --fields Cash,RentArrears -
 
 ```sh
 cargo run --release -- decisions
-duckdb target/decisions.duckdb
+duckdb target/diagnostics.duckdb
 ```
 
 `decisions` runs worlds where everybody is separate and records every decision, with its day, its size and the employer, shop or landlord it concerns. It needs [DuckDB](https://duckdb.org). These tables are in the file:
@@ -204,7 +207,7 @@ duckdb target/decisions.duckdb
 | `firm_moves` | Every firm on every day, with the evening before beside it. |
 | `firm_decisions` | One row for each time a firm worked, hired, laid off, changed a price or closed. |
 
-Two queries tell which attributes are worth grouping by. They print how much of each decision people or firms with the same attribute share on the same day, from 0 (no more than anybody else) to 100 (all or none of them). Any expression works:
+Results are grouped by `run_id`, including when two runs share seeds. Two queries tell which attributes are worth grouping by. They print how much of each decision people or firms with the same attribute share on the same day, from 0 (no more than anybody else) to 100 (all or none of them). Any expression works:
 
 ```sql
 FROM shared_by(employer);
@@ -221,6 +224,7 @@ A crate depends only on crates listed above it.
 | `words` | Number layouts and coded enums shared by the engine and the economy. |
 | `macros` | The model compiler, table declarations and compile-time proofs. |
 | `schedule` | Finds GPU launches that can run side by side, for the patched CubeCL in `vendor/`. |
+| `diagnostics` | DuckDB runs, profiles, traces, benchmarks and grouping queries. |
 | `timing` | Notes when GPU work ran, for the profiler and the patched CubeCL in `vendor/`. |
 | `compute` | The GPU device, kernel launching and parallel building blocks. |
 | `core` | The simulation engine. |
@@ -272,10 +276,10 @@ These commands share the `gpu` profile in `target/gpu`. The first build compiles
 | `cargo gpu-fast` | Six smoke tests. |
 | `cargo gpu-full` | Every test in the workspace, one at a time. |
 | `cargo gpu-tests` | The same tests in four parallel shards. |
-| `cargo gpu-10m --output target/gpu-10m.json` | 10 million people for 60 days, with the final state checked against a second run. |
+| `cargo gpu-10m --label gpu-10m` | 10 million people for 60 days, with the final state checked against a second run. |
 
 The three test runners in the table copy the test programs into a folder of their own first. On macOS, Metal lists the folder of the running program when it starts, and `target/debug/deps` can hold hundreds of thousands of files.
 
-Each shard writes what its tests printed to `target/gpu-tests/shard-N.log`. Add `--show-output` to also see it in the terminal, for passing tests too.
+DuckDB stores each shard’s transcript in `test_logs`, individual output in `test_output` and timing history in `test_timings`. Add `--show-output` to also see it in the terminal, for passing tests too.
 
 After an intended change to the model, rewrite [`tests/golden/`](tests/golden/) with `BAD_ECON_BLESS=1` and [`tests/reference/`](tests/reference/) with `BAD_ECON_BLESS_REFERENCE=1`.

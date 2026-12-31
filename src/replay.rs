@@ -1,10 +1,7 @@
 mod comparison;
 pub(super) use comparison::ComparisonArgs;
 
-use super::{
-    Audits, DEFAULT_WORKGROUP, DayRecord, ScenarioArgs, read_json, warm_up, write_line,
-    write_output,
-};
+use super::{Audits, DEFAULT_WORKGROUP, DayRecord, ScenarioArgs, read_json, warm_up, write_line};
 use anyhow::{Context, Result};
 use bad_econ_core::Device;
 use bad_econ_domain::{Checkpoint, Restored, STATE_HASH_VERSION, arithmetic};
@@ -18,7 +15,7 @@ use std::{
     fs::File,
     io::{self, BufRead, BufWriter},
     num::NonZeroU32,
-    path::{Path, PathBuf},
+    path::PathBuf,
     time::Instant,
 };
 
@@ -37,25 +34,10 @@ struct Opening {
     save_start: Option<PathBuf>,
 }
 
-impl Opening {
-    fn report(&self, output: Option<&Path>, report: &impl Serialize) -> Result<()> {
-        if let Some(path) = output.filter(|path| path.exists()) {
-            let target = path.canonicalize()?;
-            for input in [&self.restore, &self.save_start, &self.scenario.scenario]
-                .into_iter()
-                .flatten()
-            {
-                (target != input.canonicalize()?)
-                    .then_some(())
-                    .context("choose a report path separate from the checkpoint and scenario")?;
-            }
-        }
-        write_output(output, report)
-    }
-}
-
 #[derive(Args)]
 pub(super) struct ReplayArgs {
+    #[command(flatten)]
+    diagnostics: bad_econ::cli::Diagnostics,
     #[command(flatten)]
     audits: Audits,
     #[command(flatten)]
@@ -71,14 +53,8 @@ pub(super) struct ReplayArgs {
         help = "Run the entire window once before measuring to populate shader caches"
     )]
     prime: bool,
-    #[arg(
-        long,
-        conflicts_with = "output",
-        help = "Read one JSON request per line until EOF"
-    )]
+    #[arg(long, help = "Read one JSON request per line until EOF")]
     interactive: bool,
-    #[arg(long)]
-    output: Option<PathBuf>,
 }
 
 #[derive(Deserialize, Default)]
@@ -101,6 +77,7 @@ struct Window {
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct Start {
     device: String,
+    people: Option<u32>,
     population_rows: usize,
     firm_rows: usize,
     starting_day: u64,
@@ -144,6 +121,7 @@ impl Session {
         }
         let start = Start {
             device: device.name.clone(),
+            people: point.scenario.config().people,
             population_rows: point.scenario.population_rows(),
             firm_rows: point.scenario.firm_rows(),
             starting_day: point.state.day,
@@ -232,10 +210,15 @@ impl ReplayArgs {
     pub(super) fn run(self) -> Result<()> {
         let session = Session::open(&self.opening, self.workgroup, self.audits)?;
         match self.interactive {
-            false => self.opening.report(
-                self.output.as_deref(),
-                &self.measure(&session, Request::default())?,
-            ),
+            false => {
+                let series = self.measure(&session, Request::default())?;
+                let id = self.diagnostics.db().record(crate::Data::Replay, &series)?;
+                println!(
+                    "Run {id} median {:.3} ms/day, mean {:.3} ms/day",
+                    series.median_day_ms, series.mean_day_ms
+                );
+                Ok(())
+            }
             true => {
                 let mut output = io::stdout().lock();
                 write_line(&mut output, &serde_json::json!({"ready": session.start}))?;
@@ -243,7 +226,15 @@ impl ReplayArgs {
                     let line = line?;
                     let result = serde_json::from_str(&line)
                         .map_err(Into::into)
-                        .and_then(|request| self.measure(&session, request));
+                        .and_then(|request| self.measure(&session, request))
+                        .and_then(|series| {
+                            let id = self.diagnostics.db().record(crate::Data::Replay, &series)?;
+                            Ok(serde_json::json!({
+                                "run_id": id,
+                                "median_day_ms": series.median_day_ms,
+                                "mean_day_ms": series.mean_day_ms
+                            }))
+                        });
                     match result {
                         Ok(series) => write_line(&mut output, &series)?,
                         Err(error) => write_line(
@@ -344,9 +335,8 @@ struct Series {
 }
 
 impl Series {
-    fn read(path: &Path) -> Result<Self> {
-        let series: Self =
-            read_json(path).with_context(|| format!("reading {}", path.display()))?;
+    fn read(id: u64, diagnostics: &bad_econ::cli::Diagnostics) -> Result<Self> {
+        let series: Self = diagnostics.read(id, crate::Data::Replay)?;
         let first = series.trials.first().context("replay has no trials")?;
         first.daily.first().context("replay has no measured days")?;
         Ok(series)
@@ -414,26 +404,27 @@ impl Series {
 
 #[derive(Args)]
 pub(super) struct ReplayChecks {
-    reference: PathBuf,
+    #[command(flatten)]
+    diagnostics: bad_econ::cli::Diagnostics,
+    reference: u64,
     #[arg(required = true)]
-    reports: Vec<PathBuf>,
+    reports: Vec<u64>,
 }
 
 impl ReplayChecks {
     pub(super) fn run(self) -> Result<()> {
-        let reference = Series::read(&self.reference)?;
+        let reference = Series::read(self.reference, &self.diagnostics)?;
         reference
             .compare(&reference)
             .context("inconsistent reference")?;
-        for path in self.reports {
-            let series = Series::read(&path)?;
+        for id in self.reports {
+            let series = Series::read(id, &self.diagnostics)?;
             series
                 .compare(&reference)
-                .with_context(|| format!("comparing {}", path.display()))?;
+                .with_context(|| format!("comparing run {id}"))?;
             println!(
-                "{} matched {} across {} trials on {}",
-                path.display(),
-                self.reference.display(),
+                "Run {id} matched run {} across {} trials on {}",
+                self.reference,
                 series.trials.len(),
                 series.start.device
             );

@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, anyhow};
+use bad_econ::diagnostics::{Database, Stream};
 use bad_econ::parity::distributions::{
     BreadBySavings, Production, cdf_gap, relative, share_between, volume_gap,
 };
@@ -8,12 +9,7 @@ use bad_econ_domain::{
 };
 use clap::{Parser, ValueEnum};
 use serde::Deserialize;
-use std::{
-    fs::File,
-    io::{BufRead, BufReader},
-    num::NonZeroUsize,
-    path::{Path, PathBuf},
-};
+use std::{num::NonZeroUsize, path::PathBuf};
 
 #[derive(ValueEnum, Clone, Copy, Debug)]
 enum Metric {
@@ -88,10 +84,12 @@ impl Comparison {
 #[derive(Parser)]
 #[command(about = "Compare per-person outcomes in GPU trajectories")]
 struct Study {
+    #[arg(long, default_value_os_t = Database::default_path())]
+    database: PathBuf,
     #[arg(long, num_args = 1.., required = true)]
-    reference: Vec<PathBuf>,
+    reference: Vec<u64>,
     #[arg(long, num_args = 1.., required = true)]
-    grouped: Vec<PathBuf>,
+    grouped: Vec<u64>,
     #[arg(long, default_value = "400")]
     days: NonZeroUsize,
     #[arg(long, default_value = "100")]
@@ -100,7 +98,7 @@ struct Study {
         long,
         value_enum,
         default_value = "paired",
-        help = "Compare with the mean reference or match files by argument order"
+        help = "Compare with the mean reference or match runs by argument order"
     )]
     comparison: Comparison,
     #[arg(
@@ -298,13 +296,13 @@ struct Trajectory {
 }
 
 impl Trajectory {
-    fn read(path: &Path, length: usize) -> Result<Self> {
-        let days = BufReader::new(File::open(path)?)
-            .lines()
+    fn read(db: &Database, id: u64, length: usize) -> Result<Self> {
+        let days = db
+            .samples::<Day>(id, Stream::Trajectory)?
+            .into_iter()
             .take(length)
             .enumerate()
-            .map(|(index, line)| {
-                let day: Day = serde_json::from_str(&line?)?;
+            .map(|(index, day)| {
                 let people = day
                     .wealth_bins
                     .iter()
@@ -684,8 +682,8 @@ struct Component {
     suffix: &'static str,
 }
 
-struct Peak<'a> {
-    trajectory: &'a Path,
+struct Peak {
+    trajectory: u64,
     start: usize,
     component: Component,
 }
@@ -746,10 +744,10 @@ fn main() -> Result<()> {
     if matches!(study.comparison, Comparison::Paired) {
         (study.grouped.len() == study.reference.len())
             .then_some(())
-            .context("paired comparisons need the same number of files")?;
+            .context("paired comparisons need the same number of runs")?;
     }
-    let load =
-        |path: &PathBuf| Trajectory::read(path, days).with_context(|| path.display().to_string());
+    let db = Database::new(study.database, None);
+    let load = |&id: &u64| Trajectory::read(&db, id, days).with_context(|| format!("run {id}"));
     let references = study
         .reference
         .iter()
@@ -768,8 +766,8 @@ fn main() -> Result<()> {
         .grouped
         .iter()
         .enumerate()
-        .map(|(index, path)| {
-            let run = load(path)?;
+        .map(|(index, id)| {
+            let run = load(id)?;
             if matches!(study.comparison, Comparison::Paired) {
                 (run.population == references[index].population)
                     .then_some(())
@@ -797,8 +795,8 @@ fn main() -> Result<()> {
                             .collect::<Vec<_>>()
                             .join(", ");
                         println!(
-                            "{} days {} to {} exceeded or met the limit in {failures}",
-                            path.display(),
+                            "Run {} days {} to {} exceeded or met the limit in {failures}",
+                            id,
                             start + 1,
                             start + length
                         );
@@ -807,7 +805,7 @@ fn main() -> Result<()> {
                     Ok(score)
                 })
                 .collect::<Result<Vec<_>>>()?;
-            Score::average(&scores).report(&path.display().to_string());
+            Score::average(&scores).report(&format!("Run {id}"));
             Ok(Run {
                 scores,
                 opening_rows: run.days[0].households,
@@ -857,12 +855,12 @@ fn main() -> Result<()> {
     let peak = runs
         .iter()
         .zip(&study.grouped)
-        .flat_map(|(run, path)| {
+        .flat_map(|(run, id)| {
             run.scores
                 .iter()
                 .enumerate()
                 .map(move |(index, score)| Peak {
-                    trajectory: path,
+                    trajectory: *id,
                     start: index * length,
                     component: study.metric.largest(score),
                 })
@@ -871,10 +869,10 @@ fn main() -> Result<()> {
         .context("no comparison windows")?;
     let worst = 100.0 * peak.component.gap;
     println!(
-        "Largest single seed-window gap {worst:.2}{} in {} for {} on days {} to {}",
+        "Largest single seed-window gap {worst:.2}{} in {} for run {} on days {} to {}",
         peak.component.suffix,
         peak.component.name,
-        peak.trajectory.display(),
+        peak.trajectory,
         peak.start + 1,
         peak.start + length
     );

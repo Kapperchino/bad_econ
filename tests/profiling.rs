@@ -52,3 +52,46 @@ fn profiling_labels_every_launch_and_leaves_the_day_alone_on_gpu() -> Result<()>
     }));
     Ok(())
 }
+
+#[test]
+fn duckdb_preserves_gpu_recordings_and_accounts_for_shared_passes_on_gpu() -> Result<()> {
+    use bad_econ::diagnostics::{Database, Report, duckdb};
+    use bad_econ_core::world::{Lens, Recording};
+    let dir = tempfile::tempdir()?;
+    let db = Database::new(
+        dir.path().join("test run's traces.duckdb"),
+        Some("a ' b".into()),
+    );
+    let mut sim = simulate(&town()?)?;
+    let recording = sim.record(Lens::default().faults(), 1)?;
+    let first = db.trace(Report::Debug, &recording, &recording.timeline())?;
+    let profile = sim.profile(1)?;
+    let second = db.trace(
+        Report::Profile,
+        &profile.submissions(sim.device()),
+        &profile.timeline(),
+    )?;
+    assert_ne!(first, second);
+    assert_eq!(recording, db.load::<Recording>(first, Report::Debug)?);
+    let sql = format!(
+        "SELECT (SELECT count(*) FROM runs)=2 AND
+        (SELECT count(*) FROM debug_events WHERE run_id={first})={} AND
+        (SELECT count(*) FROM timeline WHERE run_id={second}) > 0 AND
+        (SELECT count(*) FROM gpu_launches WHERE run_id={second}) > 0 AND
+        (SELECT elapsed_ns = idle_ns+single_pass_ns+shared_pass_ns+concurrent_ns+bridged_ns AND bridged_ns>=0
+            FROM gpu_time WHERE run_id={second})",
+        recording.entries.len()
+    );
+    let query = duckdb()
+        .arg("-readonly")
+        .arg(db.path())
+        .args(["-c", &sql])
+        .output()?;
+    assert!(
+        query.status.success(),
+        "{}",
+        String::from_utf8_lossy(&query.stderr)
+    );
+    assert_eq!(std::str::from_utf8(&query.stdout)?.trim(), "true");
+    Ok(())
+}

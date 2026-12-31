@@ -11,7 +11,6 @@ use std::{
 #[derive(Clone, Copy, ValueEnum, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Tool {
-    Portable,
     Nsight,
     Instruments,
     Custom,
@@ -19,12 +18,11 @@ enum Tool {
 
 #[derive(Args)]
 pub(super) struct CaptureArgs {
-    #[arg(long, value_enum, default_value_t = Tool::Portable)]
+    #[command(flatten)]
+    diagnostics: bad_econ::cli::Diagnostics,
+    #[arg(long, value_enum)]
     tool: Tool,
-    #[arg(
-        long,
-        help = "New directory for the launch plan, portable reports and native capture"
-    )]
+    #[arg(long, help = "New directory for the native capture")]
     directory: PathBuf,
     #[arg(long, help = "Executable for custom or an override for a native tool")]
     program: Option<PathBuf>,
@@ -59,18 +57,12 @@ impl CaptureArgs {
         let executable = std::env::current_exe()?;
         let mut arguments = Vec::new();
         let native = match self.tool {
-            Tool::Portable => {
-                (self.program.is_none() && self.tool_args.is_empty())
-                    .then_some(())
-                    .context("choose a native tool or custom to pass profiler options")?;
-                None
-            }
             Tool::Nsight => {
                 arguments.extend(
                     ["profile", "--trace=vulkan", "--sample=none", "--output"].map(String::from),
                 );
                 arguments.push(directory.join("native").display().to_string());
-                Some(PathBuf::from("nsys"))
+                PathBuf::from("nsys")
             }
             Tool::Instruments => {
                 arguments.extend(
@@ -84,15 +76,14 @@ impl CaptureArgs {
                     .map(String::from),
                 );
                 arguments.push(directory.join("native.trace").display().to_string());
-                Some(PathBuf::from("xcrun"))
+                PathBuf::from("xcrun")
             }
-            Tool::Custom => Some(
-                self.program
-                    .clone()
-                    .context("--tool custom requires --program")?,
-            ),
+            Tool::Custom => self
+                .program
+                .clone()
+                .context("--tool custom requires --program")?,
         };
-        let program = self.program.clone().or(native);
+        let program = self.program.clone().unwrap_or(native);
         let directory_name = directory
             .to_str()
             .context("capture directory must be UTF-8")?;
@@ -104,22 +95,26 @@ impl CaptureArgs {
         if matches!(self.tool, Tool::Instruments) {
             arguments.extend(["--launch", "--"].map(String::from));
         }
-        if program.is_some() {
-            arguments.push(
-                executable
-                    .to_str()
-                    .context("executable path must be UTF-8")?
-                    .to_string(),
-            );
+        arguments.push(
+            executable
+                .to_str()
+                .context("executable path must be UTF-8")?
+                .to_string(),
+        );
+        arguments.extend([
+            "profile".to_owned(),
+            "--database".to_owned(),
+            std::path::absolute(self.diagnostics.db().path())?
+                .to_string_lossy()
+                .into_owned(),
+        ]);
+        if let Some(label) = &self.diagnostics.label {
+            arguments.extend(["--label".into(), label.clone()]);
         }
-        arguments.extend(["profile", "--submissions"].map(String::from));
-        arguments.push(directory.join("submissions.json").display().to_string());
-        arguments.push("--timeline".into());
-        arguments.push(directory.join("timeline.json").display().to_string());
         arguments.extend(self.profile_args.iter().cloned());
         Ok(Launch {
             tool: self.tool,
-            program: program.unwrap_or(executable),
+            program,
             arguments,
         })
     }
@@ -136,13 +131,13 @@ impl CaptureArgs {
                 fs::create_dir(&directory).with_context(|| {
                     format!("choose a new capture directory at {}", directory.display())
                 })?;
-                write_output(Some(&directory.join("launch.json")), &launch)?;
                 let status = Command::new(&launch.program)
+                    .env("BAD_ECON_CAPTURE", serde_json::to_string(&launch)?)
                     .args(&launch.arguments)
                     .status()
                     .with_context(|| {
                         format!(
-                            "could not start {}. Use --tool portable for built-in profiling",
+                            "could not start {}. Use profile for built-in profiling",
                             launch.program.display()
                         )
                     })?;
@@ -150,12 +145,6 @@ impl CaptureArgs {
                     .success()
                     .then_some(())
                     .with_context(|| format!("capture failed with {status}"))?;
-                for name in ["submissions.json", "timeline.json"] {
-                    let path = directory.join(name);
-                    path.is_file()
-                        .then_some(())
-                        .with_context(|| format!("capture did not produce {}", path.display()))?;
-                }
                 Ok(())
             }
         }

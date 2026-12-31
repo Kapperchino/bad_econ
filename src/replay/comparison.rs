@@ -12,6 +12,8 @@ use std::{
 #[derive(Args)]
 pub(crate) struct ComparisonArgs {
     #[command(flatten)]
+    diagnostics: bad_econ::cli::Diagnostics,
+    #[command(flatten)]
     opening: Opening,
     #[arg(long, default_value = "3")]
     days: NonZeroU32,
@@ -35,8 +37,6 @@ pub(crate) struct ComparisonArgs {
     baseline_bin: Option<PathBuf>,
     #[arg(long, requires = "restore", conflicts_with_all = ["warmup", "save_start"])]
     candidate_bin: Option<PathBuf>,
-    #[arg(long)]
-    output: Option<PathBuf>,
 }
 
 #[derive(Serialize)]
@@ -58,8 +58,13 @@ impl ComparisonArgs {
             .restore
             .as_ref()
             .context("separate builds require --restore")?;
+        let folder = tempfile::tempdir()?;
+        let db =
+            bad_econ::diagnostics::Database::new(folder.path().join("measurement.duckdb"), None);
         let output = Command::new(executable)
             .arg("replay")
+            .arg("--database")
+            .arg(db.path())
             .arg("--restore")
             .arg(checkpoint)
             .arg("--prime")
@@ -84,8 +89,12 @@ impl ComparisonArgs {
             .success()
             .then_some(())
             .with_context(|| format!("{} failed with {}", executable.display(), output.status))?;
-        let series: Series = serde_json::from_slice(&output.stdout)
-            .with_context(|| format!("reading replay output from {}", executable.display()))?;
+        let series: Series = db.load(1, crate::Data::Replay).with_context(|| {
+            format!(
+                "reading the DuckDB measurement from {}",
+                executable.display()
+            )
+        })?;
         (series.workgroup == window.workgroup
             && series.primed == Priming::Primed
             && series.trials.len() == window.repeat.get() as usize
@@ -204,6 +213,6 @@ impl ComparisonArgs {
             "Matching states and phase counts. Median {:.2} ms to {:.2} ms ({:.3}x).",
             report.baseline.median_day_ms, report.candidate.median_day_ms, report.median_speedup
         );
-        self.opening.report(self.output.as_deref(), &report)
+        self.diagnostics.record(crate::Data::Comparison, &report)
     }
 }

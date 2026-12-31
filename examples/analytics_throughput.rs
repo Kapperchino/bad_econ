@@ -6,12 +6,14 @@ use bad_econ_analytics::{
 use bad_econ_core::Device;
 use clap::Parser;
 use serde::Serialize;
-use std::{num::NonZeroU32, path::PathBuf};
+use std::num::NonZeroU32;
 
 const WARMUP_SOLVES: u32 = 2;
 
 #[derive(Parser)]
 struct Arguments {
+    #[command(flatten)]
+    diagnostics: bad_econ::cli::Diagnostics,
     #[arg(long, value_delimiter = ',', default_value = "16,128,512")]
     sizes: Vec<usize>,
     #[arg(long, default_value = "128")]
@@ -22,8 +24,6 @@ struct Arguments {
     trials: NonZeroU32,
     #[arg(long, default_value_t = 64)]
     workgroup: u32,
-    #[arg(long)]
-    output: PathBuf,
 }
 
 #[derive(Serialize)]
@@ -41,7 +41,7 @@ struct SolveReport<'a> {
 fn main() -> Result<()> {
     let args = Arguments::parse();
     let device = Device::headless(args.workgroup)?;
-    record_each(&args.output, &args.sizes, |&rows| {
+    record_each(&args.diagnostics, &args.sizes, |&rows| {
         measure(&device, rows, &args)
     })
 }

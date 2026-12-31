@@ -1,5 +1,7 @@
 # Metal replay at one billion people
 
+Commands use the current [DuckDB workflow](diagnostics.md). For comparisons, set `BASELINE`, `PREVIOUS` and `CURRENT` to the corresponding numeric replay IDs. The measurements below retain their historical revisions.
+
 The Apple M5 Pro has 20 GPU cores and 64 GB of unified system memory. These release runs used Metal, workgroups of 64, one million population groups and 41,666 firm rows. Four warmup days preceded measurements of days 5–24. Most comparisons use two measured trials per build. The window includes both scheduled reviews and full audits on days 10, 20 and 24. All other days ran incremental conservation checks.
 
 ## Compiler and incremental execution
@@ -17,7 +19,7 @@ The separate day 11 profile took 626.58 ms, including 607.49 ms busy and 19.09 m
 
 Across the full replay, provision purchases averaged 417.29 ms/day and auditing averaged 115.87 ms/day. These phase times include multiple systems and host activity. The day 11 system times are part of those phases.
 
-A second day 11 profile with `BAD_ECON_SOURCE_PROFILE=1` recorded 306 cached variants of 198 named systems at 9,353 source locations. The four `deliver_baskets` variants contained 50,939–107,553 expanded operations each. The largest single attribution was 44,353 operations at [the call to spread.sell](../crates/world/src/purses.rs#L411). The eleven `find_customers` variants contained 13,759–44,028 operations each, including [proportional shares](../crates/world/src/purses/cohorts.rs#L43) and [affordability checks](../crates/world/src/purses/cohorts.rs#L526). These are static counts before backend optimization. Dynamic execution depends on loop counts and branches. Some low-level launches, including `seek_stall`, have timing data only.
+A second day 11 profile with `--sources` recorded 306 cached variants of 198 named systems at 9,353 source locations. The four `deliver_baskets` variants contained 50,939–107,553 expanded operations each. The largest single attribution was 44,353 operations at [the call to spread.sell](../crates/world/src/purses.rs#L411). The eleven `find_customers` variants contained 13,759–44,028 operations each, including [proportional shares](../crates/world/src/purses/cohorts.rs#L43) and [affordability checks](../crates/world/src/purses/cohorts.rs#L526). These are static counts before backend optimization. Dynamic execution depends on loop counts and branches. Some low-level launches, including `seek_stall`, have timing data only.
 
 The separate [metering example](../crates/core/examples/metering.rs) used one million meters in one group, half active, with one change per day. Over six alternating batches of 12 days, inferred changes took a median 0.070 ms/day and an explicit daily recount took 190.453 ms/day. Each batch verified the total. This compares two execution strategies on the same build. The economy changes many more rows and cannot expect the same savings.
 
@@ -46,7 +48,7 @@ Each build ran one primed 20-day trial using the [replay command below](#collect
 To measure the ownership reservation separately, run the following command and inspect `claim_peak` in the resulting file.
 
 ```sh
-target/release/bad_econ profile --people 1000000000 --groups 1000000 --audit-every 10 --skip 10 --days 1 --submissions target/ownership.json
+target/release/bad_econ profile --people 1000000000 --groups 1000000 --audit-every 10 --skip 10 --days 1 --label ownership
 ```
 
 ## Iterator migration
@@ -119,8 +121,8 @@ An experiment stored a permutation of household bands to avoid copying fields on
 To reproduce the two measurements, run the following commands for each release build and keep the output files separate.
 
 ```sh
-target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --audit-every 10 --repeat 1 --workgroup 64 --prime --output target/queries-replay.json
-target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 15 --days 2 --audit-every 10 --workgroup 64 --submissions target/queries-trace.json
+target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --audit-every 10 --repeat 1 --workgroup 64 --prime --label queries-replay
+target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 15 --days 2 --audit-every 10 --workgroup 64 --label queries-trace
 ```
 
 ## Automatic kernel splitting
@@ -212,13 +214,13 @@ The GPU was busy for 744.96 ms/day. The table assigns each interval once. Named 
 
 ### Reproduce automatic row packing
 
-Save the hand-packed replay from `a07625bf` as `target/metal-matching.json`. For the automatic row packing results, use `f1da98ad`. For the kernel splitting results, repeat the commands on the current revision with a new output filename. Run the profile command twice and compare the second capture with the earlier warm profile.
+Save the hand-packed replay from `a07625bf` with label `metal-matching`. For the automatic row packing results, use `f1da98ad`. For the kernel splitting results, repeat the commands on the current revision with a new run label. Run the profile command twice and compare the second capture with the earlier warm profile.
 
 ```sh
 cargo build --release --locked --bin bad_econ
-target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --audit-every 10 --repeat 2 --workgroup 64 --prime --output target/metal-automatic.json
-target/release/bad_econ compare-replays target/metal-matching.json target/metal-automatic.json
-target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 15 --days 2 --audit-every 10 --workgroup 64 --submissions target/automatic-profile.json
+target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --audit-every 10 --repeat 2 --workgroup 64 --prime --label metal-automatic
+target/release/bad_econ compare-replays "$PREVIOUS" "$CURRENT"
+target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 15 --days 2 --audit-every 10 --workgroup 64 --label automatic-profile
 ```
 
 ## Household matching
@@ -330,14 +332,14 @@ The fixed cutoff had the lower median in the primed replay. The adaptive cutoff 
 
 ### Reproduce the matching comparison
 
-Use the saved primed replay from `0cfd99da` as `target/metal-savings.json`. Run the profile twice and use the second capture to exclude cold shader compilation.
+Use the saved primed replay from `0cfd99da` with label `metal-savings`. Run the profile twice and use the second capture to exclude cold shader compilation.
 
 ```sh
 cargo build --release --locked --bin bad_econ
-target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --audit-every 10 --repeat 2 --workgroup 64 --prime --output target/metal-matching.json
-target/release/bad_econ compare-replays target/baseline.json target/metal-savings.json target/metal-matching.json
-target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 15 --days 2 --audit-every 10 --workgroup 64 --submissions target/matching-profile.json
-target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 4 --days 20 --audit-every 10 --workgroup 64 --submissions target/matching-window.json
+target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --audit-every 10 --repeat 2 --workgroup 64 --prime --label metal-matching
+target/release/bad_econ compare-replays "$BASELINE" "$PREVIOUS" "$CURRENT"
+target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 15 --days 2 --audit-every 10 --workgroup 64 --label matching-profile
+target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 4 --days 20 --audit-every 10 --workgroup 64 --label matching-window
 ```
 
 ## Savings checks and labor decisions
@@ -420,13 +422,13 @@ All 114 selected GPU library tests and 38 integration cases passed. The savings 
 
 ### Reproduce the comparison
 
-Use the previous primed replay from `e22fe5ea` as `target/metal-payroll.json`. Run the profile twice and use the second capture after shader compilation.
+Use the previous primed replay from `e22fe5ea` with label `metal-payroll`. Run the profile twice and use the second capture after shader compilation.
 
 ```sh
 cargo build --release --locked --bin bad_econ
-target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --audit-every 10 --repeat 2 --workgroup 64 --prime --output target/metal-savings.json
-target/release/bad_econ compare-replays target/baseline.json target/metal-payroll.json target/metal-savings.json
-target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 15 --days 2 --audit-every 10 --workgroup 64 --submissions target/savings-profile.json
+target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --audit-every 10 --repeat 2 --workgroup 64 --prime --label metal-savings
+target/release/bad_econ compare-replays "$BASELINE" "$PREVIOUS" "$CURRENT"
+target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 15 --days 2 --audit-every 10 --workgroup 64 --label savings-profile
 cargo test --release --locked -p bad_econ_world --lib -- savings_quotes_reuse_food_reserves_with_new_prices_and_draws_on_gpu
 cargo test --release --locked --test integration -- groups::people_who_shop_together groups::unions_fight groups::a_strike_fund
 ```
@@ -496,13 +498,13 @@ Days 16 and 17 contain incremental audits. The full replay above also covers the
 
 ### Reproduce the payroll comparison
 
-Save the primed replay from `9fd7932d` as `target/metal-payout.json`. Run the profile command twice and keep the second recording to exclude cold shader compilation. The standard profiler records timing and launch counts. The shader site counts above came from a separate instrumented build.
+Save the primed replay from `9fd7932d` with label `metal-payout`. Run the profile command twice and keep the second recording to exclude cold shader compilation. The standard profiler records timing and launch counts. The shader site counts above came from a separate instrumented build.
 
 ```sh
 cargo build --release --locked --bin bad_econ
-target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --audit-every 10 --repeat 2 --workgroup 64 --prime --output target/metal-payroll.json
-target/release/bad_econ compare-replays target/baseline.json target/metal-payout.json target/metal-payroll.json
-target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 15 --days 2 --audit-every 10 --workgroup 64 --submissions target/payroll-profile.json
+target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --audit-every 10 --repeat 2 --workgroup 64 --prime --label metal-payroll
+target/release/bad_econ compare-replays "$BASELINE" "$PREVIOUS" "$CURRENT"
+target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 15 --days 2 --audit-every 10 --workgroup 64 --label payroll-profile
 cargo test --release --locked -p bad_econ_markets --lib -- packed_pay_keeps_each_workers_credit_and_shortfall_on_gpu
 ```
 
@@ -548,13 +550,13 @@ The warm profile covers days 16 and 17. GPU busy time went from 816.08 to 812.15
 
 ### Reproduce the wallet settlement comparison
 
-Use the primed replay from `e3465902` as `target/metal-live.json`. Run the profile command twice and use the second measurement after shader compilation.
+Use the primed replay from `e3465902` with label `metal-live`. Run the profile command twice and use the second measurement after shader compilation.
 
 ```sh
 cargo build --release --locked --bin bad_econ
-target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --audit-every 10 --repeat 2 --workgroup 64 --prime --output target/metal-payout.json
-target/release/bad_econ compare-replays target/baseline.json target/metal-live.json target/metal-payout.json
-target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 15 --days 2 --audit-every 10 --workgroup 64 --submissions target/payout-profile.json
+target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --audit-every 10 --repeat 2 --workgroup 64 --prime --label metal-payout
+target/release/bad_econ compare-replays "$BASELINE" "$PREVIOUS" "$CURRENT"
+target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 15 --days 2 --audit-every 10 --workgroup 64 --label payout-profile
 ```
 
 ## Rail route search and column access
@@ -595,13 +597,13 @@ The separate warm profile covers days 16 and 17. GPU busy time fell from 826.92 
 
 ### Reproduce the rail comparison
 
-Use the primed replay from `afdeb861` as `target/metal-transitions.json`. Run the profile command twice and use the second measurement after shader compilation.
+Use the primed replay from `afdeb861` with label `metal-transitions`. Run the profile command twice and use the second measurement after shader compilation.
 
 ```sh
 cargo build --release --locked --bin bad_econ
-target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --audit-every 10 --repeat 2 --workgroup 64 --prime --output target/metal-live.json
-target/release/bad_econ compare-replays target/baseline.json target/metal-transitions.json target/metal-live.json
-target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 15 --days 2 --audit-every 10 --workgroup 64 --submissions target/live-profile.json
+target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --audit-every 10 --repeat 2 --workgroup 64 --prime --label metal-live
+target/release/bad_econ compare-replays "$BASELINE" "$PREVIOUS" "$CURRENT"
+target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 15 --days 2 --audit-every 10 --workgroup 64 --label live-profile
 ```
 
 ## Household relief assessment
@@ -625,13 +627,13 @@ The separate profile averaged 852.23 ms/day on days 16 and 17. GPU work took 826
 
 ### Reproduce the relief comparison
 
-Use the primed replay from `b7dca074` as `target/metal-scans.json`.
+Use the primed replay from `b7dca074` with label `metal-scans`.
 
 ```sh
 cargo build --release --locked --bin bad_econ
-target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --audit-every 10 --repeat 2 --workgroup 64 --prime --output target/metal-transitions.json
-target/release/bad_econ compare-replays target/baseline.json target/metal-scans.json target/metal-transitions.json
-target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 15 --days 2 --audit-every 10 --workgroup 64 --submissions target/bands-profile.json
+target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --audit-every 10 --repeat 2 --workgroup 64 --prime --label metal-transitions
+target/release/bad_econ compare-replays "$BASELINE" "$PREVIOUS" "$CURRENT"
+target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 15 --days 2 --audit-every 10 --workgroup 64 --label bands-profile
 ```
 
 ## Compile-time GPU specialization
@@ -693,13 +695,13 @@ Within these totals, `rank_digits` running alone changed from 11.37 to 9.34 ms/d
 
 ### Reproduce the specialization comparison
 
-Save the previous release replay as `target/metal-wallets.json`. Run the profile after the primed replay so the shader cache is warm.
+Save the previous release replay with label `metal-wallets`. Run the profile after the primed replay so the shader cache is warm.
 
 ```sh
 cargo build --release --locked --bin bad_econ
-target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --audit-every 10 --repeat 2 --workgroup 64 --prime --output target/metal-scans.json
-target/release/bad_econ compare-replays target/baseline.json target/metal-wallets.json target/metal-scans.json
-target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 15 --days 2 --audit-every 10 --workgroup 64 --submissions target/scans.json
+target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --audit-every 10 --repeat 2 --workgroup 64 --prime --label metal-scans
+target/release/bad_econ compare-replays "$BASELINE" "$PREVIOUS" "$CURRENT"
+target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 15 --days 2 --audit-every 10 --workgroup 64 --label scans
 ```
 
 ## Wallet initialization
@@ -761,14 +763,14 @@ The two-day profile measured **19.09 ms/day** less in basket delivery and **4.73
 
 ### Reproduce the wallet comparison
 
-Keep the firm review release replay at `target/metal-review.json`. Run the profile after the primed replay to use the warmed shaders.
+Keep the firm review release replay with label `metal-review`. Run the profile after the primed replay to use the warmed shaders.
 
 ```sh
 cargo gpu-wealth
 cargo build --release --locked --bin bad_econ
-target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --audit-every 10 --repeat 2 --workgroup 64 --prime --output target/metal-wallets.json
-target/release/bad_econ compare-replays target/baseline.json target/metal-review.json target/metal-wallets.json
-target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 15 --days 2 --audit-every 10 --workgroup 64 --submissions target/wallets.json
+target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --audit-every 10 --repeat 2 --workgroup 64 --prime --label metal-wallets
+target/release/bad_econ compare-replays "$BASELINE" "$PREVIOUS" "$CURRENT"
+target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 15 --days 2 --audit-every 10 --workgroup 64 --label wallets
 ```
 
 ## Firm reviews
@@ -811,13 +813,13 @@ Both Metal trials matched the original baseline and the household shopping relea
 
 ### Reproduce the review comparison
 
-Keep the previous replay at `target/metal-shopping.json`. Run the release on an otherwise idle GPU. Run the profile twice after a shader change so the second capture uses the warm cache.
+Keep the previous replay with label `metal-shopping`. Run the release on an otherwise idle GPU. Run the profile twice after a shader change so the second capture uses the warm cache.
 
 ```sh
 cargo build --release --locked --bin bad_econ
-target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --audit-every 10 --repeat 2 --workgroup 64 --prime --output target/metal-review.json
-target/release/bad_econ compare-replays target/baseline.json target/metal-shopping.json target/metal-review.json
-target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 9 --days 1 --audit-every 10 --workgroup 64 --timeline target/day-10.json
+target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --audit-every 10 --repeat 2 --workgroup 64 --prime --label metal-review
+target/release/bad_econ compare-replays "$BASELINE" "$PREVIOUS" "$CURRENT"
+target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 9 --days 1 --audit-every 10 --workgroup 64 --label day-10
 ```
 
 ## Household performance
@@ -943,13 +945,13 @@ This table splits the remaining **513.769 ms/day** of busy time by phase. Each i
 
 Run `cargo gpu-wealth` to check a million synthetic households after an edit. The command warms up the GPU and takes seven synchronized samples of each calculation. It checks buyer counts against a full split of each wealth band, verifies the amount spent and checks that people and holdings survive delivery. On this Mac the command took 12.78 seconds with a 6.02-second incremental build, then 4.00 seconds on a warm rerun.
 
-The release comparison below uses the complete simulation. Keep the old reports as `target/baseline.json` and `target/metal-households.json` and run each build separately.
+The release comparison below uses the complete simulation. Keep the reference runs labeled `baseline` and `metal-households` and run each build separately.
 
 ```sh
 cargo build --release --locked --bin bad_econ
-target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --audit-every 10 --repeat 2 --workgroup 64 --prime --output target/metal-shopping.json
-target/release/bad_econ compare-replays target/baseline.json target/metal-households.json target/metal-shopping.json
-target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 15 --days 2 --audit-every 10 --workgroup 64 --submissions target/shopping.json
+target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --audit-every 10 --repeat 2 --workgroup 64 --prime --label metal-shopping
+target/release/bad_econ compare-replays "$BASELINE" "$PREVIOUS" "$CURRENT"
+target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 15 --days 2 --audit-every 10 --workgroup 64 --label shopping
 ```
 
 ## Earlier ownership comparison
@@ -1042,17 +1044,17 @@ The two reference columns record the prescribed command without `--prime` on an 
 
 ## Reproduce the earlier ownership comparison
 
-Build each revision separately, keep other GPU work idle and give each report a distinct filename. The replay and profile commands work for the baseline and guarded builds too. The ownership benchmark and the saved-report comparison require the revised code.
+Build each revision separately, keep other GPU work idle and give each run a distinct label. The replay and profile commands work for the baseline and guarded builds too. The ownership benchmark and the replay comparison require the revised code.
 
 ```sh
 cargo build --release --locked --bin bad_econ
-target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --audit-every 10 --repeat 2 --workgroup 64 --prime --output target/metal-verified.json
+target/release/bad_econ replay --people 1000000000 --groups 1000000 --warmup 4 --days 20 --audit-every 10 --repeat 2 --workgroup 64 --prime --label metal-verified
 cargo run --release --locked --example claim_cost
-target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 4 --days 1 --audit-every 10 --workgroup 64 --submissions target/crew-profile.json
+target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 4 --days 1 --audit-every 10 --workgroup 64 --label crew-profile
 ```
 
-Once the reference and guarded reports have been saved as `baseline.json` and `guarded.json`, [compare the saved trials](performance.md#check-saved-replays) with the current executable.
+Once the reference and guarded runs have been recorded, [compare the saved trials](performance.md#check-saved-replays) with the current executable.
 
 ```sh
-target/release/bad_econ compare-replays target/baseline.json target/guarded.json target/metal-verified.json
+target/release/bad_econ compare-replays "$BASELINE" "$PREVIOUS" "$CURRENT"
 ```

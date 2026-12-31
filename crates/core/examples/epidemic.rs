@@ -129,9 +129,15 @@ fn main() -> Result<()> {
         );
         Ok(())
     })?;
-    println!(
-        "{people} people: {:.1} days/s",
-        200.0 / started.elapsed().as_secs_f64()
-    );
+    let elapsed = started.elapsed().as_secs_f64();
+    bad_econ_diagnostics::Throughput {
+        device: &world.device.name,
+        workgroup: world.device.workgroup(),
+        workload: "epidemic",
+        rows: people,
+        milliseconds: &[elapsed * 1000.0 / f64::from(200)],
+    }
+    .record()?;
+    println!("{people} people: {:.1} days/s", 200.0 / elapsed);
     Ok(())
 }

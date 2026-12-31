@@ -763,6 +763,7 @@ dependencies = [
  "anyhow",
  "bad_econ_analytics",
  "bad_econ_core",
+ "bad_econ_diagnostics",
  "bad_econ_domain",
  "bad_econ_finance",
  "bad_econ_research",
@@ -775,6 +776,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
 ]
 
 [[package]]
@@ -839,6 +841,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bad_econ_compute",
+ "bad_econ_diagnostics",
  "bad_econ_macros",
  "bad_econ_timing",
  "bad_econ_words",
@@ -859,6 +862,16 @@ dependencies = [
  "bad_econ_domain",
  "bad_econ_world",
  "bytemuck",
+]
+
+[[package]]
+name = "bad_econ_diagnostics"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -1045,6 +1058,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bad_econ_core",
+ "bad_econ_diagnostics",
  "bad_econ_domain",
  "bytemuck",
  "serde_json",

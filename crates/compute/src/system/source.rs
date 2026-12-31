@@ -27,10 +27,15 @@ pub struct RuleSource {
     pub lines: BTreeMap<String, SourceWork>,
 }
 
+static ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 impl RuleSource {
+    pub fn enable() {
+        ENABLED.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub(super) fn enabled() -> bool {
-        static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ENABLED.get_or_init(|| std::env::var_os("BAD_ECON_SOURCE_PROFILE").is_some())
+        ENABLED.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     fn position(ctx: &Context, loc: &Location) -> Option<String> {

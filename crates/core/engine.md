@@ -64,13 +64,13 @@ The game defines entities, relationships and rules in a Rust `#[model]` module. 
 
 Use `world.execution_plan()?` after several turns to see which rules reused work. The [GPU scenarios](src/model/tests/engine.rs) exercise tuning a tariff before a turn, keeping daily actions intact and restoring a checkpoint. The [named scenarios](src/world/launch/derived.rs) cover overrides, changing providers, overlapping updates, per-key writes and filtered sums.
 
-To inspect code generated for a particular workload, set the environment variable before starting the process.
+To inspect code generated for a particular workload, use `profile --sources` with the [DuckDB CLI](../../examples/diagnostics.md).
 
 ```sh
 cargo build --release --locked --bin bad_econ
-BAD_ECON_SOURCE_PROFILE=1 target/release/bad_econ profile --people 1000000 --groups 10000 --skip 1 --days 1 --submissions target/rules.json
+target/release/bad_econ profile --sources --people 1000000 --groups 10000 --skip 1 --days 1 --label rules
 ```
 
-Find a rule name in `systems` for measured launches and time. Its entries in `sources` describe the code expanded for cached variants. A variant may have been compiled before the measured day. Each entry has a definition and a map of source lines. Generated operations without a line use the definition. Counts describe the intermediate representation before backend optimization. A load inside a loop contributes one site regardless of trip count. Use a separate run without the environment variable for performance comparisons.
+Find a rule name in `gpu_systems` for measured launches and time. Its entries in `source_lines` describe the code expanded for cached variants. A variant may have been compiled before the measured day. Each entry has a definition and a source location. Generated operations without a line use the definition. Counts describe the intermediate representation before backend optimization. A load inside a loop contributes one site regardless of trip count. Use a separate run without `--sources` for performance comparisons.
 
 The [metering example](examples/metering.rs) compares incremental updates with an explicit daily recount and verifies both totals. The [economy benchmark](../../examples/metal-replay.md) measures the full simulation.

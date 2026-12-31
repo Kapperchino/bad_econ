@@ -4,7 +4,7 @@ use serde::Deserialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File},
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Seek, Write},
     num::NonZeroUsize,
     path::{Path, PathBuf},
     process::{Command, ExitCode, Stdio},
@@ -14,12 +14,10 @@ use std::{
 
 #[derive(Parser)]
 struct Arguments {
+    #[command(flatten)]
+    diagnostics: bad_econ::cli::Diagnostics,
     #[arg(long, default_value = "4")]
     shards: NonZeroUsize,
-    #[arg(long, default_value = "target/gpu-tests")]
-    output: PathBuf,
-    #[arg(long, default_value = "target/gpu-test-times.json")]
-    times: PathBuf,
     #[arg(
         long,
         num_args = 1..,
@@ -51,7 +49,7 @@ struct Case {
     name: String,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize)]
 enum Status {
     Passed,
     Failed,
@@ -69,6 +67,7 @@ impl Status {
     }
 }
 
+#[derive(serde::Serialize)]
 struct Outcome {
     name: String,
     status: Status,
@@ -86,6 +85,7 @@ impl Outcome {
     }
 }
 
+#[derive(serde::Serialize)]
 struct Printed {
     name: String,
     text: String,
@@ -94,6 +94,14 @@ struct Printed {
 enum Reading {
     Results,
     Printed,
+}
+
+#[derive(serde::Serialize)]
+struct ShardLog {
+    shard: usize,
+    output: String,
+    tests: Vec<Outcome>,
+    printed: Vec<Printed>,
 }
 
 struct Transcript {
@@ -162,29 +170,8 @@ struct Shard {
 struct Timings(BTreeMap<String, f64>);
 
 impl Timings {
-    fn load(path: &Path) -> Result<Self> {
-        Ok(Self(match path.exists() {
-            true => serde_json::from_str(&fs::read_to_string(path)?)?,
-            false => BTreeMap::new(),
-        }))
-    }
-
     fn seconds(&self, name: &str) -> f64 {
         self.0.get(name).copied().unwrap_or(1.0)
-    }
-
-    fn updated(mut self, outcomes: &[Outcome]) -> Self {
-        self.0.extend(
-            outcomes
-                .iter()
-                .filter(|outcome| outcome.status == Status::Passed)
-                .map(|outcome| (outcome.name.clone(), outcome.seconds)),
-        );
-        self
-    }
-
-    fn save(&self, path: &Path) -> Result<()> {
-        Ok(fs::write(path, serde_json::to_string_pretty(&self.0)?)?)
     }
 }
 
@@ -281,11 +268,6 @@ fn executables(cargo: &[String]) -> Result<Vec<PathBuf>> {
 }
 
 fn isolated(executables: Vec<PathBuf>, directory: &Path) -> Result<Vec<PathBuf>> {
-    match directory.exists() {
-        true => fs::remove_dir_all(directory)?,
-        false => (),
-    }
-    fs::create_dir_all(directory)?;
     let directory = directory.canonicalize()?;
     executables
         .into_iter()
@@ -376,9 +358,9 @@ fn run_executable(executable: &Path, names: &[&str], log: &mut File) -> Result<T
     Ok(transcript)
 }
 
-fn run_shard(index: usize, shard: &Shard, output: &Path) -> Result<Vec<Transcript>> {
-    let mut log = File::create(output.join(format!("shard-{index}.log")))?;
-    shard
+fn run_shard(index: usize, shard: &Shard) -> Result<ShardLog> {
+    let mut log = tempfile::tempfile()?;
+    let transcripts = shard
         .cases
         .iter()
         .map(|case| case.executable.as_path())
@@ -393,17 +375,28 @@ fn run_shard(index: usize, shard: &Shard, output: &Path) -> Result<Vec<Transcrip
                 .collect::<Vec<_>>();
             run_executable(executable, &names, &mut log)
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    log.rewind()?;
+    let mut output = Vec::new();
+    log.read_to_end(&mut output)?;
+    let mut result = ShardLog {
+        shard: index,
+        output: String::from_utf8_lossy(&output).into_owned(),
+        tests: Vec::new(),
+        printed: Vec::new(),
+    };
+    for transcript in transcripts {
+        result.tests.extend(transcript.outcomes);
+        result.printed.extend(transcript.printed);
+    }
+    Ok(result)
 }
 
 fn main() -> Result<ExitCode> {
     let arguments = Arguments::parse();
     let started = Instant::now();
-    fs::create_dir_all(&arguments.output)?;
-    let executables = isolated(
-        executables(&arguments.cargo)?,
-        &arguments.output.join("executables"),
-    )?;
+    let directory = tempfile::tempdir()?;
+    let executables = isolated(executables(&arguments.cargo)?, directory.path())?;
     let cases = selected(
         executables
             .iter()
@@ -412,14 +405,13 @@ fn main() -> Result<ExitCode> {
             .concat(),
         &arguments.only,
     )?;
-    let timings = Timings::load(&arguments.times)?;
+    let timings = Timings(arguments.diagnostics.db().test_history()?);
     let shards = balanced(cases.clone(), arguments.shards, &timings);
-    let output = arguments.output.as_path();
     let transcripts = thread::scope(|scope| {
         shards
             .iter()
             .enumerate()
-            .map(|(index, shard)| scope.spawn(move || run_shard(index, shard, output)))
+            .map(|(index, shard)| scope.spawn(move || run_shard(index, shard)))
             .collect::<Vec<_>>()
             .into_iter()
             .map(|handle| {
@@ -428,21 +420,20 @@ fn main() -> Result<ExitCode> {
                     .map_err(|_| anyhow!("a test shard panicked"))?
             })
             .collect::<Result<Vec<_>>>()
-    })?
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>();
+    })?;
     if arguments.show_output {
         transcripts
             .iter()
             .flat_map(|transcript| &transcript.printed)
             .for_each(|printed| println!("---- {}\n{}", printed.name, printed.text.trim_end()));
     }
+    arguments
+        .diagnostics
+        .record(bad_econ::diagnostics::Report::TestTimings, &transcripts)?;
     let outcomes = transcripts
         .into_iter()
-        .flat_map(|transcript| transcript.outcomes)
+        .flat_map(|shard| shard.tests)
         .collect::<Vec<_>>();
-    timings.updated(&outcomes).save(&arguments.times)?;
     let report = Report::of(&cases, &outcomes, shards.len(), started.elapsed());
     report.print();
     Ok(report.exit_code())

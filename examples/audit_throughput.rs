@@ -5,10 +5,12 @@ use bad_econ_domain::{Experiment, ObservationSnapshot, Scenario};
 use bad_econ_simulation::Simulation;
 use clap::Parser;
 use serde::Serialize;
-use std::{num::NonZeroU32, path::PathBuf};
+use std::num::NonZeroU32;
 
 #[derive(Parser)]
 struct Arguments {
+    #[command(flatten)]
+    diagnostics: bad_econ::cli::Diagnostics,
     #[arg(long, value_delimiter = ',', default_value = "10000,100000,1000000")]
     sizes: Vec<u32>,
     #[arg(long, default_value_t = 42)]
@@ -21,8 +23,6 @@ struct Arguments {
     repeats: NonZeroU32,
     #[arg(long, default_value = "3")]
     trials: NonZeroU32,
-    #[arg(long)]
-    output: PathBuf,
 }
 
 #[derive(Serialize)]
@@ -41,7 +41,7 @@ struct ObservationReport<'a> {
 
 fn main() -> Result<()> {
     let args = Arguments::parse();
-    record_each(&args.output, &args.sizes, |&households| {
+    record_each(&args.diagnostics, &args.sizes, |&households| {
         measure(households, &args)
     })
 }

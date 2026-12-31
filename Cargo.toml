@@ -15,6 +15,7 @@ bad_econ_compute = { path = "crates/compute" }
 bad_econ_core = { path = "crates/core" }
 bad_econ_macros = { path = "crates/macros" }
 bad_econ_demography = { path = "crates/demography" }
+bad_econ_diagnostics = { path = "crates/diagnostics" }
 bad_econ_domain = { path = "crates/domain" }
 bad_econ_economy = { path = "crates/economy" }
 bad_econ_enterprise = { path = "crates/enterprise" }
@@ -57,6 +58,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
 syn = { version = "2", features = ["extra-traits", "full"] }
+tempfile = "3"
 sysinfo = { version = "=0.39.6", default-features = false, features = ["system"] }
 windows = { version = "=0.62.2", default-features = false, features = ["Win32_Graphics_Dxgi"] }
 
@@ -83,6 +85,7 @@ viewer = ["dep:bad_econ_viewer"]
 [dependencies]
 bad_econ_analytics.workspace = true
 bad_econ_core.workspace = true
+bad_econ_diagnostics.workspace = true
 bad_econ_domain.workspace = true
 bad_econ_simulation.workspace = true
 bad_econ_viewer = { workspace = true, optional = true }
@@ -91,6 +94,7 @@ clap.workspace = true
 mimalloc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 
 [dev-dependencies]
 bytemuck.workspace = true

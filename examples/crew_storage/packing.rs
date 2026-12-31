@@ -56,6 +56,14 @@ pub(super) fn benchmark(
     (positions[rows] as usize == occupied && index == occupied)
         .then_some(())
         .context("employment count changed during packing")?;
+    bad_econ::diagnostics::Throughput {
+        device: &device.name,
+        workgroup: device.workgroup(),
+        workload: "crew_packing",
+        rows,
+        milliseconds: &[time],
+    }
+    .record()?;
     println!("GPU count, scan and pack      {time:.3} ms per pass over {rows} rows");
     println!(
         "Verified {occupied} employment records with {} overflow slots",

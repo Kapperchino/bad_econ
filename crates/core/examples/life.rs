@@ -33,6 +33,14 @@ fn main() -> Result<()> {
     let started = Instant::now();
     world.run(steps)?;
     let elapsed = started.elapsed().as_secs_f64();
+    bad_econ_diagnostics::Throughput {
+        device: &world.device.name,
+        workgroup: world.device.workgroup(),
+        workload: "life",
+        rows: shape.rows(),
+        milliseconds: &[elapsed * 1000.0 / f64::from(steps)],
+    }
+    .record()?;
     let squares = world.entities::<life::Square>()?;
     let alive = squares.iter().filter(|square| square.alive).count();
     println!(

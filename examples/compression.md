@@ -62,7 +62,7 @@ Run the following command on each revision with distinct output paths. The earli
 ```sh
 cargo run --locked --bin bad_econ -- parity --people 100000 --groups 50000 --order-groups each \
   --experiment shortage --first-seed 42 --seeds 3 --days 20 --averaged 20 --traced 0 \
-  --distribution-limit 10 --consumption-limit 10 --output target/shortage-score.json
+  --distribution-limit 10 --consumption-limit 10 --label shortage-score
 ```
 
 ### Million-person validation on Vulkan
@@ -1226,32 +1226,35 @@ Supplementary measures include the unemployment rate, famine deaths per 100 init
 
 ## Reproduce the study
 
-Run in Bash from the repository root in a fresh output directory. Each call to `compare_households` runs one separate-person reference per seed, reuses it for every requested row budget and scores each setting independently. The function returns a failure status if any setting reaches or exceeds 10% under either check. The full sweep includes known failures.
+Run in Bash from the repository root with the DuckDB CLI on your PATH. Each call to `compare_households` runs one separate-person reference per seed, reuses it for every requested row budget and scores each setting independently. The function returns a failure status if any setting reaches or exceeds 10% under either check. The full sweep includes known failures.
 
 ```bash
 cargo build --locked --profile quick --bin bad_econ --example compression_error --example crew_storage
-out=target/compression
-mkdir -p "$out"
+export BAD_ECON_DATABASE=target/compression/study-$$.duckdb
 compare_households() (
   people=$1
   days=$2
   scenario=$3
   shift 3
-  prefix="$out/$people-$days-$scenario-${seeds[0]}"
+  prefix="$people-$days-$scenario-${seeds[0]}"
   for groups in each "$@"; do
     for seed in "${seeds[@]}"; do
       name="$prefix-$groups-$seed"
       target/quick/bad_econ run --people "$people" --days "$days" --seed "$seed" \
         --experiment "$scenario" --groups "$groups" --firm-groups each --order-groups each \
-        --trajectory "$name.jsonl" --output "$name.json" || exit 1
+        --trajectory --label "$name" > /dev/null || exit 1
     done
   done
+  run_ids() {
+    duckdb -readonly -list -noheader "$BAD_ECON_DATABASE" -c \
+      "SELECT max(run_id) FROM runs WHERE kind='run' AND starts_with(label, '$prefix-$1-') GROUP BY label ORDER BY label"
+  }
   result_code=0
   for groups in "$@"; do
     for metric in worst all-windows; do
       target/quick/examples/compression_error --comparison paired --days "$days" --window 20 \
-        --metric "$metric" --limit 10 --reference "$prefix-each-"*.jsonl \
-        --grouped "$prefix-$groups-"*.jsonl || result_code=1
+        --metric "$metric" --limit 10 --reference $(run_ids each) \
+        --grouped $(run_ids "$groups") || result_code=1
     done
   done
   exit "$result_code"
@@ -1300,12 +1303,12 @@ For a shorter check, `cargo parity` measures the final averaging period for each
 ```sh
 cargo parity --people 100000 --groups 40000,50000 --order-groups each --experiment shortage \
   --first-seed 42 --seeds 3 --days 20 --averaged 20 --traced 0 \
-  --distribution-limit 10 --consumption-limit 10 --output target/compression/parity.json
+  --distribution-limit 10 --consumption-limit 10 --label parity
 ```
 
 ### Earlier short study at checkpoint format 65
 
-The numbers below are the maximum of the three distribution checks over all three seeds for 100,000 people over 20 days. Use the previous command with each experiment and `--groups 10000,20000,25000,33334,40000,50000`, saving a separate output file for each scenario. These checks cover one window and three measures. They cannot certify the longer runs.
+The numbers below are the maximum of the three distribution checks over all three seeds for 100,000 people over 20 days. Use the previous command with each experiment and `--groups 10000,20000,25000,33334,40000,50000`, using a separate label for each scenario. These checks cover one window and three measures. They cannot certify the longer runs.
 
 | Household rows | Baseline | Shortage | Transport | Concentrated |
 | ---: | ---: | ---: | ---: | ---: |
@@ -1323,7 +1326,7 @@ None of the six row budgets passed all four scenarios at the strict 10% limit. F
 ```sh
 target/quick/bad_econ benchmark --sizes 1000000000 --groups 2000000 \
   --firm-groups 100000 --order-groups 100000 --warmup 1 --days 3 \
-  --seed 42 --output target/compression/billion.json
+  --seed 42 --label billion
 target/quick/examples/crew_storage --people 1000000 --groups 100000 --days 10
 ```
 
