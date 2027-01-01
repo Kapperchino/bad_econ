@@ -102,7 +102,7 @@ impl Derivation {
                 })
             })
             .collect::<Vec<_>>();
-        let rows = (settings.is_empty() && !inputs.is_empty())
+        let rows = (!inputs.is_empty())
             .then(|| Changes::derived(name, table, inputs, stable.into_iter().collect()));
         Some(Self {
             settings: settings.into_iter().collect(),
@@ -141,6 +141,11 @@ impl Derivation {
         match &self.rows {
             Some(filter)
                 if let FilterPlan::Changed(changes) = FilterPlan::of(filter)
+                    && self
+                        .previous
+                        .lock()
+                        .expect("rule settings")
+                        .settings_match(world, &self.settings)
                     && keys != 0
                     && world.device.workgroup().is_multiple_of(keys) =>
             {
@@ -197,17 +202,37 @@ impl Derivation {
 }
 
 impl Refresh {
-    pub fn journals(self, world: &World, spec: &SystemSpec) -> Option<Vec<(Journal, Arc<Log>)>> {
-        let rule = spec.tracing.rule()?;
-        let table = spec.visits_all_rows()?;
+    pub fn journals(
+        self,
+        world: &World,
+        systems: &[crate::system::SystemInstance],
+    ) -> Option<Vec<(Journal, Arc<Log>)>> {
+        let table = systems.first()?.spec.visits_all_rows()?;
         let store = world.table(table);
-        let mut columns = match self {
-            Self::Full => rule.conditional.clone(),
-            Self::Sparse => spec.writes.iter().map(|write| write.column).collect(),
-        };
-        columns.retain(|&column| world.tables.partition(column).is_none());
-        (!columns.is_empty() && store.rows <= (u32::MAX as usize - 4) / 2)
-            .then(|| store.derived.listeners(&columns, store.rows))
+        (store.rows <= (u32::MAX as usize - 4) / 2).then_some(())?;
+        let mut columns = BTreeSet::new();
+        let mut blocked = BTreeSet::new();
+        for system in systems {
+            let spec = &system.spec;
+            (spec.visits_all_rows() == Some(table)).then_some(())?;
+            let rule = spec.tracing.rule()?;
+            for write in &spec.writes {
+                match self {
+                    Self::Full if !rule.conditional.contains(&write.column) => {
+                        blocked.insert(write.column);
+                    }
+                    _ => {
+                        columns.insert(write.column);
+                    }
+                }
+            }
+        }
+        let columns = columns
+            .difference(&blocked)
+            .copied()
+            .filter(|&column| column.table == table && world.tables.partition(column).is_none())
+            .collect::<Vec<_>>();
+        (!columns.is_empty()).then(|| store.derived.listeners(&columns, store.rows))
     }
 }
 

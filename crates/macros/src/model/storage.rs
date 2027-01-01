@@ -121,3 +121,81 @@ impl Layout {
         })
     }
 }
+
+struct Edit<'a> {
+    record: &'a Ident,
+    owner: &'a Expr,
+    slot: Ident,
+    error: Option<Error>,
+}
+
+impl Edit<'_> {
+    fn field(&self, expr: &Expr) -> Option<Expr> {
+        let mut at = expr;
+        let mut members = Vec::new();
+        while let Expr::Field(field) = at {
+            members.push(&field.member);
+            at = &field.base;
+        }
+        (!members.is_empty() && matches!(at, Expr::Path(p) if p.path.is_ident(self.record)))
+            .then_some(())?;
+        let owner = self.owner;
+        let slot = &self.slot;
+        members.reverse();
+        Some(syn::parse_quote!(#owner #(.#members)* [#slot]))
+    }
+}
+
+impl syn::visit_mut::VisitMut for Edit<'_> {
+    fn visit_pat_ident_mut(&mut self, pat: &mut syn::PatIdent) {
+        if pat.ident == *self.record || pat.ident == self.slot {
+            self.error = Some(Error::new_spanned(
+                &*pat,
+                "use a distinct name inside a slot update",
+            ));
+        }
+        syn::visit_mut::visit_pat_ident_mut(self, pat);
+    }
+
+    fn visit_expr_mut(&mut self, expr: &mut Expr) {
+        match self.field(expr) {
+            Some(projected) => *expr = projected,
+            None if matches!(expr, Expr::Path(p) if p.path.is_ident(self.record)) => {
+                self.error = Some(Error::new_spanned(
+                    expr,
+                    "access individual fields inside a slot update",
+                ));
+            }
+            None => syn::visit_mut::visit_expr_mut(self, expr),
+        }
+    }
+}
+
+pub(super) fn edit(call: &syn::ExprMethodCall) -> Option<Expr> {
+    use syn::visit_mut::VisitMut;
+    (call.args.len() == 2 && matches!(*call.receiver, Expr::Path(_))).then_some(())?;
+    let Expr::Closure(update) = &call.args[1] else {
+        None?
+    };
+    let syn::Pat::Ident(binding) = update.inputs.first()? else {
+        None?
+    };
+    (update.inputs.len() == 1 && binding.subpat.is_none()).then_some(())?;
+    let slot = quote::format_ident!("__slot_of_{}", binding.ident);
+    let mut edit = Edit {
+        record: &binding.ident,
+        owner: &call.receiver,
+        slot: slot.clone(),
+        error: None,
+    };
+    let mut body = update.body.clone();
+    edit.visit_expr_mut(&mut body);
+    let index = &call.args[0];
+    Some(match edit.error {
+        Some(error) => {
+            let message = error.to_compile_error();
+            syn::parse_quote!({ #message })
+        }
+        None => syn::parse_quote!({ let #slot = (#index) as usize; #body }),
+    })
+}

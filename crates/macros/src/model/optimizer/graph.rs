@@ -97,8 +97,13 @@ impl Schema {
     }
 }
 
+pub(in crate::model) enum Total<'a> {
+    Sum(&'a Ident),
+    Count(&'a Ident),
+}
+
 struct GroupSum {
-    value: Column,
+    value: Option<Column>,
     link: Column,
     predicate: Option<Column>,
 }
@@ -153,19 +158,24 @@ impl Inputs<'_> {
         let source = self.slices.get(&aggregate.list)?;
         let link = Column::new(source, &aggregate.link);
         (self.schema.links.get(&link) == Some(self.owner)).then_some(())?;
-        let value = Column::new(source, &aggregate.value);
+        let value = aggregate
+            .value
+            .as_ref()
+            .map(|field| Column::new(source, field));
         let predicate = aggregate
             .predicate
             .as_ref()
             .map(|field| Column::new(source, field));
-        for field in std::iter::once(&value).chain(predicate.iter()) {
+        for field in value.iter().chain(predicate.iter()) {
             self.add(field.clone(), Route::Group(link.clone()))?;
         }
         if aggregate.incremental()
-            && matches!(
-                self.schema.scalar(&value)?,
-                Scalar::Integer(_) | Scalar::Bool
-            )
+            && value.as_ref().is_none_or(|column| {
+                matches!(
+                    self.schema.scalar(column),
+                    Some(Scalar::Integer(_) | Scalar::Bool)
+                )
+            })
             && predicate
                 .as_ref()
                 .is_none_or(|column| self.schema.scalar(column) == Some(Scalar::Bool))
@@ -197,6 +207,17 @@ impl Inputs<'_> {
             {
                 let mut path = Vec::new();
                 let table = self.linked(&f.base, &mut path)?;
+                for (slot, link) in path.iter().enumerate() {
+                    let route = match slot {
+                        0 => Route::Local,
+                        _ => Route::Linked(path[..slot].to_vec()),
+                    };
+                    self.routes
+                        .get(link)
+                        .is_none_or(|known| *known == route)
+                        .then_some(())?;
+                    self.routes.insert(link.clone(), route);
+                }
                 self.add(Column::new(&table, name), Route::Linked(path))
             }
             Op::Call(Call::Iterator) if let Expr::MethodCall(call) = value.source => {
@@ -209,10 +230,19 @@ impl Inputs<'_> {
     fn direct_sum(&mut self, derived: &Derived<'_>) -> Option<GroupSum> {
         let output = derived.program.output()?;
         let target = Column::new(self.owner, output.field);
-        (self.schema.scalar(&target)?.wide()
-            && matches!(output.expression, Expr::MethodCall(call) if call.method == "sum"))
-        .then_some(())?;
-        self.sum.take()
+        let Expr::MethodCall(call) = output.expression else {
+            None?
+        };
+        let sum = self.sum.take()?;
+        let ty = self.schema.scalar(&target)?;
+        match &sum.value {
+            Some(_) if call.method == "sum" && ty.wide() => (),
+            None if call.method == "count" && matches!(ty, Scalar::Integer(_)) && !ty.wide() => (),
+            _ => None?,
+        }
+        self.routes
+            .insert(sum.link.clone(), Route::Group(sum.link.clone()));
+        Some(sum)
     }
 
     fn infer(&mut self, derived: &Derived<'_>) -> Option<()> {
@@ -239,7 +269,7 @@ impl Inputs<'_> {
                 self.add(column, Route::Local)?;
             }
         }
-        (!self.routes.is_empty()).then_some(())
+        (!self.routes.is_empty() || self.sum.is_some()).then_some(())
     }
 }
 
@@ -308,6 +338,7 @@ impl Graph {
                 for item in &mut block.items {
                     if let ImplItem::Fn(method) = item {
                         optimizer.expand(method)?;
+                        optimizer.partial_stores(method);
                         relationships::infer(&schema, &owner, method);
                     }
                 }
@@ -436,11 +467,15 @@ impl Graph {
             })
     }
 
-    pub fn total(&self, owner: &Ident, method: &Ident) -> Option<&Ident> {
+    pub fn total(&self, owner: &Ident, method: &Ident) -> Option<Total<'_>> {
         let node = self.node(owner, method)?;
         (!node.inputs.is_empty()).then_some(())?;
-        node.sum.as_ref()?;
-        node.summary.outputs.first()
+        let sum = node.sum.as_ref()?;
+        let output = node.summary.outputs.first()?;
+        Some(match sum.value {
+            Some(_) => Total::Sum(output),
+            None => Total::Count(output),
+        })
     }
 
     pub fn filter(&self, owner: &Ident, method: &Ident, name: &Ident) -> Option<TokenStream> {
@@ -450,7 +485,6 @@ impl Graph {
         let changes = quote!(::bad_econ_core::filter::Changes);
         let plan = match &node.sum {
             Some(sum) => {
-                let value = sum.value.id();
                 let owner_link = sum.link.id();
                 let predicate = match &sum.predicate {
                     Some(column) => {
@@ -460,7 +494,13 @@ impl Graph {
                     None => quote!(None),
                 };
                 let output = Column::new(owner, node.summary.outputs.first()?).id();
-                quote!(#changes::sum(#watcher, #value, #owner_link, #predicate, #output))
+                match &sum.value {
+                    Some(column) => {
+                        let value = column.id();
+                        quote!(#changes::sum(#watcher, #value, #owner_link, #predicate, #output))
+                    }
+                    None => quote!(#changes::count(#watcher, #owner_link, #predicate, #output)),
+                }
             }
             None => {
                 let paths = node.inputs.iter().map(|(input, route)| route.tokens(input));

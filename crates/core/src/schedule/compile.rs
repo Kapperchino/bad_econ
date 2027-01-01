@@ -14,6 +14,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write,
     ops::Range,
+    sync::OnceLock,
 };
 
 const STAGE_BINDINGS: usize = 24;
@@ -37,6 +38,7 @@ struct Placed {
 }
 
 struct CompiledPass {
+    variants: Vec<OnceLock<SystemInstance>>,
     systems: Vec<SystemInstance>,
     origins: Vec<Origin>,
     configs: Vec<ConfigId>,
@@ -58,6 +60,7 @@ impl CompiledPass {
                 }
                 _ => None,
             },
+            variants: placed.iter().map(|_| OnceLock::new()).collect(),
             origins: placed.iter().map(|placed| placed.origin).collect(),
             systems: placed.into_iter().map(|placed| placed.instance).collect(),
             configs,
@@ -769,11 +772,21 @@ impl<C: Driver> CompiledSchedule<C> {
                 if mode != system.lane_mode {
                     let origin = pass.origins[at];
                     let spec = &self.stages[origin.stage].node.passes()[origin.pass];
-                    systems.to_mut()[at] = (spec.instantiate)(
-                        world,
-                        &|config| offered(&self.configs, config),
-                        Some(mode),
-                    );
+                    let bind = || {
+                        (spec.instantiate)(
+                            world,
+                            &|config| offered(&self.configs, config),
+                            Some(mode),
+                        )
+                    };
+                    let cached = pass.variants[at].get_or_init(bind);
+                    systems.to_mut()[at] = match cached.lane_mode == mode
+                        && cached.key == system.key
+                        && cached.keys == system.keys
+                    {
+                        true => cached.clone(),
+                        false => bind(),
+                    };
                 }
             }
         }

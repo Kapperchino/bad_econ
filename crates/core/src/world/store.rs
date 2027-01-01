@@ -560,6 +560,24 @@ impl Derived {
             .collect()
     }
 
+    pub(super) fn retained(&self, id: Journal, log: &Arc<crate::filter::Log>) -> bool {
+        self.stores()
+            .journals
+            .get(&id)
+            .is_some_and(|current| Arc::ptr_eq(current, log))
+    }
+
+    pub(super) fn forget_log(&self, id: Journal, log: &Arc<crate::filter::Log>) {
+        let mut stores = self.stores();
+        if stores
+            .journals
+            .get(&id)
+            .is_some_and(|current| Arc::ptr_eq(current, log))
+        {
+            stores.journals.remove(&id);
+        }
+    }
+
     pub(super) fn written_log(
         &self,
         id: bad_econ_compute::system::Journal,

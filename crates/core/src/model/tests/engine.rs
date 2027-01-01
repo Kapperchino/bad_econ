@@ -1517,6 +1517,7 @@ mod tariffs {
     pub struct Town {
         pub revenue: u64,
         pub reserve: u64,
+        pub customers: u32,
     }
 
     impl Provider {
@@ -1528,6 +1529,12 @@ mod tariffs {
     }
 
     impl Home {
+        fn subscribe(&mut self) {
+            if self.day() == 2 && self.index() == 8 {
+                self.provider = Ref::<Provider>::new(2);
+            }
+        }
+
         fn price(&mut self, providers: &[Provider]) {
             self.charge = providers[self.provider.row()].rate * 3;
         }
@@ -1537,6 +1544,9 @@ mod tariffs {
         }
 
         fn cancel(&mut self) {
+            if self.day() == 1 && self.index() == 514 {
+                self.town = Ref::<Town>::new(3);
+            }
             if self.day() == 2 && self.index() == 2 {
                 self.active = false;
             }
@@ -1544,6 +1554,13 @@ mod tariffs {
     }
 
     impl Town {
+        fn subscribers(&mut self, homes: &[Home]) {
+            self.customers = homes
+                .related(|home| home.town)
+                .filter(|home| home.active)
+                .count();
+        }
+
         fn subtotal(&self, homes: &[Home]) -> u64 {
             homes
                 .iter()
@@ -1583,7 +1600,9 @@ fn inferred_changes_cross_links_and_group_totals_after_restore_on_gpu() -> Resul
     for relation in [
         "town_compute_shared_0",
         "update totals by difference",
+        "update counts by difference",
         "linked Provider::rate",
+        "local Home::provider",
         "local Home::charge",
         "group Home::active",
         "group Home::bill",
@@ -1592,10 +1611,13 @@ fn inferred_changes_cross_links_and_group_totals_after_restore_on_gpu() -> Resul
     }
     let opening = world.checkpoint()?;
     world.advance()?;
-    let mut expected = [2072u64, 2048, 2072, 2048];
+    let mut expected = [2072u64, 2048, 2040, 2080];
     assert_eq!(revenue.read(&world)?, expected);
+    let customers = projection!(Town, |customers| customers);
+    assert_eq!(customers.read(&world)?, [256, 256, 255, 257]);
     world.run(2)?;
-    expected[0] = 2040;
+    expected[0] = 2064;
+    assert_eq!(customers.read(&world)?, [255, 256, 255, 257]);
     assert_eq!(revenue.read(&world)?, expected);
     let reserve = projection!(Town, |reserve| reserve);
     assert_eq!(
@@ -1604,6 +1626,7 @@ fn inferred_changes_cross_links_and_group_totals_after_restore_on_gpu() -> Resul
     );
     world.restore(&opening)?;
     world.run(3)?;
+    assert_eq!(customers.read(&world)?, [255, 256, 255, 257]);
     assert_eq!(revenue.read(&world)?, expected);
     Ok(())
 }
@@ -2104,5 +2127,86 @@ fn independent_traversals_share_work_and_keep_consumers_after_their_inputs_on_gp
             && plan.contains("expanded 4 entries for few"),
         "{plan}"
     );
+    Ok(())
+}
+
+#[model]
+mod sensors {
+    #[derive(Default)]
+    pub struct Sensor {
+        pub active: bool,
+        pub input: u32,
+        pub low: u32,
+        pub high: u32,
+        pub result: u32,
+    }
+
+    fn score(input: u32) -> u32 {
+        let shifted = (input + 1) * 2 + 3;
+        let scale = (input + 2) * 3 + 1;
+        shifted * scale + shifted + scale
+    }
+
+    fn predict(input: u32) -> u32 {
+        let first = score(input) + score(input + 1);
+        let second = score(input + 2) + score(input + 3);
+        first + second + score(input + 4)
+    }
+
+    impl Sensor {
+        fn sample(&mut self) {
+            self.input = if self.active {
+                self.input + 1
+            } else {
+                self.input
+            };
+        }
+
+        fn lower(&mut self) {
+            self.low = score(self.input) + 1;
+        }
+
+        fn upper(&mut self) {
+            self.high = score(self.input) + 2;
+        }
+
+        fn choose(&mut self) {
+            if self.active {
+                self.result = predict(self.input);
+            } else {
+                self.result = self.low;
+            }
+        }
+    }
+}
+
+#[test]
+fn split_branches_and_cached_helper_arguments_follow_partial_edits_on_gpu() -> Result<()> {
+    use sensors::Sensor;
+    let mut game = sensors::builder();
+    game.create(259, |row| Sensor {
+        active: row % 17 == 0,
+        input: row as u32,
+        ..Sensor::default()
+    });
+    let mut world = game.open(7)?;
+    world.run(3)?;
+    let plan = world.execution_plan()?;
+    assert!(
+        plan.contains("sensor_choose_otherwise") && plan.contains("sensor_compute_shared_"),
+        "{plan}"
+    );
+    let score = |n: u32| (2 * n + 6) * (3 * n + 8) - 1;
+    for (row, sensor) in world.entities::<Sensor>()?.iter().enumerate() {
+        let n = row as u32 + 3 * u32::from(row % 17 == 0);
+        assert_eq!(sensor.input, n);
+        assert_eq!(sensor.low, score(n) + 1);
+        assert_eq!(sensor.high, score(n) + 2);
+        let result = match sensor.active {
+            true => (n..n + 5).map(score).sum::<u32>(),
+            false => sensor.low,
+        };
+        assert_eq!(sensor.result, result);
+    }
     Ok(())
 }

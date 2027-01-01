@@ -6,7 +6,7 @@ pub(in crate::model) struct Aggregate {
     pub list: Ident,
     pub link: Ident,
     pub predicate: Option<Ident>,
-    pub value: Ident,
+    pub value: Option<Ident>,
     pub result: Scalar,
 }
 
@@ -72,19 +72,24 @@ impl Relation {
 
 impl Aggregate {
     pub fn of(sum: &ExprMethodCall) -> Option<Self> {
-        (sum.method == "sum" && sum.args.is_empty()).then_some(())?;
+        sum.args.is_empty().then_some(())?;
         let pipeline = Pipeline::read(&sum.receiver);
         let Expr::MethodCall(root) = pipeline.root else {
             None?
         };
         let Relation { list, column: link } = Relation::of(root)?;
-        let (map, predicate) = match pipeline.calls.as_slice() {
-            [map] => (map, None),
-            [map, filter] if filter.method == "filter" => (map, Some(projection(filter)?)),
+        let (value, filters) = match (sum.method.to_string().as_str(), pipeline.calls.as_slice()) {
+            ("count", filters) => (None, filters),
+            ("sum", [map, filters @ ..]) if map.method == "map" => {
+                (Some(projection(map)?), filters)
+            }
             _ => None?,
         };
-        (map.method == "map").then_some(())?;
-        let value = projection(map)?;
+        let predicate = match filters {
+            [] => None,
+            [filter] if filter.method == "filter" => Some(projection(filter)?),
+            _ => None?,
+        };
         let result = match sum.turbofish.as_ref().and_then(|args| args.args.first()) {
             Some(syn::GenericArgument::Type(ty)) => Scalar::declared(ty),
             _ => Scalar::Unknown,
@@ -99,9 +104,9 @@ impl Aggregate {
     }
 
     pub fn incremental(&self) -> bool {
-        self.result.wide()
-            && self.predicate.as_ref() != Some(&self.value)
-            && self.predicate.as_ref() != Some(&self.link)
-            && self.link != self.value
+        self.predicate.as_ref() != Some(&self.link)
+            && self.value.as_ref().is_none_or(|value| {
+                self.result.wide() && self.predicate.as_ref() != Some(value) && self.link != *value
+            })
     }
 }

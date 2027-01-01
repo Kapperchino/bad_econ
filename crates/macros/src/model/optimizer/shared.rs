@@ -1,7 +1,7 @@
 use super::{Optimizer, Substitute, slice};
 use crate::columns::type_name;
 use crate::model::ir::{
-    Effect, Query,
+    Effect, Op, Query,
     chain::{Chain, Storage},
 };
 use quote::format_ident;
@@ -91,11 +91,18 @@ impl Candidate {
     }
 
     fn of(value: &Expr, method: &ImplItemFn, optimizer: &Optimizer) -> Option<Self> {
-        let Expr::MethodCall(call) = value else { None? };
+        let lowered = optimizer.symbols.lower(value);
         let mut inputs = Vec::new();
         let mut value = value.clone();
-        let (ty, cost) = match call.method.to_string().as_str() {
-            "sum" | "count" => {
+        let (ty, cost) = match (lowered.op, &value) {
+            (Op::Helper(helper), _)
+                if lowered.effect <= Effect::Checked
+                    && lowered.closed()
+                    && !lowered.columns().is_empty() =>
+            {
+                (helper.result.clone(), lowered.cost)
+            }
+            (_, Expr::MethodCall(call)) if call.method == "sum" || call.method == "count" => {
                 let ty = match &call.turbofish {
                     Some(args) if let Some(syn::GenericArgument::Type(ty)) = args.args.first() => {
                         ty.clone()
@@ -118,12 +125,6 @@ impl Candidate {
                 change.visit_expr_mut(&mut value);
                 change.error.is_none().then_some(())?;
                 (ty, 64)
-            }
-            _ if matches!(&*call.receiver,Expr::Path(p) if p.path.is_ident("self"))
-                && call.args.is_empty() =>
-            {
-                let helper = optimizer.symbols.helpers.get(&call.method)?;
-                (helper.result.clone(), helper.cost)
             }
             _ => None?,
         };
@@ -152,7 +153,7 @@ fn operands(value: &mut Expr, apply: &mut impl FnMut(&mut Expr)) {
             operands(&mut binary.left, apply);
             operands(&mut binary.right, apply);
         }
-        Expr::MethodCall(_) => apply(value),
+        Expr::Call(_) | Expr::MethodCall(_) => apply(value),
         _ => (),
     }
 }
@@ -190,7 +191,7 @@ impl Shared {
             if let Some((method, assign, graph)) = rule {
                 written.extend(graph.outputs);
                 let mut value = *assign.right.clone();
-                let direct = matches!(value, Expr::MethodCall(_)).then(|| {
+                let direct = matches!(value, Expr::Call(_) | Expr::MethodCall(_)).then(|| {
                     super::field(&assign.left)
                         .expect("derived assignment")
                         .clone()

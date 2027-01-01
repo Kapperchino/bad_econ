@@ -40,6 +40,10 @@ pub trait ColumnLoad: CubeType + Sized + 'static {
     fn store(words: &mut Words, at: u32, value: Self);
     fn vacant(value: &Self) -> bool;
 
+    fn unchanged(_first: u32, _second: u32, _value: &Self) -> bool {
+        false
+    }
+
     fn load_narrow(words: &Words, at: u32) -> Self {
         Self::load(words, at)
     }
@@ -85,6 +89,10 @@ mod holding_no_amount {
 
 #[cube]
 impl ColumnLoad for Ticks {
+    fn unchanged(first: u32, second: u32, value: &Ticks) -> bool {
+        equal(ticks(first, second), *value)
+    }
+
     fn of_amount(amount: Ticks) -> Ticks {
         amount
     }
@@ -147,6 +155,10 @@ impl Column for Ticks {
 
 #[cube]
 impl ColumnLoad for u64 {
+    fn unchanged(first: u32, second: u32, value: &u64) -> bool {
+        native(ticks(first, second)) == *value
+    }
+
     fn of_amount(amount: Ticks) -> u64 {
         native(amount)
     }
@@ -203,6 +215,10 @@ impl Column for u64 {
 
 #[cube]
 impl ColumnLoad for u32 {
+    fn unchanged(first: u32, _second: u32, value: &u32) -> bool {
+        first == *value
+    }
+
     fn of_amount(amount: Ticks) -> u32 {
         amount.extract(LOW_WORD)
     }
@@ -240,6 +256,10 @@ impl Column for u32 {
 
 #[cube]
 impl ColumnLoad for i32 {
+    fn unchanged(first: u32, _second: u32, value: &i32) -> bool {
+        first == u32::reinterpret(*value)
+    }
+
     fn load(words: &Words, at: u32) -> i32 {
         i32::reinterpret(words.get(at))
     }
@@ -269,6 +289,10 @@ impl Column for i32 {
 
 #[cube]
 impl ColumnLoad for f32 {
+    fn unchanged(first: u32, _second: u32, value: &f32) -> bool {
+        first == u32::reinterpret(*value)
+    }
+
     fn load(words: &Words, at: u32) -> f32 {
         f32::reinterpret(words.get(at))
     }
@@ -298,6 +322,10 @@ impl Column for f32 {
 
 #[cube]
 impl ColumnLoad for bool {
+    fn unchanged(first: u32, _second: u32, value: &bool) -> bool {
+        first == u32::cast_from(*value)
+    }
+
     fn load(words: &Words, at: u32) -> bool {
         words.get(at) != 0
     }

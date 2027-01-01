@@ -7,7 +7,7 @@ const DAYS: u32 = 12;
 const SAMPLES: usize = 6;
 
 macro_rules! network {
-    ($name:ident, $($cadence:tt)*) => {
+    ($name:ident, [$($destination:literal)?], $($cadence:tt)*) => {
         #[model]
         mod $name {
             pub struct Meter {
@@ -24,6 +24,7 @@ macro_rules! network {
                 fn record(&mut self) {
                     if self.index() == self.day() {
                         self.units += 5u64;
+                        $(self.network = Ref::<Network>::new($destination);)?
                     }
                 }
             }
@@ -42,8 +43,34 @@ macro_rules! network {
     };
 }
 
-network!(derived,);
-network!(recount, #[every(1)]);
+network!(derived, [],);
+network!(recount, [], #[every(1)]);
+network!(moved, [1u32],);
+network!(regrouped, [1u32], #[every(1)]);
+
+#[derive(Clone, Copy)]
+enum Change {
+    Reading,
+    Transfer,
+}
+
+impl Change {
+    fn groups(self) -> usize {
+        match self {
+            Self::Reading => 1,
+            Self::Transfer => 2,
+        }
+    }
+
+    fn expected(self, day: u32) -> Vec<u64> {
+        let active = u64::from(day.div_ceil(2));
+        let opening = METERS as u64 / 2 * 9;
+        match self {
+            Self::Reading => vec![opening + active * 5],
+            Self::Transfer => vec![opening - active * 9, active * 14],
+        }
+    }
+}
 
 struct Trial {
     device: String,
@@ -66,10 +93,11 @@ impl Trial {
 }
 
 macro_rules! trial {
-    ($name:ident) => {{
+    ($name:ident, $change:expr) => {{
         use $name::{Meter, Network};
+        let change = $change;
         let mut game = $name::builder();
-        game.create(1, |_| Network { total: 0 })
+        game.create(change.groups(), |_| Network { total: 0 })
             .create(METERS, |index| Meter {
                 network: 0,
                 units: 9,
@@ -87,8 +115,7 @@ macro_rules! trial {
             let values = totals.read(&world)?;
             let elapsed = start.elapsed();
             day += DAYS;
-            let active = u64::from(day.div_ceil(2));
-            assert_eq!(values, [METERS as u64 / 2 * 9 + active * 5]);
+            assert_eq!(values, change.expected(day));
             Ok(elapsed.as_secs_f64() * 1000.0 / f64::from(DAYS))
         };
         Trial {
@@ -101,8 +128,19 @@ macro_rules! trial {
 }
 
 fn main() -> Result<()> {
-    let mut derived = trial!(derived);
-    let mut recount = trial!(recount);
+    compare(
+        Change::Reading,
+        trial!(derived, Change::Reading),
+        trial!(recount, Change::Reading),
+    )?;
+    compare(
+        Change::Transfer,
+        trial!(moved, Change::Transfer),
+        trial!(regrouped, Change::Transfer),
+    )
+}
+
+fn compare(change: Change, mut derived: Trial, mut recount: Trial) -> Result<()> {
     for pass in 0..SAMPLES {
         let order = match pass % 2 {
             0 => [&mut derived, &mut recount],
@@ -112,7 +150,11 @@ fn main() -> Result<()> {
             trial.measure()?;
         }
     }
-    let observations = [("inferred", &derived), ("recount", &recount)].map(|(workload, trial)| {
+    let labels = match change {
+        Change::Reading => ["inferred", "recount"],
+        Change::Transfer => ["transfer_inferred", "transfer_recount"],
+    };
+    let observations = [(labels[0], &derived), (labels[1], &recount)].map(|(workload, trial)| {
         bad_econ_diagnostics::Throughput {
             device: &trial.device,
             workgroup: trial.workgroup,
@@ -123,7 +165,10 @@ fn main() -> Result<()> {
     });
     bad_econ_diagnostics::Database::default()
         .record(bad_econ_diagnostics::Report::Throughput, &observations)?;
-    println!("{METERS} meters, one edit per day, {SAMPLES} batches of {DAYS} days");
+    println!(
+        "{METERS} meters, {} network(s), one edit per day, {SAMPLES} batches of {DAYS} days",
+        change.groups()
+    );
     println!(
         "Median with inferred changes     {:.3} ms/day",
         derived.median()

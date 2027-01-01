@@ -38,10 +38,18 @@ pub struct Dependency {
     owner: Option<ColumnId>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Record {
+    Rows,
+    Blocks(u32),
+}
+
 #[derive(CubeType, CubeLaunch, Clone)]
 #[expand(derive(Clone))]
 pub struct Entries {
     words: AtomicWords,
+    #[cube(comptime)]
+    record: Record,
     span: u32,
     rows: u32,
 }
@@ -75,11 +83,19 @@ impl<C: 'static, S: 'static> Notify<C, S> {
 #[cube]
 impl Entries {
     fn mark(&self, row: u32) {
-        if row < self.rows {
-            let previous = self.words[(row + 4) as usize].fetch_or(1u32);
-            if previous == 0 {
-                let at = allocate(&self.words, 1u32, self.span, 0u32);
-                self.words[(at + self.rows + 4) as usize].store(row);
+        match comptime!(self.record) {
+            Record::Blocks(count) => {
+                let group = (row / self.span) % comptime!(count);
+                self.words[group as usize].store(1u32);
+            }
+            Record::Rows => {
+                if row < self.rows {
+                    let previous = self.words[(row + 4) as usize].fetch_or(1u32);
+                    if previous == 0 {
+                        let at = allocate(&self.words, 1u32, self.span, 0u32);
+                        self.words[(at + self.rows + 4) as usize].store(row);
+                    }
+                }
             }
         }
     }
@@ -108,6 +124,7 @@ impl<C: ColumnMarker, S: 'static> SystemParam for Notify<C, S> {
             &label(std::any::type_name::<S>(), C::ID),
             EntriesCompilationArg {
                 words: Words::standing(),
+                record: Record::Rows,
                 span: Default::default(),
                 rows: Default::default(),
             },
@@ -173,6 +190,7 @@ impl Observers {
 pub(crate) struct Log {
     pub rows: usize,
     words: OnceLock<Buffer>,
+    record: Record,
     span: u32,
     layout: Mutex<Revisions>,
     last: Mutex<Revisions>,
@@ -184,6 +202,7 @@ impl Log {
         Self {
             rows,
             words: OnceLock::new(),
+            record: Record::Rows,
             span: world.device.workgroup(),
             layout: Mutex::default(),
             last: Mutex::default(),
@@ -191,9 +210,25 @@ impl Log {
         }
     }
 
+    pub(crate) fn blocks(world: &World, rows: usize, groups: u32) -> Self {
+        Self {
+            record: Record::Blocks(groups),
+            ..Self::new(world, rows)
+        }
+    }
+
+    pub(crate) fn dirty(&self, blocks: u32) -> Option<&Buffer> {
+        self.words
+            .get()
+            .filter(|_| self.record == Record::Blocks(blocks))
+    }
+
     fn words(&self, world: &World) -> &Buffer {
         self.words.get_or_init(|| {
-            let words = world.device.empty(4 + 2 * self.rows);
+            let words = world.device.empty(match self.record {
+                Record::Rows => 4 + 2 * self.rows,
+                Record::Blocks(count) => count as usize,
+            });
             world.device.clear(&words);
             words
         })
@@ -202,6 +237,7 @@ impl Log {
     fn entries(&self, world: &World) -> EntriesLaunch {
         EntriesLaunch {
             words: self.words(world).buffer_arg(),
+            record: self.record,
             span: self.span,
             rows: self.rows as u32,
         }
@@ -217,21 +253,81 @@ struct Owners {
     contributions: ComptimeOption<sum::Contributions>,
     table: Words,
     first: u32,
-    flags: AtomicWords,
     rows: u32,
 }
 
 #[derive(CubeType, CubeLaunch)]
-struct Propagation {
+struct Destination {
+    rows: Words,
+    counts: AtomicWords,
+    flags: ComptimeOption<AtomicWords>,
     population: u32,
+    span: u32,
+}
+
+#[cube]
+impl Destination {
+    fn append(&mut self, row: u32) {
+        #[comptime]
+        let fresh = match &self.flags {
+            ComptimeOption::Some(flags) => flags[row as usize].fetch_or(1u32) == 0,
+            ComptimeOption::None => true,
+        };
+        if fresh {
+            let first = allocate(&self.counts, 1u32, self.span, self.population);
+            if self.population == 0 || first + 1 < self.population - self.population / 4 {
+                self.rows.set(first, row);
+            }
+        }
+    }
+
+    fn related(&mut self, index: &IndexInput, row: u32) {
+        let count = index.held(row);
+        if count > 0 {
+            let start = index.first(row);
+            #[comptime]
+            match &self.flags {
+                ComptimeOption::Some(_) => {
+                    for item in 0u32..count {
+                        self.append(index.row(start + item));
+                    }
+                }
+                ComptimeOption::None => {
+                    let first = allocate(&self.counts, count, self.span, self.population);
+                    for item in 0u32..count {
+                        self.rows.set(first + item, index.row(start + item));
+                    }
+                }
+            }
+        }
+    }
+
+    fn grouped(&mut self, owners: &Owners, row: u32) {
+        let target = owners.table.get(owners.first + row);
+        #[comptime]
+        match &owners.contributions {
+            ComptimeOption::Some(sum) => {
+                let prior = sum.update(&owners.table, row, target, owners.rows);
+                if prior != target && prior < owners.rows {
+                    self.append(prior);
+                }
+            }
+            ComptimeOption::None => (),
+        }
+        if target < owners.rows {
+            self.append(target);
+        }
+    }
+}
+
+#[derive(CubeType, CubeLaunch)]
+struct Propagation {
     owners: ComptimeOption<Owners>,
     source: Words,
-    output: Words,
-    counts: AtomicWords,
+    output: Destination,
     links: ComptimeOption<IndexInput>,
     previous: ComptimeOption<Words>,
     rows: u32,
-    span: u32,
 }
 
 #[system(threads)]
@@ -255,65 +351,15 @@ fn propagate(input: Config<Propagation>, members: Members) {
         };
         #[comptime]
         match &input.links {
-            ComptimeOption::Some(index) => {
-                let count = index.held(row);
-                if count > 0 {
-                    let first = allocate(&input.counts, count, input.span, input.population);
-                    for item in 0u32..count {
-                        input
-                            .output
-                            .set(first + item, index.row(index.first(row) + item));
-                    }
-                }
-            }
+            ComptimeOption::Some(index) => input.output.related(index, row),
             ComptimeOption::None =>
             {
                 #[comptime]
                 match &input.owners {
-                    ComptimeOption::Some(owners) => {
-                        let target = owners.table.get(owners.first + row);
-                        if target < owners.rows {
-                            #[comptime]
-                            match &owners.contributions {
-                                ComptimeOption::Some(sum) => sum.update(&owners.table, row, target),
-                                ComptimeOption::None => (),
-                            }
-                            if owners.flags[target as usize].fetch_or(1u32) == 0 {
-                                let first =
-                                    allocate(&input.counts, 1u32, input.span, input.population);
-                                input.output.set(first, target);
-                            }
-                        }
-                    }
-                    ComptimeOption::None => {
-                        let first = allocate(&input.counts, 1u32, input.span, input.population);
-                        input.output.set(first, row);
-                    }
+                    ComptimeOption::Some(owners) => input.output.grouped(owners, row),
+                    ComptimeOption::None => input.output.append(row),
                 }
             }
-        }
-    }
-}
-
-#[derive(CubeType, CubeLaunch)]
-struct Union {
-    population: u32,
-    source: Words,
-    count: Words,
-    flags: AtomicWords,
-    rows: Words,
-    counts: AtomicWords,
-    span: u32,
-}
-
-#[system(threads)]
-fn merge(input: Config<Union>, members: Members) {
-    let mut input = input.value;
-    if members.item < input.count.get(0) {
-        let row = input.source.get(members.item);
-        if input.flags[row as usize].fetch_or(1u32) == 0 {
-            let at = allocate(&input.counts, 1u32, input.span, input.population);
-            input.rows.set(at, row);
         }
     }
 }
@@ -321,40 +367,52 @@ fn merge(input: Config<Union>, members: Members) {
 struct Active {
     rows: Buffer,
     counts: Counts,
+    flags: Option<Buffer>,
+    span: u32,
+    population: u32,
+}
+
+enum Destinations {
+    Unique,
+    Overlapping,
 }
 
 impl Active {
-    fn union(mut lists: Vec<Self>, world: &World, rows: usize, span: u32, population: u32) -> Self {
-        match lists.len() {
-            1 => lists.pop().expect("one changed set"),
-            _ => {
-                let device = &world.device;
+    fn new(
+        world: &World,
+        rows: usize,
+        span: u32,
+        population: u32,
+        destinations: Destinations,
+    ) -> Self {
+        let device = &world.device;
+        let flags = match destinations {
+            Destinations::Unique => None,
+            Destinations::Overlapping => {
                 let flags = device.empty(rows.max(1));
                 device.clear(&flags);
-                let output = device.empty(rows.max(1).next_multiple_of(span as usize));
-                let counts = Counts::new(device, 1);
-                for input in lists {
-                    dispatch(
-                        device,
-                        merge,
-                        Tiling::whole(rows, span)
-                            .indirect(&input.counts.words, Counts::dispatch_word(0)),
-                        UnionLaunch {
-                            population,
-                            source: input.rows.buffer_arg(),
-                            count: input.counts.words.buffer_arg(),
-                            flags: flags.buffer_arg(),
-                            rows: output.buffer_arg(),
-                            counts: counts.words.buffer_arg(),
-                            span,
-                        },
-                    );
-                }
-                Self {
-                    rows: output,
-                    counts,
-                }
+                Some(flags)
             }
+        };
+        Self {
+            rows: device.empty(rows.max(1).next_multiple_of(span as usize)),
+            counts: Counts::new(device, 1),
+            flags,
+            span,
+            population,
+        }
+    }
+
+    fn launch(&self) -> DestinationLaunch {
+        DestinationLaunch {
+            population: self.population,
+            rows: self.rows.buffer_arg(),
+            counts: self.counts.words.buffer_arg(),
+            span: self.span,
+            flags: match &self.flags {
+                Some(flags) => ComptimeOptionArgs::Some(flags.buffer_arg()),
+                None => ComptimeOptionArgs::None,
+            },
         }
     }
 }
@@ -403,7 +461,27 @@ impl Changes {
         predicate: Option<ColumnId>,
         output: ColumnId,
     ) -> FilterTouch {
-        let inputs = std::iter::once(value)
+        Self::reduction(name, Some(value), owner, predicate, output)
+    }
+
+    pub fn count(
+        name: &'static str,
+        owner: ColumnId,
+        predicate: Option<ColumnId>,
+        output: ColumnId,
+    ) -> FilterTouch {
+        Self::reduction(name, None, owner, predicate, output)
+    }
+
+    fn reduction(
+        name: &'static str,
+        value: Option<ColumnId>,
+        owner: ColumnId,
+        predicate: Option<ColumnId>,
+        output: ColumnId,
+    ) -> FilterTouch {
+        let inputs = std::iter::once(owner)
+            .chain(value)
             .chain(predicate)
             .map(|column| Dependency::aggregate(column, owner))
             .collect();
@@ -418,6 +496,37 @@ impl Changes {
             }),
         }
         .filter_touch(name, output.table)
+    }
+
+    fn layout(&self, input: &Dependency, filter: &FilterTouch, world: &World) -> Vec<ColumnId> {
+        let owner = input
+            .owner
+            .filter(|_| !self.sum.as_ref().is_some_and(|sum| sum.worthwhile(world)));
+        input
+            .links
+            .iter()
+            .enumerate()
+            .filter_map(|(step, &link)| {
+                let watched = self.inputs.iter().any(|other| {
+                    other.source == link
+                        && other.owner.is_none()
+                        && other.links == input.links[step + 1..]
+                });
+                (!watched).then_some(link)
+            })
+            .chain(owner)
+            .chain(self.outputs.iter().copied())
+            .chain([
+                ColumnId {
+                    table: filter.table,
+                    name: "",
+                },
+                ColumnId {
+                    table: input.source.table,
+                    name: "",
+                },
+            ])
+            .collect()
     }
 
     fn filter_touch(self, name: &'static str, table: &'static str) -> FilterTouch {
@@ -441,10 +550,22 @@ impl Changes {
         }
     }
 
+    pub(crate) fn replaced_index(&self, configs: &[BoundArgument]) -> Option<IndexId> {
+        let sum = self.sum.as_ref()?;
+        let key = bad_econ_compute::system::ArgumentKey::of::<Words>(sum::TOTALS);
+        configs
+            .iter()
+            .any(|input| input.key() == &key)
+            .then_some(IndexId {
+                column: sum.owner,
+                domain: Domain::Rows(sum.output.table),
+            })
+    }
+
     pub(crate) fn idle(&self, filter: &FilterTouch, world: &World) -> bool {
         self.inputs
             .iter()
-            .all(|input| input.idle(filter, world, &self.outputs))
+            .all(|input| input.idle(filter, world, &self.layout(input, filter, world)))
     }
 
     pub(crate) fn observed(&self, filter: &FilterTouch, world: &World) {
@@ -455,7 +576,7 @@ impl Changes {
             for input in &self.inputs {
                 let log = input.log(filter, world);
                 *log.layout.lock().expect("derived layout") =
-                    Revisions::of(world, &input.layout(filter, &self.outputs));
+                    Revisions::of(world, &self.layout(input, filter, world));
             }
         }
     }
@@ -479,6 +600,9 @@ impl Changes {
             .collect::<Vec<_>>()
             .join(", ");
         let strategy = match &self.sum {
+            Some(sum) if sum.value.is_none() && sum.worthwhile(world) => {
+                ", update counts by difference"
+            }
             Some(sum) if sum.worthwhile(world) => ", update totals by difference",
             _ => "",
         };
@@ -498,7 +622,7 @@ impl Changes {
         let mut ready = true;
         for input in &self.inputs {
             let log = input.log(filter, world);
-            let layout = input.layout(filter, &self.outputs);
+            let layout = self.layout(input, filter, world);
             let mut observed = log.layout.lock().expect("watch layout");
             let stable = observed.matches(world, &layout);
             let mut last = log.last.lock().expect("watch source");
@@ -529,26 +653,23 @@ impl Changes {
                     .as_ref()
                     .and_then(|sum| sum.bind(filter, world, configs));
                 let rows = world.table(filter.table).rows;
-                let population = match self.outputs.is_empty() {
-                    true => 0,
-                    false => rows as u32,
+                let population = match (self.outputs.is_empty(), span, cache.is_some()) {
+                    (true, _, _) | (_, 1, false) => 0,
+                    _ => rows as u32,
                 };
-                let single = match lists.len() {
-                    1 => population,
-                    _ => 0,
+                let destinations = match lists.as_slice() {
+                    [path] if path.owner.is_none() => Destinations::Unique,
+                    _ => Destinations::Overlapping,
                 };
-                let lists = lists
-                    .into_iter()
-                    .map(|input| {
-                        let updates = self
-                            .sum
-                            .as_ref()
-                            .zip(cache.as_ref())
-                            .map(|(sum, cache)| sum.contributions(world, cache));
-                        input.propagate(filter, world, span, single, updates)
-                    })
-                    .collect();
-                let active = Active::union(lists, world, rows, span, population);
+                let active = Active::new(world, rows, span, population, destinations);
+                for input in lists {
+                    let updates = self
+                        .sum
+                        .as_ref()
+                        .zip(cache.as_ref())
+                        .map(|(sum, cache)| sum.contributions(world, cache));
+                    input.propagate(filter, world, &active, updates);
+                }
                 configs.push(BoundArgument::new::<ActiveInput>(
                     binding,
                     ActiveInputLaunch {
@@ -589,32 +710,13 @@ impl Dependency {
         world.table(self.source.table).derived.journal(id, world)
     }
 
-    fn layout(&self, filter: &FilterTouch, outputs: &[ColumnId]) -> Vec<ColumnId> {
-        self.links
-            .iter()
-            .copied()
-            .chain(self.owner)
-            .chain(outputs.iter().copied())
-            .chain([
-                ColumnId {
-                    table: filter.table,
-                    name: "",
-                },
-                ColumnId {
-                    table: self.source.table,
-                    name: "",
-                },
-            ])
-            .collect()
-    }
-
-    fn idle(&self, filter: &FilterTouch, world: &World, outputs: &[ColumnId]) -> bool {
+    fn idle(&self, filter: &FilterTouch, world: &World, layout: &[ColumnId]) -> bool {
         let log = self.log(filter, world);
         let stable = log
             .layout
             .lock()
             .expect("watch layout")
-            .matches(world, &self.layout(filter, outputs));
+            .matches(world, layout);
         stable
             && log
                 .last
@@ -627,57 +729,44 @@ impl Dependency {
         &self,
         filter: &FilterTouch,
         world: &World,
-        span: u32,
-        population: u32,
+        destination: &Active,
         mut updates: Option<sum::ContributionsLaunch>,
-    ) -> Active {
-        let target = world.table(filter.table);
-        let device = &world.device;
+    ) {
         let log = self.log(filter, world);
         let entries = log.words(world);
-        let mut source = entries.clone();
         let mut domain = self.source.table;
-        let mut previous: Option<Counts> = None;
+        let mut previous: Option<Active> = None;
         let steps = self.links.len().max(1);
         for depth in 0..steps {
-            let link = self.links.get(depth).copied();
-            let index = link.map(|column| {
-                world.index(IndexId {
+            let rows = world.table(domain).rows;
+            let index = self.links.get(depth).map(|&column| {
+                let index = world.index(IndexId {
                     column,
                     domain: Domain::Rows(domain),
-                })
-            });
-            let rows = world.table(domain).rows;
-            if let Some(column) = link {
+                });
                 domain = column.table;
-            }
-            let width = match depth + 1 == steps {
-                true => span,
-                false => log.span,
-            };
-            let flags = self.owner.map(|_| {
-                domain = filter.table;
-                let flags = device.empty(target.rows.max(1));
-                device.clear(&flags);
-                flags
+                index
             });
-            let counts = Counts::new(device, 1);
-            let output = device.empty(
-                world
-                    .table(domain)
-                    .rows
-                    .max(1)
-                    .next_multiple_of(width as usize),
-            );
-            let dispatches = previous.as_ref().map_or(entries, |prior| &prior.words);
+            let next = (depth + 1 < steps).then(|| {
+                Active::new(
+                    world,
+                    world.table(domain).rows,
+                    log.span,
+                    0,
+                    Destinations::Unique,
+                )
+            });
+            let dispatches = previous
+                .as_ref()
+                .map_or(entries, |prior| &prior.counts.words);
+            let source = previous.as_ref().map_or(entries, |prior| &prior.rows);
             dispatch(
-                device,
+                &world.device,
                 propagate,
                 Tiling::whole(rows, log.span).indirect(dispatches, Counts::dispatch_word(0)),
                 PropagationLaunch {
-                    population: if depth + 1 == steps { population } else { 0 },
-                    owners: match (self.owner, &flags) {
-                        (Some(link), Some(flags)) => {
+                    owners: match self.owner {
+                        Some(link) => {
                             let table = world.table(link.table);
                             ComptimeOptionArgs::Some(OwnersLaunch {
                                 contributions: match updates.take() {
@@ -686,35 +775,26 @@ impl Dependency {
                                 },
                                 table: table.buffer.buffer_arg(),
                                 first: table.strip(link, 0).start as u32,
-                                flags: flags.buffer_arg(),
-                                rows: target.rows as u32,
+                                rows: world.table(filter.table).rows as u32,
                             })
                         }
-                        _ => ComptimeOptionArgs::None,
+                        None => ComptimeOptionArgs::None,
                     },
                     source: source.buffer_arg(),
-                    output: output.buffer_arg(),
-                    counts: counts.words.buffer_arg(),
+                    output: next.as_ref().unwrap_or(destination).launch(),
                     links: match &index {
                         Some(index) => ComptimeOptionArgs::Some(index.input()),
                         None => ComptimeOptionArgs::None,
                     },
                     previous: match &previous {
-                        Some(prior) => ComptimeOptionArgs::Some(prior.words.buffer_arg()),
+                        Some(prior) => ComptimeOptionArgs::Some(prior.counts.words.buffer_arg()),
                         None => ComptimeOptionArgs::None,
                     },
                     rows: rows as u32,
-                    span: width,
                 },
             );
-            source = output;
-            previous = Some(counts);
+            previous = next;
         }
-        let counts = previous.expect("at least one propagation step");
-        device.clear(&word_slice(entries, 0, 4));
-        Active {
-            rows: source,
-            counts,
-        }
+        world.device.clear(&word_slice(entries, 0, 4));
     }
 }

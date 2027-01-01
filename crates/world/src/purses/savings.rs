@@ -151,6 +151,6 @@ impl Orders {
                 }
             }
         }
-        buyers.settle(purse, &settled);
+        buyers.settle(purse, cash, &settled);
     }
 }

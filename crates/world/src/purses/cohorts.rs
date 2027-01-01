@@ -284,10 +284,13 @@ impl Cohorts {
         }
     }
 
-    pub(super) fn settle(&self, purse: &mut PurseRow, cash: &Spread) {
+    pub(super) fn settle(&self, purse: &mut PurseRow, before: &Spread, cash: &Spread) {
         store(purse, cash);
+        let end = cash.replacement_len(before);
         for rank in const { 0..const { BANDS } } {
-            self.get(rank).store(purse, rank);
+            if rank < end {
+                self.get(rank).store(purse, rank);
+            }
         }
     }
 
@@ -341,17 +344,17 @@ impl Cohorts {
             select(jobs < total.people, total.people - jobs, total.people),
         );
         for rank in 0..const { BANDS } {
-            let mut band = self.get(rank);
-            band.working = workers.next(band.working as u64, band.people - band.working) as u32;
-            band.income = wages.next(band.income, select(jobs > 0, band.working, band.people));
-            band.bread = meals.next(band.bread, band.people);
-            band.coal = coal.next(band.coal, band.people);
-            band.wood = wood.next(band.wood, band.people);
-            band.arrears = rent.next(
-                band.arrears,
-                select(jobs < total.people, band.people - band.working, band.people),
-            );
-            self.set(rank, &band);
+            self.edit_at(rank, |band| {
+                band.working = workers.next(band.working as u64, band.people - band.working) as u32;
+                band.income = wages.next(band.income, select(jobs > 0, band.working, band.people));
+                band.bread = meals.next(band.bread, band.people);
+                band.coal = coal.next(band.coal, band.people);
+                band.wood = wood.next(band.wood, band.people);
+                band.arrears = rent.next(
+                    band.arrears,
+                    select(jobs < total.people, band.people - band.working, band.people),
+                );
+            });
         }
     }
 }
@@ -580,7 +583,7 @@ impl Restock {
                 buyers.restock(&mut settled, &paying, &receiving, good, bought, price);
             }
         }
-        buyers.settle(purse, &settled);
+        buyers.settle(purse, cash, &settled);
     }
 }
 
@@ -765,7 +768,7 @@ pub(super) fn pay(
             earnings = savings.richer;
         }
     }
-    after.settle(purse, &settled);
+    after.settle(purse, cash, &settled);
 }
 
 #[cfg(test)]

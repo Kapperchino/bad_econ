@@ -13,7 +13,59 @@ use bad_econ_compute::{gpu::device::PendingWord, parallel::group::key_bits};
 use burn_wgpu::CubeTensor;
 use std::collections::{BTreeSet, VecDeque};
 
-const ROUNDS_IN_FLIGHT: usize = 2;
+const ROUNDS_IN_FLIGHT: u32 = 2;
+const READBACK_SLOTS: u32 = ROUNDS_IN_FLIGHT + 1;
+
+struct Command<'a> {
+    step: &'a SystemStep,
+    instance: SystemInstance,
+}
+
+enum Repetition<'a> {
+    Recorded(Vec<Command<'a>>),
+    Dynamic(&'a [PipelineStep]),
+}
+
+impl<'a> Repetition<'a> {
+    fn of(
+        body: &'a [PipelineStep],
+        plan: &CompiledPipeline,
+        world: &World,
+        streams: &StreamSet,
+    ) -> Self {
+        let recordable = body.iter().all(|step| {
+            matches!(step,
+            PipelineStep::System(system) if system.input.is_some()
+                && system.spec.configs.is_empty() && system.spec.spare.configs.is_empty())
+        });
+        match recordable {
+            true => Self::Recorded(
+                body.iter()
+                    .filter_map(|step| match step {
+                        PipelineStep::System(step) => Some(Command {
+                            step,
+                            instance: plan.bind(step, world, streams),
+                        }),
+                        _ => None,
+                    })
+                    .collect(),
+            ),
+            false => Self::Dynamic(body),
+        }
+    }
+
+    fn run(&self, plan: &CompiledPipeline, world: &World, streams: &StreamSet) -> Result<()> {
+        match self {
+            Self::Recorded(commands) => {
+                for command in commands {
+                    plan.run_system(command.step, &command.instance, world, streams);
+                }
+                Ok(())
+            }
+            Self::Dynamic(body) => plan.run_steps(body, world, streams),
+        }
+    }
+}
 
 enum Halt {
     Finished,
@@ -25,11 +77,13 @@ struct Rounds<'a> {
     streams: &'a StreamSet,
     log: CubeTensor,
     slot: usize,
+    limit: u32,
 }
 
 impl Rounds<'_> {
     fn request(&self, round: u32) -> PendingWord {
         let device = &self.world.device;
+        let round = round % READBACK_SLOTS;
         self.streams
             .counts
             .note(device, self.slot, &self.log, round as usize);
@@ -41,8 +95,10 @@ impl Rounds<'_> {
         round: u32,
         mut pending: VecDeque<PendingWord>,
     ) -> Result<VecDeque<PendingWord>, Halt> {
-        pending.push_back(self.request(round));
-        let settled = match pending.len() > ROUNDS_IN_FLIGHT {
+        if round < self.limit.saturating_sub(READBACK_SLOTS) {
+            pending.push_back(self.request(round));
+        }
+        let settled = match round >= ROUNDS_IN_FLIGHT {
             true => pending.pop_front(),
             false => None,
         };
@@ -258,7 +314,8 @@ impl CompiledPipeline {
         let store = |index: StreamIndex| &streams.stores[index.0];
         steps.iter().try_for_each(|step| match step {
             PipelineStep::System(system) => {
-                self.run_system(system, world, streams);
+                let instance = self.bind(system, world, streams);
+                self.run_system(system, &instance, world, streams);
                 Ok(())
             }
             PipelineStep::Sort {
@@ -334,8 +391,9 @@ impl CompiledPipeline {
                 carry,
                 body,
             } => {
+                let commands = Repetition::of(body, self, world, streams);
                 let round = || {
-                    self.run_steps(body, world, streams)?;
+                    commands.run(self, world, streams)?;
                     if input != output {
                         carry(device, counts, store(*output), store(*input));
                     }
@@ -343,11 +401,15 @@ impl CompiledPipeline {
                 };
                 match until {
                     Until::Rounds => (0..*rounds).try_for_each(|_| round()),
+                    Until::Empty if *rounds <= READBACK_SLOTS => {
+                        (0..*rounds).try_for_each(|_| round())
+                    }
                     Until::Empty => {
                         let log = Rounds {
                             world,
                             streams,
-                            log: device.empty((*rounds).max(1) as usize),
+                            log: device.empty(READBACK_SLOTS as usize),
+                            limit: *rounds,
                             slot: store(*input).slot,
                         };
                         let outcome = (0..*rounds).try_fold(VecDeque::new(), |pending, at| {
@@ -381,9 +443,17 @@ impl CompiledPipeline {
         }
     }
 
-    fn run_system(&self, step: &SystemStep, world: &World, streams: &StreamSet) {
-        let instance: SystemInstance =
-            (step.instantiate)(world, bindings(step, &streams.stores, &self.streams));
+    fn bind(&self, step: &SystemStep, world: &World, streams: &StreamSet) -> SystemInstance {
+        (step.instantiate)(world, bindings(step, &streams.stores, &self.streams))
+    }
+
+    fn run_system(
+        &self,
+        step: &SystemStep,
+        instance: &SystemInstance,
+        world: &World,
+        streams: &StreamSet,
+    ) {
         let covered = instance
             .spec
             .visits_all_rows()
@@ -394,7 +464,7 @@ impl CompiledPipeline {
                 store.clear_flags(&world.device);
             }
         });
-        world.launch_over(&[instance], streams);
+        world.launch_over(std::slice::from_ref(instance), streams);
         step.emission
             .iter()
             .for_each(|emission| self.compact(emission, world, streams));

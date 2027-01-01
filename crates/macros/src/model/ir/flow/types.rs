@@ -490,9 +490,11 @@ impl Types {
     }
 
     pub fn column(&self, owner: &syn::Ident, name: &syn::Ident) -> bool {
-        self.fields
-            .get(&owner.to_string())
-            .is_some_and(|fields| fields.contains_key(name))
+        self.column_type(owner, name).is_some()
+    }
+
+    pub fn column_type(&self, owner: &syn::Ident, name: &syn::Ident) -> Option<&Type> {
+        self.fields.get(&owner.to_string())?.get(name)
     }
 
     fn add(&mut self, owner: &str, sig: &Signature) {

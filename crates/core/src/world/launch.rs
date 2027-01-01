@@ -622,7 +622,20 @@ impl World {
                     matches!(FilterPlan::of(filter), FilterPlan::Changed(changes) if changes.idle(filter,self))
                 })
         };
-        if let Some(first) = instances.first().filter(|first| !idle(first)) {
+        let vacant = || {
+            instances.iter().all(|system| {
+                let spec = &system.spec;
+                spec.visits_all_rows()
+                    .is_some_and(|table| self.table(table).rows == 0)
+                    && spec.gifts.is_empty()
+                    && spec.emits.is_empty()
+                    && spec.tallies.is_empty()
+                    && spec.resources.is_empty()
+                    && spec.configs.is_empty()
+                    && spec.journals.is_empty()
+            })
+        };
+        if let Some(first) = instances.first().filter(|first| !idle(first) && !vacant()) {
             let tiling = self.tiling(first, streams, &mut configs);
             let tiling = match derived {
                 Some(rule) => rule.prepare(self, first.keys, tiling, &mut configs),
@@ -632,10 +645,7 @@ impl World {
                 (Some(_), false) => Refresh::Sparse,
                 _ => Refresh::Full,
             };
-            let journals = match instances {
-                [system] => refresh.journals(self, &system.spec).unwrap_or_default(),
-                _ => Vec::new(),
-            };
+            let journals = refresh.journals(self, instances).unwrap_or_default();
             configs.extend(Observers::argument(self, &journals));
             self.launch_with(instances, streams, tiling, configs);
             for (id, log) in journals {
@@ -732,6 +742,7 @@ impl World {
         casts: &[Cast],
         plan: &LaunchPlan,
         writers: Writers,
+        replaced: Option<IndexId>,
     ) -> Vec<BoundArgument> {
         let mut reserved = 0usize;
         let mut arguments = [
@@ -785,7 +796,13 @@ impl World {
                 .iter()
                 .flat_map(|past| past.open(&self.device, self.table(past.table))),
         )
-        .chain(plan.indexes.iter().map(|&id| self.index(id).argument(id)))
+        .chain(
+            plan.indexes
+                .iter()
+                .copied()
+                .filter(|id| Some(*id) != replaced)
+                .map(|id| self.index(id).argument(id)),
+        )
         .chain(self.survey_arguments(casts))
         .chain(self.active_arguments(casts))
         .collect::<Vec<_>>();
@@ -819,7 +836,16 @@ impl World {
             .map_or(Lanes::Single, |instance| instance.spec.lanes);
         let tiling = tiling.fitted(&self.device, lanes);
         let own = self.stream_arguments(instances, streams);
-        self.host(&casts, tiling.writers(), |standing| {
+        let replaced = match instances {
+            [system]
+                if let Some(filter) = &system.spec.filter
+                    && let FilterPlan::Changed(changes) = FilterPlan::of(filter) =>
+            {
+                changes.replaced_index(&configs)
+            }
+            _ => None,
+        };
+        self.host_stage(&casts, tiling.writers(), replaced, |standing| {
             let arguments = own.into_iter().chain(configs).chain(standing);
             Stage::holding(
                 instances.iter().map(|instance| instance.handle.clone()),
@@ -840,6 +866,18 @@ impl ProgramHost for World {
     }
 
     fn host(&self, casts: &[Cast], writers: Writers, launch: impl FnOnce(Vec<BoundArgument>)) {
+        self.host_stage(casts, writers, None, launch);
+    }
+}
+
+impl World {
+    fn host_stage(
+        &self,
+        casts: &[Cast],
+        writers: Writers,
+        replaced: Option<IndexId>,
+        launch: impl FnOnce(Vec<BoundArgument>),
+    ) {
         let recorder = Recorder::on(&self.device);
         if let Some(recorder) = &recorder {
             recorder.hosting(self, casts);
@@ -855,7 +893,7 @@ impl ProgramHost for World {
             .map(|id| (id, self.table(id.column.table).derived.journal(id, self)))
             .collect::<BTreeMap<_, _>>();
         let standing = self
-            .standing_arguments(casts, &plan, writers)
+            .standing_arguments(casts, &plan, writers, replaced)
             .into_iter()
             .chain(
                 casts

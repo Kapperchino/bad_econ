@@ -4,7 +4,7 @@ use crate::{
     gift::add_limbs,
 };
 
-const TOTALS: &str = "changes/totals";
+pub(super) const TOTALS: &str = "changes/totals";
 
 #[derive(CubeType)]
 pub struct RunningSum {
@@ -35,6 +35,10 @@ impl SystemParam for RunningSum {
 
 #[cube]
 impl RunningSum {
+    pub fn count(words: &Words, row: u32) -> u32 {
+        words.get(row * 3)
+    }
+
     pub fn total(words: &Words, row: u32, faults: &mut Faults) -> u64 {
         let at = row * 3;
         faults.raise(
@@ -51,6 +55,7 @@ pub(super) struct Contributions {
     first: u32,
     predicate: u32,
     previous: u32,
+    owner: u32,
     #[cube(comptime)]
     width: u32,
 }
@@ -61,6 +66,7 @@ impl Contributions {
         let mut amount = 0u64;
         if self.predicate == u32::MAX || table.get(self.predicate + row) != 0 {
             amount = match comptime!(self.width) {
+                0 => 1u64,
                 1 => u64::cast_from(table.get(self.first + row)),
                 _ => table.wide(self.first + 2 * row),
             };
@@ -73,22 +79,35 @@ impl Contributions {
         self.cache[(at + 1) as usize].store(u32::cast_from(amount >> 32));
     }
 
-    pub(super) fn update(&self, table: &Words, row: u32, owner: u32) {
-        let at = self.previous + 2 * row;
+    fn apply(&self, owner: u32, before: u64, after: u64) {
+        let difference = after - before;
+        add_limbs(
+            &self.cache,
+            owner * 3,
+            u32::cast_from(difference),
+            u32::cast_from(difference >> 32),
+            select(after < before, u32::MAX, 0u32),
+        );
+    }
+
+    pub(super) fn update(&self, table: &Words, row: u32, owner: u32, owners: u32) -> u32 {
+        let at = self.previous + 3 * row;
+        let prior = self.cache[(at + 2) as usize].load();
         let old = u64::cast_from(self.cache[at as usize].load())
             | (u64::cast_from(self.cache[(at + 1) as usize].load()) << 32);
         let amount = self.value(table, row);
-        if amount != old {
-            self.remember(at, amount);
-            let difference = amount - old;
-            add_limbs(
-                &self.cache,
-                owner * 3,
-                u32::cast_from(difference),
-                u32::cast_from(difference >> 32),
-                select(amount < old, u32::MAX, 0u32),
-            );
+        if owner != prior && prior < owners {
+            self.apply(prior, old, 0u64);
         }
+        let before = select(prior == owner, old, 0u64);
+        if owner < owners && amount != before {
+            self.apply(owner, before, amount);
+        }
+        if owner != prior || amount != old {
+            self.remember(at, amount);
+            self.cache[(at + 2) as usize].store(owner);
+        }
+        prior
     }
 }
 
@@ -108,11 +127,16 @@ fn remember_totals(input: Config<Opening>, members: Members) {
     let row = members.item;
     if row < data.rows {
         let amount = data.contributions.value(&data.source, row);
-        data.contributions
-            .remember(data.contributions.previous + row * 2, amount);
+        let at = data.contributions.previous + row * 3;
+        data.contributions.remember(at, amount);
+        data.contributions.cache[(at + 2) as usize]
+            .store(data.source.get(data.contributions.owner + row));
     }
     if row < data.owners {
-        let total = data.output.wide(data.start + row * 2);
+        let total = match comptime!(data.contributions.width) {
+            0 => u64::cast_from(data.output.get(data.start + row)),
+            _ => data.output.wide(data.start + row * 2),
+        };
         data.contributions.remember(row * 3, total);
         data.contributions.cache[(row * 3 + 2) as usize].store(0u32);
     }
@@ -121,7 +145,7 @@ fn remember_totals(input: Config<Opening>, members: Members) {
 #[derive(Clone)]
 pub(super) struct Sum {
     pub owner: ColumnId,
-    pub value: ColumnId,
+    pub value: Option<ColumnId>,
     pub predicate: Option<ColumnId>,
     pub output: ColumnId,
 }
@@ -129,14 +153,21 @@ pub(super) struct Sum {
 impl Sum {
     pub fn worthwhile(&self, world: &World) -> bool {
         let owners = world.table(self.output.table);
-        let source = world.table(self.value.table);
+        let source = world.table(self.owner.table);
         owners.rows > 0
+            && self.value.is_none_or(|value| {
+                source
+                    .schema
+                    .column(value)
+                    .is_some_and(|field| field.measure != crate::table::Measure::Reading)
+            })
             && source
                 .schema
-                .column(self.value)
-                .is_some_and(|field| field.measure != crate::table::Measure::Reading)
+                .column(self.owner)
+                .and_then(|field| field.link)
+                .is_some_and(|link| link.bias == 0 && link.target == self.output.table)
             && [
-                Some(self.value),
+                self.value,
                 Some(self.owner),
                 self.predicate,
                 Some(self.output),
@@ -145,16 +176,16 @@ impl Sum {
             .flatten()
             .all(|column| world.tables.partition(column).is_none())
             && source.rows / owners.rows >= world.device.workgroup() as usize
-            && owners.layout.span(self.output).words == 2
-            && source.rows * 2 + owners.rows * 3 <= u32::MAX as usize
+            && owners.layout.span(self.output).words == 1 + u32::from(self.value.is_some())
+            && (source.rows + owners.rows) * 3 <= u32::MAX as usize
     }
 
     fn log(&self, filter: &FilterTouch, world: &World) -> std::sync::Arc<Log> {
         let id = Journal {
-            column: self.value,
+            column: self.owner,
             watcher: filter.name,
         };
-        world.table(self.value.table).derived.journal(id, world)
+        world.table(self.owner.table).derived.journal(id, world)
     }
 
     pub fn reset(&self, filter: &FilterTouch, world: &World) {
@@ -168,9 +199,9 @@ impl Sum {
                 .lock()
                 .expect("sum cache")
                 .get_or_insert_with(|| {
-                    let source = world.table(self.value.table);
+                    let source = world.table(self.owner.table);
                     let owners = world.table(self.output.table);
-                    let cache = world.device.empty(source.rows * 2 + owners.rows * 3);
+                    let cache = world.device.empty((source.rows + owners.rows) * 3);
                     dispatch(
                         &world.device,
                         remember_totals,
@@ -190,15 +221,18 @@ impl Sum {
     }
 
     pub fn contributions(&self, world: &World, cache: &Buffer) -> ContributionsLaunch {
-        let table = world.table(self.value.table);
+        let table = world.table(self.owner.table);
         ContributionsLaunch {
             cache: cache.buffer_arg(),
-            first: table.strip(self.value, 0).start as u32,
+            first: self
+                .value
+                .map_or(0, |value| table.strip(value, 0).start as u32),
+            owner: table.strip(self.owner, 0).start as u32,
             predicate: self
                 .predicate
                 .map_or(u32::MAX, |flag| table.strip(flag, 0).start as u32),
             previous: world.table(self.output.table).rows as u32 * 3,
-            width: table.layout.span(self.value).words,
+            width: self.value.map_or(0, |value| table.layout.span(value).words),
         }
     }
 

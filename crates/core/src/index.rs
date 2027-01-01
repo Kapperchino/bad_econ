@@ -266,7 +266,7 @@ impl IndexInput {
 
 #[derive(CubeType)]
 pub struct Partition<C: 'static> {
-    input: IndexInput,
+    input: ComptimeOption<IndexInput>,
     #[cube(comptime)]
     column: PhantomData<C>,
 }
@@ -275,13 +275,13 @@ pub struct Partition<C: 'static> {
 impl<C: ColumnMarker> Partition<C> {
     pub fn over(input: &IndexInput) -> Partition<C> {
         Partition::<C> {
-            input: input.clone(),
+            input: ComptimeOption::Some(input.clone()),
             column: comptime!(PhantomData),
         }
     }
 
     pub fn count(&self, key: u32) -> u32 {
-        self.input.held(key)
+        self.input.clone().unwrap().held(key)
     }
 
     pub fn nth(&self, key: u32, at: u32) -> Ref<C::Table> {
@@ -289,27 +289,27 @@ impl<C: ColumnMarker> Partition<C> {
     }
 
     pub fn first(&self, key: u32) -> u32 {
-        self.input.first(key)
+        self.input.clone().unwrap().first(key)
     }
 
     pub fn past(&self, key: u32) -> u32 {
-        self.input.past(key)
+        self.input.clone().unwrap().past(key)
     }
 
     pub fn before(&self, key: u32, row: Ref<C::Table>) -> u32 {
         let probe = RowBefore {
-            input: self.input.clone(),
+            input: self.input.clone().unwrap(),
             row: row.row(),
         };
         partition_point::<RowBefore>(&probe, self.first(key), self.past(key)) - self.first(key)
     }
 
     pub fn listed(&self, at: u32) -> Ref<C::Table> {
-        Ref::<C::Table>::new(self.input.row(at))
+        Ref::<C::Table>::new(self.input.clone().unwrap().row(at))
     }
 
     pub fn total(&self) -> u32 {
-        self.input.count()
+        self.input.clone().unwrap().count()
     }
 }
 
@@ -448,8 +448,13 @@ impl<C: ColumnMarker> SystemParam for Partition<C> {
     }
 
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
-        let input = unit.arguments.read::<IndexInput>(&Self::id().label());
-        Partition::<C>::__expand_over(unit.scope, &input)
+        PartitionExpand {
+            input: match unit.arguments.find::<IndexInput>(&Self::id().label()) {
+                Some(input) => ComptimeOptionExpand::Some(input.clone()),
+                None => ComptimeOptionExpand::None,
+            },
+            column: PhantomData,
+        }
     }
 }
 

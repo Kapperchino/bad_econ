@@ -116,10 +116,21 @@ impl Rule {
                 .insert(0, super::ir::flow::marker(&analysis));
         }
         let block = &method.block;
-        let running = model.graph.total(&entity, &method.sig.ident).map(|field| {
-            let record = body.update(field,"set",&parse_quote!(__new_sum));
+        let running = model.graph.total(&entity, &method.sig.ident).map(|total| {
+            use super::optimizer::Total;
+            let running = quote!(::bad_econ_core::filter::RunningSum);
+            let (field, result) = match total {
+                Total::Sum(field) => (
+                    field,
+                    quote!(#running::total(__totals,__entity.id().row(),&mut __query_faults)),
+                ),
+                Total::Count(field) => {
+                    (field, quote!(#running::count(__totals,__entity.id().row())))
+                }
+            };
+            let record = body.update(field, "set", &parse_quote!(__new_sum));
             let store = quote! {
-                let __new_sum = ::bad_econ_core::filter::RunningSum::total(__totals,__entity.id().row(),&mut __query_faults);
+                let __new_sum = #result;
                 #record;
             };
             let store = match lanes {
@@ -406,9 +417,26 @@ impl<'a> Body<'a> {
             self.inputs.insert(journal);
             record.extend(quote!(#log.mark(__entity.id().row());));
         }
-        match record.is_empty() {
-            true => parse_quote!(__entity.#method(#value)),
-            false => parse_quote!({ #record __entity.#method(#value) }),
+        let ty = self.model.analysis_types.column_type(&self.owner, field);
+        let kind = ty.map(crate::columns::type_name);
+        let changed = match (op, kind.as_deref()) {
+            ("set", Some("u32" | "u64" | "i32" | "bool")) => {
+                Some(quote!(__entity.#field() != __next))
+            }
+            ("set", Some("Ref")) => Some(quote!(__entity.#field().row() != __next.row())),
+            ("add" | "sub", Some("u32" | "u64")) => Some(quote!(__next != 0)),
+            _ => None,
+        };
+        match changed {
+            Some(predicate) if !record.is_empty() => parse_quote!({
+                let __next = #value;
+                if #predicate {
+                    #record
+                    __entity.#method(__next);
+                }
+            }),
+            _ if record.is_empty() => parse_quote!(__entity.#method(#value)),
+            _ => parse_quote!({ #record __entity.#method(#value) }),
         }
     }
 

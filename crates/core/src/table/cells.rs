@@ -751,42 +751,55 @@ impl Cells {
         }
         if admitted {
             let width = comptime!(self.ground.layout.span(column).words);
-            let mut first = 0u32;
-            let mut second = 0u32;
+            let fit = comptime!(self.ground.layout.fit(column, C::WORDS));
+            let mark = comptime!(column_mark(column));
             #[comptime]
             match &self.ground.observers {
                 ComptimeOption::Some(observers) => {
                     if comptime!(observers.columns.contains(&column)) {
-                        first = self.ground.words.get(at);
+                        let first = self.ground.words.get(at);
+                        let mut second = 0u32;
                         if comptime!(width == 2) {
                             second = self.ground.words.get(at + 1);
                         }
+                        if !C::unchanged(first, second, &value) {
+                            stored::<C>(
+                                &mut self.ground.words,
+                                &mut self.faults,
+                                at,
+                                value,
+                                mark,
+                                fit,
+                            );
+                            let mut changed = first != self.ground.words.get(at);
+                            if comptime!(width == 2) {
+                                changed = changed || second != self.ground.words.get(at + 1);
+                            }
+                            if changed || comptime!(width > 2) {
+                                observers.mark(column, self.row);
+                            }
+                        }
+                    } else {
+                        stored::<C>(
+                            &mut self.ground.words,
+                            &mut self.faults,
+                            at,
+                            value,
+                            mark,
+                            fit,
+                        );
                     }
                 }
-                ComptimeOption::None => (),
-            }
-            stored::<C>(
-                &mut self.ground.words,
-                &mut self.faults,
-                at,
-                value,
-                comptime!(column_mark(column)),
-                comptime!(self.ground.layout.fit(column, C::WORDS)),
-            );
-            #[comptime]
-            match &self.ground.observers {
-                ComptimeOption::Some(observers) => {
-                    if comptime!(observers.columns.contains(&column)) {
-                        let mut changed = first != self.ground.words.get(at);
-                        if comptime!(width == 2) {
-                            changed = changed || second != self.ground.words.get(at + 1);
-                        }
-                        if changed || comptime!(width > 2) {
-                            observers.mark(column, self.row);
-                        }
-                    }
+                ComptimeOption::None => {
+                    stored::<C>(
+                        &mut self.ground.words,
+                        &mut self.faults,
+                        at,
+                        value,
+                        mark,
+                        fit,
+                    );
                 }
-                ComptimeOption::None => (),
             }
         }
     }

@@ -150,7 +150,7 @@ impl Curve {
 
     fn of(layer: &Layer, #[comptime] shape: Shape) -> Curve {
         let mut curve = Curve::through(layer.members, layer.amount, 0u32, shape);
-        if comptime!(shape.bends()) {
+        if comptime!(shape.bends()) && layer.members > 1 {
             let uneven = curve.mean + comptime!(2 * HEIGHT_BITS as i32 * UNIT).runtime()
                 - 2i32 * log_of(layer.height);
             let square = comptime!(ONE).runtime() - half_power(uneven);
@@ -166,7 +166,7 @@ impl Curve {
                 Shape::FewRich | Shape::Alike => level + gap,
             };
             let slope = (gap << comptime!(SLOPE_BITS + 1)) / rest;
-            let flat = layer.members < 2 || square == 0 || slope < comptime!(FLATTEST).runtime();
+            let flat = square == 0 || slope < comptime!(FLATTEST).runtime();
             curve.slope = select(flat, 0u32, slope);
         }
         curve
@@ -202,26 +202,26 @@ impl Curve {
         match comptime!(self.shape) {
             Shape::Alike => level,
             Shape::ManyPoor | Shape::FewRich => {
-                let end = self.mean + self.end(self.slope);
-                let mark = log2(max(least, 1u64));
-                let below = match comptime!(self.shape) {
-                    Shape::ManyPoor => {
-                        let halvings = self.mean - mark - comptime!(UNIT).runtime();
-                        let twice_even = half_power(max(halvings, 0i32));
-                        min(self.tail(end - mark), twice_even)
-                    }
-                    Shape::FewRich | Shape::Alike => {
-                        comptime!(ONE).runtime() - self.tail(mark - end)
-                    }
-                };
-                let some = (u64::cast_from(layer.members) * u64::cast_from(below)
-                    + u64::cast_from(lot >> 1))
-                    >> comptime!(SHARE_BITS as u64);
-                select(
-                    self.slope == 0,
-                    level,
-                    min(u32::cast_from(some), layer.members),
-                )
+                let mut poor = level;
+                if self.slope != 0 {
+                    let end = self.mean + self.end(self.slope);
+                    let mark = log2(max(least, 1u64));
+                    let below = match comptime!(self.shape) {
+                        Shape::ManyPoor => {
+                            let halvings = self.mean - mark - comptime!(UNIT).runtime();
+                            let twice_even = half_power(max(halvings, 0i32));
+                            min(self.tail(end - mark), twice_even)
+                        }
+                        Shape::FewRich | Shape::Alike => {
+                            comptime!(ONE).runtime() - self.tail(mark - end)
+                        }
+                    };
+                    let some = (u64::cast_from(layer.members) * u64::cast_from(below)
+                        + u64::cast_from(lot >> 1))
+                        >> comptime!(SHARE_BITS as u64);
+                    poor = min(u32::cast_from(some), layer.members);
+                }
+                poor
             }
         }
     }
@@ -455,12 +455,9 @@ impl Layer {
                 amount: select(together, 0u64, parted.poorer.amount),
                 height: parted.poorer.height,
             },
-            served: Layer::curved(
-                buyers,
-                brought - spent,
-                select(together, 0u32, comptime!(shape.even_slope()).runtime()),
-                shape,
-            ),
+            buyers,
+            balance: brought - spent,
+            slope: select(together, 0u32, comptime!(shape.even_slope()).runtime()),
             spent,
         }
     }
@@ -494,8 +491,17 @@ impl Layer {
 #[derive(CubeType)]
 struct Visit {
     waiting: Layer,
-    served: Layer,
+    buyers: u32,
+    balance: u64,
+    slope: u32,
     spent: u64,
+}
+
+#[cube]
+impl Visit {
+    fn served(&self, #[comptime] shape: Shape) -> Layer {
+        Layer::curved(self.buyers, self.balance, self.slope, shape)
+    }
 }
 
 #[derive(CubeType)]
@@ -592,6 +598,10 @@ impl Spread {
 
     pub fn bands(&self) -> u32 {
         self.layers + 1
+    }
+
+    pub fn replacement_len(&self, previous: &Spread) -> u32 {
+        max(self.bands(), previous.bands())
     }
 
     pub fn band(&self, rank: u32) -> Layer {
@@ -911,7 +921,7 @@ impl Spread {
                         .poorer
                         .visit(unit, mix(lot + slot + 1), comptime!(self.portrait.shape));
                 left.admit(&visit.waiting);
-                left.admit(&visit.served);
+                left.admit(&visit.served(comptime!(self.portrait.shape)));
             } else {
                 left.admit(&parted.poorer);
             }

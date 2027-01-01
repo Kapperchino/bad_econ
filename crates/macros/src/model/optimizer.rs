@@ -9,7 +9,7 @@ mod layout;
 pub(super) use layout::Layout;
 mod scalar;
 mod shared;
-pub(super) use graph::Graph;
+pub(super) use graph::{Graph, Total};
 pub(super) use scalar::named;
 use std::collections::{BTreeMap, BTreeSet};
 use syn::{
@@ -521,11 +521,93 @@ impl Optimizer {
         (total.work > 48 || total.pressure() > 24).then_some(costs)
     }
 
+    fn partial_stores(&self, method: &mut ImplItemFn) {
+        method.block.stmts = std::mem::take(&mut method.block.stmts)
+            .into_iter()
+            .filter_map(|stmt| match &stmt {
+                Stmt::Expr(Expr::Assign(assignment), _)
+                    if assignment.attrs.is_empty()
+                        && let Some(name) = field(&assignment.left)
+                        && self
+                            .symbols
+                            .fields
+                            .get(name)
+                            .is_some_and(|kind| *kind != Scalar::Unknown) =>
+                {
+                    match &*assignment.right {
+                        Expr::If(branch)
+                            if branch.attrs.is_empty()
+                                && let Some((_, other)) = &branch.else_branch
+                                && let Expr::Block(identity) = &**other
+                                && identity.attrs.is_empty()
+                                && identity.label.is_none()
+                                && expression(&identity.block) == Some(&assignment.left) =>
+                        {
+                            let guard = &branch.cond;
+                            let changed = &branch.then_branch;
+                            Some(parse_quote!(if #guard { self.#name = #changed; }))
+                        }
+                        unchanged if field(unchanged) == Some(name) => None,
+                        _ => Some(stmt),
+                    }
+                }
+                _ => Some(stmt),
+            })
+            .collect();
+    }
+
+    fn guarded(&self, method: &ImplItemFn, owner: &Type) -> Option<[ImplItemFn; 2]> {
+        let [Stmt::Expr(Expr::If(branch), _)] = method.block.stmts.as_slice() else {
+            None?
+        };
+        let Expr::Block(other) = &*branch.else_branch.as_ref()?.1 else {
+            None?
+        };
+        (method.sig.inputs.len() == 1
+            && branch.attrs.is_empty()
+            && other.attrs.is_empty()
+            && other.label.is_none())
+        .then_some(())?;
+        let test = self.symbols.lower(&branch.cond);
+        let watched = test.fixed_columns()?;
+        (test.effect == Effect::Pure && !watched.is_empty()).then_some(())?;
+        let cost = |block: &Block| {
+            let mut arm = method.clone();
+            arm.block = block.clone();
+            let derived = self.derivation(&arm, owner)?;
+            derived
+                .summary
+                .outputs
+                .is_disjoint(&watched)
+                .then_some(())?;
+            derived.program.steps.iter().try_fold(0usize, |work, step| {
+                let value = step.value.as_ref()?;
+                (value.effect == Effect::Pure && value.closed()).then_some(work + value.cost)
+            })
+        };
+        let left = cost(&branch.then_branch)?;
+        let right = cost(&other.block)?;
+        (left.max(right) >= 48 && left.max(right) >= 4 * (left.min(right) + test.cost))
+            .then_some(())?;
+        let mut yes = method.clone();
+        let mut no = method.clone();
+        let cond = &branch.cond;
+        let body = &branch.then_branch;
+        let otherwise = &other.block;
+        yes.block = parse_quote!({ if #cond #body });
+        no.block = parse_quote!({ if !(#cond) #otherwise });
+        no.sig.ident = quote::format_ident!("{}_otherwise", method.sig.ident);
+        Some([yes, no])
+    }
+
     fn partition(&self, block: &mut ItemImpl) {
         const STAGE_BUDGET: usize = 32;
         let mut stages = Vec::new();
         for item in std::mem::take(&mut block.items) {
             match item {
+                ImplItem::Fn(method) if let Some(arms) = self.guarded(&method, &block.self_ty) => {
+                    stages.extend(arms.into_iter().map(ImplItem::Fn));
+                }
                 ImplItem::Fn(mut method)
                     if let Some(costs) = self.stage_costs(&method, &block.self_ty) =>
                 {

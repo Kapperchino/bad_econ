@@ -9,7 +9,7 @@ pub(in crate::model) struct Group {
     owner: Ident,
     output: Ident,
     source: Ident,
-    value: Ident,
+    value: Option<Ident>,
     link: Ident,
     predicate: Option<Ident>,
 }
@@ -70,21 +70,32 @@ impl Group {
                 quote!(Some(#id))
             },
         );
-        let input = column(&source, &value);
         let key = column(&source, &link);
         let target = column(table, &output);
-        item.attrs.push(
-            parse_quote!(#[model_changes(::bad_econ_core::filter::Changes::sum(
-                ::std::any::type_name::<Self>(), #input, #key, #flag, #target
-            ))]),
-        );
+        let watcher = quote!(::std::any::type_name::<Self>());
+        let changes = quote!(::bad_econ_core::filter::Changes);
+        let running = quote!(::bad_econ_core::filter::RunningSum);
+        let (plan, result) = match value {
+            Some(value) => {
+                let input = column(&source, &value);
+                (
+                    quote!(#changes::sum(#watcher, #input, #key, #flag, #target)),
+                    quote!(#running::total(__totals, #owner.id().row(), &mut __query_faults)),
+                )
+            }
+            None => (
+                quote!(#changes::count(#watcher, #key, #flag, #target)),
+                quote!(#running::count(__totals, #owner.id().row())),
+            ),
+        };
+        item.attrs.push(parse_quote!(#[model_changes(#plan)]));
         item.sig
             .inputs
             .push(parse_quote!(__running: ::bad_econ_core::filter::RunningSum));
         let setter = format_ident!("set_{output}");
         let body = &item.block;
         let store = quote! {
-            let __amount = ::bad_econ_core::filter::RunningSum::total(__totals, #owner.id().row(), &mut __query_faults);
+            let __amount = #result;
             #owner.#setter(__amount);
         };
         let store = match lanes {

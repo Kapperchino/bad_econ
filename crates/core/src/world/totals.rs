@@ -1,6 +1,7 @@
 use super::{Revisions, TableStore, World};
 use crate::{
     fault::{ArithmeticOverflow, FaultId, Faults, FaultsLaunch},
+    filter::Log,
     system,
     table::{ColumnId, ColumnMarker, ColumnSpan, cell_word},
 };
@@ -13,7 +14,7 @@ use bad_econ_compute::{
         tiles::Words,
         words::{plus, ticks, zero},
     },
-    system::{AsBufferArg, Config, Members, Tiling, dispatch},
+    system::{AsBufferArg, Config, Journal, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
@@ -21,7 +22,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 #[derive(CubeType, CubeLaunch)]
+struct Previous {
+    dirty: Words,
+    partial: Words,
+}
+
+#[derive(CubeType, CubeLaunch)]
 struct ColumnSumInput {
+    previous: ComptimeOption<Previous>,
     table: Words,
     partial: Words,
     faults: Faults,
@@ -43,6 +51,20 @@ fn sum_column(input: Config<ColumnSumInput>, members: Members) {
     let mut row = block * members.width + members.unit;
     let mut tree = TickTree::new(zero(), &members);
     let mut total = zero();
+    #[comptime]
+    match &input.previous {
+        ComptimeOption::Some(previous) => {
+            if previous.dirty.get(block) == 0 {
+                row = input.rows;
+                if members.unit == 0 && outer < comptime!(input.span.outer) {
+                    total = previous
+                        .partial
+                        .amount(members.group * comptime!(TICK_WORDS as u32));
+                }
+            }
+        }
+        ComptimeOption::None => (),
+    }
     while outer < comptime!(input.span.outer) && row < input.rows {
         for inner in 0..comptime!(input.span.inner) {
             let key = outer * comptime!(input.span.inner) + inner;
@@ -110,7 +132,20 @@ fn sum_partials(input: Config<PartialSumInput>, members: Members) {
     }
 }
 
+enum Tracking<'a> {
+    Snapshot,
+    Batch(Option<&'a ColumnTotals>),
+}
+
+fn audit(column: ColumnId) -> Journal {
+    Journal {
+        column,
+        watcher: "audit/blocks",
+    }
+}
+
 struct ColumnTotals {
+    log: Option<Arc<Log>>,
     version: Revisions,
     words: CubeTensor,
     start: usize,
@@ -126,13 +161,33 @@ impl ColumnTotals {
         }
     }
 
-    fn over(world: &World, table: &TableStore, span: ColumnSpan) -> Self {
+    fn over(world: &World, table: &TableStore, span: ColumnSpan, tracking: Tracking<'_>) -> Self {
         let device = &world.device;
         let faults = || FaultsLaunch::bound(world.faults.buffer_arg(), world.fault_kinds.clone());
         let width = device.workgroup() as usize;
         let channels = span.outer as usize;
         let workers = (device.cores() * 16 / channels.max(1)).max(1);
         let mut blocks = table.rows.max(1).div_ceil(width).min(workers);
+        let (log, previous) = match tracking {
+            Tracking::Batch(last)
+                if blocks >= 4 && world.tables.partition(span.column).is_none() =>
+            {
+                let id = audit(span.column);
+                let previous = last.and_then(|total| {
+                    let log = total.log.as_ref()?;
+                    (log.rows == table.rows && table.derived.retained(id, log)).then_some(())?;
+                    let dirty = log.dirty(blocks as u32)?;
+                    Some(PreviousLaunch {
+                        dirty: dirty.buffer_arg(),
+                        partial: total.words.buffer_arg(),
+                    })
+                });
+                let log = Arc::new(Log::blocks(world, table.rows, blocks as u32));
+                table.derived.written_log(id, log.clone());
+                (Some(log), previous)
+            }
+            _ => (None, None),
+        };
         let levels = std::iter::successors(Some(blocks), |&blocks| {
             (blocks > 1).then(|| blocks.div_ceil(width))
         })
@@ -143,6 +198,10 @@ impl ColumnTotals {
             sum_column,
             Tiling::whole(channels * blocks * width, width as u32),
             ColumnSumInputLaunch {
+                previous: match previous {
+                    Some(previous) => ComptimeOptionArgs::Some(previous),
+                    None => ComptimeOptionArgs::None,
+                },
                 table: table.buffer.buffer_arg(),
                 partial: words.buffer_arg(),
                 faults: faults(),
@@ -174,6 +233,7 @@ impl ColumnTotals {
             target
         });
         Self {
+            log,
             version: Revisions::of(world, &[span.column]),
             words,
             start,
@@ -225,7 +285,19 @@ impl ColumnSums {
 
 impl World {
     pub(super) fn tally(&self, columns: impl IntoIterator<Item = ColumnId>) -> Tally {
-        self.tally_after(columns, None)
+        let columns = columns.into_iter().collect::<BTreeSet<_>>();
+        Tally {
+            day: self.moment.day,
+            totals: columns
+                .into_iter()
+                .map(|column| {
+                    (
+                        column,
+                        Arc::new(self.column_totals(column, Tracking::Snapshot)),
+                    )
+                })
+                .collect(),
+        }
     }
 
     pub(super) fn tally_after(
@@ -235,15 +307,13 @@ impl World {
     ) -> Tally {
         let columns = columns.into_iter().collect::<BTreeSet<_>>();
         let current = |column| {
-            let known = previous
-                .and_then(|tally| tally.totals.get(&column))
-                .filter(|total| {
-                    self.tables.partition(column).is_none()
-                        && total.version.matches(self, &[column])
-                });
-            known
-                .cloned()
-                .unwrap_or_else(|| Arc::new(self.column_totals(column)))
+            let last = previous.and_then(|tally| tally.totals.get(&column));
+            let known = last.filter(|total| {
+                self.tables.partition(column).is_none() && total.version.matches(self, &[column])
+            });
+            known.cloned().unwrap_or_else(|| {
+                Arc::new(self.column_totals(column, Tracking::Batch(last.map(Arc::as_ref))))
+            })
         };
         Tally {
             day: self.moment.day,
@@ -255,6 +325,15 @@ impl World {
     }
 
     pub(super) fn read_tallies(&self, tallies: &[Tally]) -> Result<Vec<ColumnSums>> {
+        if let Some(last) = tallies.last() {
+            for (&column, total) in &last.totals {
+                if let Some(log) = &total.log {
+                    self.table(column.table)
+                        .derived
+                        .forget_log(audit(column), log);
+                }
+            }
+        }
         let mut slots = BTreeMap::new();
         let mut ranges = Vec::new();
         for total in tallies.iter().flat_map(|tally| tally.totals.values()) {
@@ -287,8 +366,58 @@ impl World {
         Ok(sums.remove(0))
     }
 
-    fn column_totals(&self, column: ColumnId) -> ColumnTotals {
+    fn column_totals(&self, column: ColumnId, tracking: Tracking<'_>) -> ColumnTotals {
         let table = self.home(column);
-        ColumnTotals::over(self, table, table.layout.span(column))
+        ColumnTotals::over(self, table, table.layout.span(column), tracking)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::table::ColumnMarker;
+    use crate::{model, prelude::*};
+    use anyhow::Result;
+
+    #[table]
+    pub struct Tank {
+        water: u64,
+    }
+
+    #[model]
+    fn fill(tank: &mut Tank) {
+        if tank.id().row() == 3 || tank.id().row() == 2050 {
+            tank.water += 11u64;
+        }
+    }
+
+    #[test]
+    fn batched_totals_reuse_untouched_blocks_and_reconcile_untracked_writes_on_gpu() -> Result<()> {
+        let mut builder = WorldBuilder::default();
+        builder.populate::<Tank>(2051, |tanks, row| {
+            tanks.set_water(row, (1u64 << 32) + row as u64)
+        });
+        let world = builder.open(54)?;
+        let column = tank::water::ID;
+        let opening = world.tally_after([column], None);
+        world.play().run(fill);
+        let log = opening.totals[&column]
+            .log
+            .as_ref()
+            .expect("watched blocks");
+        assert!(
+            world
+                .table(column.table)
+                .derived
+                .retained(super::audit(column), log)
+        );
+        let changed = world.tally_after([column], Some(&opening));
+        let expected = world.sum_columns(&[column])?.total::<tank::water>()?;
+        world.clear::<Tank>();
+        let cleared = world.tally_after([column], Some(&changed));
+        let reports = world.read_tallies(&[opening, changed, cleared])?;
+        assert_eq!(reports[0].total::<tank::water>()?, expected - 22);
+        assert_eq!(reports[1].total::<tank::water>()?, expected);
+        assert_eq!(reports[2].total::<tank::water>()?, 0);
+        world.check()
     }
 }

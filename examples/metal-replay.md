@@ -4,6 +4,47 @@ Commands use the current [DuckDB workflow](diagnostics.md). For comparisons, set
 
 The Apple M5 Pro has 20 GPU cores and 64 GB of unified system memory. These release runs used Metal, workgroups of 64, one million population groups and 41,666 firm rows. Four warmup days preceded measurements of days 5–24. Most comparisons use two measured trials per build. The window includes both scheduled reviews and full audits on days 10, 20 and 24. All other days ran incremental conservation checks.
 
+## Partial updates and incremental scheduling
+
+We compared `cf34780a` with the [record and scheduling changes](../crates/core/engine.md#record-updates-and-incremental-execution). Each release ran a complete priming window before the two timed trials. Both executables used the same starting state, seed 42, workgroup size 64 and audit schedule. Builds and GPU tests were idle during these timings.
+
+| Release | First trial mean ms/day | Second trial mean ms/day | Median ms/day | Mean ms/day |
+| --- | ---: | ---: | ---: | ---: |
+| Fresh control `cf34780a` | 714.058 | 713.939 | 736.966 | 713.999 |
+| Partial updates and incremental scheduling | 709.215 | 708.895 | 732.336 | 709.055 |
+
+The updated build was faster on all 40 days paired by trial and day. The mean saving was 4.944 ms/day (0.69%) and the median paired saving was 3.982 ms. The difference between the two overall medians was 4.630 ms. Against the earlier 710.730 ms/day result for the same control executable, 36 of 40 days were faster with a mean saving of 1.675 ms/day (0.24%). The fastest new day took 559.421 ms. All four trials in the table matched the reference on audit modes, phase order, event counts, frontier depths and final state hash. Each read back 246,191,936 bytes.
+
+| Mean elapsed time | Control ms/day | Updated ms/day |
+| --- | ---: | ---: |
+| Purchases | 413.198 | 410.771 |
+| Audit | 114.027 | 113.020 |
+| Work payment | 76.563 | 76.283 |
+| Commitment | 55.019 | 54.346 |
+| Observation | 32.166 | 31.946 |
+| All other phases | 1.303 | 1.274 |
+| Outside the recorded phase intervals | 21.723 | 21.414 |
+| Total | 713.999 | 709.055 |
+
+Individual entries are rounded. In a separate 20-day timing profile, GPU busy time fell from 685.129 to 684.591 ms/day and idle time fell from 37.442 to 36.963 ms/day compared with the earlier profile of `cf34780a`. Neither profile lost a batch or used host-based timing. The engine skipped 182 one-workgroup launches on empty tables, taking the dispatch count from 114,832 to 114,650. The nine affected rules handled machines, stocks, strikes and maintenance. The other systems kept their launch and workgroup counts. Exclusive GPU time for `deliver_baskets` went from 125.571 to 124.809 ms/day and `find_customers` went from 57.436 to 56.620 ms/day.
+
+We also tried keeping an indirection array for ranked records so insertion could shift slot numbers. In an isolated run it took 778.668 ms/day by mean. We removed that version. An intermediate build with a dynamic settlement loop and extra arithmetic branches took 720.040 ms/day. The final build keeps fixed loop bounds and guards writes using the larger of the old and new occupied lengths. Several changes landed together, so the replay measures their combined effect.
+
+All 359 selected GPU library tests and 11 integration cases passed. We also compared the two [trajectories with pre-existing fixture differences](#exact-allocation-and-ordered-iterators) against the daily results previously captured for `49326797` and verified on `cf34780a`. The state and snapshot hashes matched on every day of both scenarios. The stored fixtures remain unchanged.
+
+### Moving a meter between networks
+
+We built the same [metering example](../crates/core/examples/metering.rs) with both engine revisions. Run it with `cargo run --release --locked -p bad_econ_core --example metering`. The example uses one million meters, half active. One reading changes per day. In the transfer case that meter also joins a second network, starting from an empty second network. Each measurement is the median of six 12-day batches after four warmup days. The example alternates inferred execution with an explicit recount and checks the expected totals after each batch.
+
+| Median ms/day | Updated build | Control `cf34780a` | Updated build repeated |
+| --- | ---: | ---: | ---: |
+| Reading only, inferred | 0.079 | 0.066 | 0.074 |
+| Reading only, daily recount | 182.741 | 181.764 | 183.011 |
+| Reading and transfer, inferred | 0.083 | 188.119 | 0.079 |
+| Reading and transfer, daily recount | 187.931 | 187.940 | 188.223 |
+
+The control rebuilt the group result when the relationship changed. The updated engine keeps the previous owner and contribution and updates both group totals directly. This costs four extra bytes per source row in the contribution cache. The reading-only workload was already incremental and its measured median rose slightly. These results depend on one edit per day and two large groups. The full economy has many more simultaneous changes.
+
 ## Exact allocation and ordered iterators
 
 We compared `49326797` with the [allocation changes](../crates/core/engine.md#exact-weighted-allocation) on the full days 5–24 window. The [household rules](../crates/world/src/purses/cohorts.rs) now pass several amounts to one iterator when they all use the same population weights. The engine evaluates the weight once per entry and keeps independent rounding for each amount.

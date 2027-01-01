@@ -222,6 +222,13 @@ impl VisitMut for Calculation {
 
     fn visit_expr_mut(&mut self, expr: &mut Expr) {
         match expr {
+            Expr::MethodCall(call)
+                if call.method == "edit_at"
+                    && let Some(edit) = super::storage::edit(call) =>
+            {
+                *expr = edit;
+                self.visit_expr_mut(expr);
+            }
             Expr::Repeat(repeat)
                 if let Expr::Lit(lit) = &*repeat.expr
                     && let syn::Lit::Int(value) = &lit.lit

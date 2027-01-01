@@ -73,8 +73,11 @@ impl RuleSnapshot {
     }
 
     pub fn matches(&self, world: &World, columns: &[ColumnId], settings: &[ConfigId]) -> bool {
-        self.revisions.matches(world, columns)
-            && self.settings.len() == settings.len()
+        self.revisions.matches(world, columns) && self.settings_match(world, settings)
+    }
+
+    pub fn settings_match(&self, world: &World, settings: &[ConfigId]) -> bool {
+        self.settings.len() == settings.len()
             && settings.iter().zip(&self.settings).all(|(id, supply)| {
                 world
                     .supplies
