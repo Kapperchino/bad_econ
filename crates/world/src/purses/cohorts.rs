@@ -8,9 +8,8 @@ use crate::{
 };
 pub(super) use bad_econ_core::groups::Adjustment;
 use bad_econ_core::model::prelude::*;
-use bad_econ_core::storage::words::{
-    Ticks, divide, narrowed, native, quotient, quotient_up, ratio, times32,
-};
+pub(super) use bad_econ_core::storage::words::portion;
+use bad_econ_core::storage::words::{Ticks, narrowed, native, portion32, quotient, quotient_up};
 use bad_econ_core::{
     groups::{Layer, Spread},
     table::{At, Reading, Reads},
@@ -36,16 +35,6 @@ pub(super) struct Cohort {
     pub hunger: Ordeal,
     #[nested(OrdealColumns)]
     pub cold: Ordeal,
-}
-
-#[calculation]
-pub(super) fn portion(amount: u64, part: u32, whole: u32) -> u64 {
-    native(ratio(narrowed(amount), min(part, whole), max(whole, 1)).value)
-}
-
-#[calculation]
-fn people_share(amount: u32, part: u32, whole: u32) -> u32 {
-    native(divide(times32(amount, min(part, whole)), max(whole, 1))) as u32
 }
 
 #[calculation]
@@ -239,9 +228,9 @@ impl Cohort {
     fn proportional(&self, people: u32) -> Cohort {
         Cohort {
             people,
-            working: people_share(self.working, people, self.people),
-            eaten: people_share(self.eaten, people, self.people),
-            warmed: people_share(self.warmed, people, self.people),
+            working: portion32(self.working, people, self.people),
+            eaten: portion32(self.eaten, people, self.people),
+            warmed: portion32(self.warmed, people, self.people),
             bread: portion(self.bread, people, self.people),
             coal: portion(self.coal, people, self.people),
             wood: portion(self.wood, people, self.people),
@@ -475,11 +464,7 @@ impl Restock {
         units
     }
 
-    fn wanted(&self, held: u64, first: u32, past: u32, people: u32) -> u64 {
-        let target = native(self.target);
-        let cycle = native(self.cycle);
-        let wants = portion(target, past, people) - portion(target, first, people);
-        let threshold = portion(cycle, past, people) - portion(cycle, first, people);
+    fn wanted(held: u64, wants: u64, threshold: u64) -> u64 {
         let missing = wants - min(wants, held);
         select(held == 0 || missing > threshold, missing, 0u64)
     }
@@ -504,17 +489,16 @@ impl Restock {
         let mut missing = 0u64;
         let mut eligible = 0u64;
         let mut power = 0u64;
-        let bands = (0u32..const { BANDS }).scan(|rank| purse.people[At::<Band>::new(rank)] as u64);
-        for (rank, before) in bands {
-            let seen = before as u32;
+        let bands = (0u32..const { BANDS }).allocate(
+            (native(self.target), native(self.cycle)),
+            people,
+            |rank| purse.people[At::<Band>::new(rank)] as u64,
+        );
+        for (rank, target, cycle) in bands {
             let at = At::<Band>::new(rank);
             let members = purse.people[at];
             let owned = stock.next(Self::held(purse, at, good), members);
-            let short = Self::units(
-                good,
-                self.wanted(owned, seen, seen + members, people),
-                members,
-            );
+            let short = Self::units(good, Self::wanted(owned, target, cycle), members);
             missing += short;
             let money = cash.band(rank);
             if short > 0 && money.amount > 0 {
@@ -539,7 +523,11 @@ impl Restock {
             units: narrowed(select(
                 people > 1,
                 requested,
-                Self::units(good, self.wanted(held, 0, 1, 1), 1),
+                Self::units(
+                    good,
+                    Self::wanted(held, native(self.target), native(self.cycle)),
+                    1,
+                ),
             )),
             power: narrowed(select(people > 1, power, u64::MAX)),
         }
@@ -557,16 +545,13 @@ impl Restock {
         let people = cash.members();
         let deliveries = (0u32..const { BANDS })
             .take(cash.bands())
-            .scan(|rank| cash.band(rank).members as u64)
-            .distribute(units as u64, |rank, before| {
+            .allocate((native(self.target), native(self.cycle)), people, |rank| {
+                cash.band(rank).members as u64
+            })
+            .distribute(units as u64, |rank, target, cycle| {
                 let money = cash.band(rank);
-                let seen = before as u32;
                 let held = Self::held(&purse.view(), At::<Band>::new(rank), good);
-                let wanted = Self::units(
-                    good,
-                    self.wanted(held, seen, seen + money.members, people),
-                    money.members,
-                );
+                let wanted = Self::units(good, Self::wanted(held, target, cycle), money.members);
                 if wanted > 0 && money.amount >= price {
                     let spendable =
                         money.spendable(price, mix(lot + rank), const { HOUSEHOLD_CASH.shape });
@@ -657,19 +642,6 @@ impl Meals {
         min(min(self.desired, available), bread)
     }
 
-    fn between(&self, first: u32, past: u32, members: u32) -> Meals {
-        let extra = self.desired - min(self.desired, self.nutrition);
-        let basic = min(self.desired, self.nutrition);
-        let need = portion(basic, past, members) - portion(basic, first, members);
-        let reserve =
-            portion(self.nutrition, past, members) - portion(self.nutrition, first, members);
-        Meals {
-            desired: need + portion(extra, past, members) - portion(extra, first, members),
-            nutrition: reserve,
-            days: self.days,
-        }
-    }
-
     pub(super) fn eat(&self, purse: &mut PurseRow, stock: u64) -> u64 {
         let mut held = 0u64;
         let mut members = 0u32;
@@ -680,17 +652,25 @@ impl Meals {
         }
         let mut meals = Adjustment::new(held, stock, members);
         let mut served = 0u64;
-        let mut seen = 0u32;
-        for rank in 0..const { BANDS } {
+        let basic = min(self.desired, self.nutrition);
+        let bands = (0u32..const { BANDS }).allocate(
+            (basic, self.desired - basic, self.nutrition),
+            members,
+            |rank| purse.people[At::<Band>::new(rank)] as u64,
+        );
+        for (rank, need, extra, nutrition) in bands {
             let at = At::<Band>::new(rank);
             let people = purse.people[at];
             let bread = meals.next(native(purse.bread[at]), people);
-            let ration = self.between(seen, seen + people, members);
+            let ration = Meals {
+                desired: need + extra,
+                nutrition,
+                days: self.days,
+            };
             let eaten = ration.served(bread);
             served += eaten;
             purse.eaten[at] = eaten as u32;
             purse.bread[at] = narrowed(bread - eaten);
-            seen += people;
         }
         select(members > 0, served, self.served(stock))
     }

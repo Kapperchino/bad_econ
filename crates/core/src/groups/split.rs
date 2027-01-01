@@ -4,7 +4,7 @@ use crate::{
     system::Group,
 };
 use bad_econ_compute::storage::words::{
-    bounded_product_ratio, equal, maximum, minus, narrowed, native, ticks, zero,
+    bounded_product_ratio, equal, maximum, minus, narrowed, native, portion, ticks, zero,
 };
 use cubecl::prelude::*;
 
@@ -36,6 +36,17 @@ impl Split {
             self.given = given;
         }
         part
+    }
+
+    pub(crate) fn next_count(&mut self, weight: u64) -> u64 {
+        let total = native(self.whole) as u32;
+        let before = native(self.counted) as u32;
+        let count = before + min(weight, u64::cast_from(total - before)) as u32;
+        let through = portion(native(self.amount), count, total);
+        let share = through - native(self.given);
+        self.counted = ticks(count, 0);
+        self.given = narrowed(through);
+        share
     }
 
     fn reached(&self, counted: Ticks) -> Ticks {

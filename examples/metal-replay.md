@@ -4,6 +4,39 @@ Commands use the current [DuckDB workflow](diagnostics.md). For comparisons, set
 
 The Apple M5 Pro has 20 GPU cores and 64 GB of unified system memory. These release runs used Metal, workgroups of 64, one million population groups and 41,666 firm rows. Four warmup days preceded measurements of days 5–24. Most comparisons use two measured trials per build. The window includes both scheduled reviews and full audits on days 10, 20 and 24. All other days ran incremental conservation checks.
 
+## Exact allocation and ordered iterators
+
+We compared `49326797` with the [allocation changes](../crates/core/engine.md#exact-weighted-allocation) on the full days 5–24 window. The [household rules](../crates/world/src/purses/cohorts.rs) now pass several amounts to one iterator when they all use the same population weights. The engine evaluates the weight once per entry and keeps independent rounding for each amount.
+
+Two separate `profile --sources` runs recorded 308 variants of 198 systems each. These are expanded operations before backend optimization. Loop counts, branches and code removed by later passes affect the work the GPU actually executes.
+
+| Expanded operations | Control | New | Reduction |
+| --- | ---: | ---: | ---: |
+| All systems | 3,395,469 | 2,795,360 | 17.7% |
+| Eight systems with the most exclusive GPU time in the control | 1,361,377 | 1,060,538 | 22.1% |
+| `deliver_baskets` | 481,148 | 353,544 | 26.5% |
+| `find_customers` | 260,323 | 223,114 | 14.3% |
+| `settle_wallet` | 68,353 | 50,647 | 25.9% |
+| `bank_crew_pay` | 99,767 | 73,950 | 25.9% |
+
+The eight systems also include `move_people`, `pay_households`, `assess_households` and `collect_household_rent`. Their 3,731 load sites and 2,362 store sites were unchanged. The source captures differed by one `pack_blocks` dispatch. We measured performance separately with source recording disabled.
+
+In two separate timing profiles, every system matched on dispatch and workgroup counts. Both runs recorded 114,832 dispatches and 501,168,369 workgroups. Neither lost a batch or used host timing. GPU busy time fell from 688.46 to 685.13 ms/day, and idle time was nearly unchanged at 37.48 and 37.44 ms/day. Passes containing `deliver_baskets` took 129.06 and 129.34 ms/day. Passes containing `find_customers` took 62.85 and 61.87 ms/day. These pass timings can include other systems. The large reduction in generated operations for delivery produced no measurable saving in that rule.
+
+For end-to-end timing we primed each build with the full window, then measured two trials. The first and repeat controls used the same executable. Both the final build and the repeat control ran after compilation finished.
+
+| Release replay | First trial mean ms/day | Second trial mean ms/day | Median ms/day | Mean ms/day |
+| --- | ---: | ---: | ---: | ---: |
+| First control `49326797` | 727.274 | 713.984 | 745.778 | 720.629 |
+| Exact allocation and ordered iterators | 710.923 | 710.538 | 735.246 | 710.730 |
+| Repeat control `49326797` | 713.935 | 714.074 | 736.132 | 714.004 |
+
+The first control varied by 13.29 ms/day between trials. Against the more stable repeat control, the new build was faster on 38 of 40 days paired by trial and day. The mean saving was 3.274 ms/day (0.46%). The median paired saving was 3.005 ms, while the two overall medians differed by 0.886 ms. The largest mean savings came from audits (1.775 ms/day) and purchases (0.886 ms/day). Purchases still took 412.508 ms/day on average, 58% of the total. The fastest day took 561.502 ms.
+
+All six trials in the table, two earlier reference trials and four intermediate trials matched on starting state, audit modes, phase order, event counts, frontier depths and final state hash `f7d9260ea7118c373a13d3d0199747a6dce5aefc5d4909ff475c17eeea75a518`. Each read back 246,191,936 bytes. We excluded intermediate builds from the timing comparison. One ran alongside compilation.
+
+Two [GPU trajectory tests](../tests/golden.rs) disagreed with their stored fixtures on day 1 on both `49326797` and the new build. Comparing the builds directly, every daily state hash and snapshot hash matched across the 12 days of `industrial-households` and the 30 days of `industrial-grouped-firms`. We left the fixtures unchanged.
+
 ## Grouping active rows by count
 
 Basket delivery already visits a packed list of parcels. On the warmed eleventh day it launched 12 times with 31,324 workgroups. Four generated Metal shaders accounted for those launches. We compared the original order with two ways to group admitted rows by parcel quantity. Both kept the original row IDs and used the existing indirect dispatch.

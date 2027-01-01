@@ -472,7 +472,7 @@ impl Types {
         types
     }
 
-    pub(super) fn function(&self, path: &syn::ExprPath, arity: usize) -> Option<&Helper> {
+    pub(in crate::model) fn function(&self, path: &syn::ExprPath, arity: usize) -> Option<&Helper> {
         path.qself.is_none().then_some(())?;
         self.functions.resolve(&path.path, arity)
     }

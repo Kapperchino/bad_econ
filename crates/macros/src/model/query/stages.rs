@@ -1,6 +1,9 @@
-use super::{Compiler, Input, Schedule};
-use crate::model::ir::ordered::{Distribution, Fallback, Range, Stages, Step};
-use quote::{format_ident, quote};
+use super::{
+    Compiler, Input, Schedule,
+    ordered::{Program, Walk},
+};
+use crate::model::ir::ordered::{Distribution, Fallback, Range, Stages};
+use quote::quote;
 use syn::{Error, Expr, ExprForLoop, Result, Stmt, parse_quote, parse2};
 
 fn bounds(range: &Range<'_>) -> proc_macro2::TokenStream {
@@ -34,7 +37,11 @@ fn capacity(range: &Range<'_>) -> Result<Expr> {
     Ok(parse_quote!(::bad_econ_core::model::query::span(#start, #end)))
 }
 
-fn add(compiler: &mut Compiler<'_>, total: &syn::Ident, amount: &Expr) -> proc_macro2::TokenStream {
+pub(super) fn add(
+    compiler: &mut Compiler<'_>,
+    total: &syn::Ident,
+    amount: &Expr,
+) -> proc_macro2::TokenStream {
     match compiler.schedule {
         Schedule::Calculation => quote!(#total += #amount;),
         _ => {
@@ -62,29 +69,11 @@ fn emit(stages: Stages<'_>, body: &syn::Block, compiler: &mut Compiler<'_>) -> R
     let bounds = bounds(&range);
     let mut params = bindings.elems.iter();
     let item = params.next().expect("source binding");
-    let mut start = quote!();
-    let mut step = quote!();
-    let mut values = Vec::new();
-    for (i, operation) in ordered.steps.iter().enumerate() {
-        let state = format_ident!("__running_{i}");
-        let output = format_ident!("__share_{i}");
-        match operation {
-            Step::Scan(value) => {
-                start.extend(quote!(let mut #state = 0u64;));
-                let advance = add(compiler, &state, value);
-                step.extend(quote!(let #output = #state; #advance));
-            }
-            Step::Allocate {
-                amount,
-                total,
-                weight,
-            } => {
-                start.extend(quote!(let mut #state = ::bad_econ_core::model::query::Allocation::new(#amount, #total);));
-                step.extend(quote!(let #output = #state.share(#weight);));
-            }
-        }
-        values.push(output);
-    }
+    let Program {
+        begin: start,
+        advance: step,
+        values,
+    } = Program::compile(&ordered, compiler, Walk::Serial);
     let input = quote! { let __query_index = __position; let __query_entry = __first + __position; #mapped };
     let program = match distribution {
         Some(Distribution {

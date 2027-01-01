@@ -479,6 +479,7 @@ mod freight {
     pub struct Shipment {
         pub before: u64,
         pub amount: u64,
+        pub reserved: u64,
         pub cost: u64,
     }
 
@@ -495,11 +496,12 @@ mod freight {
             let total = demand(self.count);
             (0u32..self.count)
                 .scan(|i| weight(i))
-                .allocate(self.supply, total, |i, _| weight(i))
-                .allocate(self.value, self.supply, |_, _, units| units)
-                .for_each(|i, before, units, cost| {
+                .allocate((self.supply, 17u64), total, |i, _| weight(i))
+                .allocate(self.value, self.supply, |_, _, units, _| units)
+                .for_each(|i, before, units, reserve, cost| {
                     shipments[i].before += before;
                     shipments[i].amount += units;
+                    shipments[i].reserved += reserve;
                     shipments[i].cost += cost;
                 });
         }
@@ -531,12 +533,19 @@ fn model_scans_and_weighted_allocations_keep_rounding_across_groups_on_gpu() -> 
             Shipment {
                 before,
                 amount: units(through) - units(before),
+                reserved: 17 * through / total - 17 * before / total,
                 cost: cost(through) - cost(before),
             }
         );
         before = through;
     }
     assert_eq!(shipments[67], Shipment::default());
+    let plan = world.execution_plan()?;
+    assert!(
+        plan.contains("reused weight across ordered stages")
+            && plan.contains("shared weights for 2 allocations"),
+        "{plan}"
+    );
     Ok(())
 }
 

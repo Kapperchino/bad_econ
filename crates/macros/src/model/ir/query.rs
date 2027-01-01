@@ -47,11 +47,13 @@ impl Reads {
                     self.inspect(weight)?;
                 }
                 Step::Allocate {
-                    amount,
+                    amounts,
                     total,
                     weight,
                 } => {
-                    self.inspect(amount)?;
+                    for amount in amounts {
+                        self.inspect(amount)?;
+                    }
                     self.inspect(total)?;
                     self.inspect(weight)?;
                 }

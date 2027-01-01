@@ -1,7 +1,7 @@
 use crate::policy::POLICY_SCALE;
 use crate::tables::{PurseRow, PurseView, Trial, purse};
 use bad_econ_core::model::prelude::*;
-use bad_econ_core::storage::words::{narrowed, native, quotient, ratio};
+use bad_econ_core::storage::words::{narrowed, native, portion, portion32, quotient};
 use bad_econ_core::table::{At, Reads};
 use bad_econ_domain::demography::LONGEST_EXPOSURE;
 
@@ -57,12 +57,6 @@ fn square(days: u64) -> u64 {
 }
 
 #[calculation]
-fn share(amount: u64, part: u32, whole: u32) -> u64 {
-    let denominator = max(whole, 1);
-    native(ratio(narrowed(amount), min(part, denominator), denominator).value)
-}
-
-#[calculation]
 fn less(amount: u64, taken: u64) -> u64 {
     amount - min(amount, taken)
 }
@@ -106,13 +100,13 @@ impl Ordeal {
     }
 
     pub fn part(&self, people: u32, of: u32) -> Ordeal {
-        let affected = share(self.people as u64, people, of) as u32;
+        let affected = portion32(self.people, people, max(of, 1));
         let mut part = Ordeal::none();
         if affected > 0 {
             part = Ordeal {
                 people: affected,
-                days: share(self.days, affected, self.people),
-                squares: share(self.squares, affected, self.people),
+                days: portion(self.days, affected, max(self.people, 1)),
+                squares: portion(self.squares, affected, max(self.people, 1)),
             };
         }
         part

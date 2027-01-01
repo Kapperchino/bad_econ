@@ -1202,7 +1202,7 @@ impl Compiler<'_> {
                         "pack sparse rows before ordered scans",
                     ))?;
                 }
-                let rounds = ordered::expand(ordered, self.inputs, &element, &update);
+                let rounds = ordered::expand(ordered, self, &element, &update);
                 quote! { let __query_count = #count; #rounds }
             }
             Traversal::Independent if let Some(length) = short => {

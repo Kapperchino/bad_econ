@@ -2,11 +2,11 @@ use super::{
     Reads,
     chain::{Storage, closure},
 };
-use syn::{Error, Expr, ExprMethodCall, Result};
+use syn::{Error, Expr, ExprMethodCall, Lit, LitInt, Result};
 
 pub(in crate::model) enum Step {
     Allocate {
-        amount: Box<Expr>,
+        amounts: Vec<Expr>,
         total: Box<Expr>,
         weight: Expr,
     },
@@ -19,6 +19,16 @@ pub(in crate::model) struct Ordered {
 }
 
 impl Ordered {
+    fn outputs(&self) -> usize {
+        self.steps
+            .iter()
+            .map(|step| match step {
+                Step::Scan(_) => 1,
+                Step::Allocate { amounts, .. } => amounts.len(),
+            })
+            .sum()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.steps.is_empty()
     }
@@ -28,7 +38,7 @@ impl Ordered {
     }
 
     pub fn bind(&self, arg: &Expr, storage: Storage, initial: &[&str]) -> Result<Expr> {
-        let names = (0..self.steps.len())
+        let names = (0..self.outputs())
             .map(|i| format!("__share_{i}"))
             .collect::<Vec<_>>();
         let bindings = initial
@@ -42,11 +52,24 @@ impl Ordered {
     pub fn push(&mut self, call: &ExprMethodCall, storage: Storage) -> Result<()> {
         let input = match (call.method.to_string().as_str(), call.args.len()) {
             ("allocate", 3) => {
-                let amount = Box::new(call.args[0].clone());
-                let total = Box::new(call.args[1].clone());
+                let amounts = match &call.args[0] {
+                    Expr::Tuple(values) if values.elems.is_empty() => Err(Error::new_spanned(
+                        values,
+                        "allocate needs at least one amount",
+                    ))?,
+                    Expr::Tuple(values) => values.elems.iter().cloned().collect(),
+                    amount => vec![amount.clone()],
+                };
+                let mut total = Box::new(call.args[1].clone());
+                if let Expr::Lit(literal) = total.as_mut()
+                    && let Lit::Int(number) = &mut literal.lit
+                    && number.suffix().is_empty()
+                {
+                    *number = LitInt::new(&format!("{number}u64"), number.span());
+                }
                 let weight = self.expression(&call.args[2], storage)?;
                 Ok(Step::Allocate {
-                    amount,
+                    amounts,
                     total,
                     weight,
                 })
@@ -143,7 +166,7 @@ impl<'a> Stages<'a> {
                     ordered.push(step, Storage::Records)?;
                 }
                 let distribution = match calls.next() {
-                    None if bindings.elems.len() == ordered.steps.len() + 1 => None,
+                    None if bindings.elems.len() == ordered.outputs() + 1 => None,
                     Some(call)
                         if call.method == "distribute"
                             && call.args.len() == 2

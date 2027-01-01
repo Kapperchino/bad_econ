@@ -1,6 +1,6 @@
 use super::{
     Fortune, HOUSEHOLD_CASH, Heating, Restock, Savers, SavingsPlan,
-    cohorts::{Adjustment, BANDS, portion},
+    cohorts::{Adjustment, BANDS},
     stored,
 };
 use crate::{
@@ -183,21 +183,20 @@ pub(super) fn forecast(
         people,
     );
     let mut result = Outlook::empty();
-    let mut seen = 0u32;
-    for rank in 0..const { BANDS } {
+    let bands = (0u32..cash.bands()).allocate(
+        (heating.comfort, heating.minimum, native(plan.target)),
+        people,
+        |rank| cash.band(rank).members as u64,
+    );
+    for (rank, comfort, minimum, target) in bands {
         let at = At::<Band>::new(rank);
         let money = cash.band(rank);
         if money.members > 0 {
-            let past = seen + money.members;
             let home = Heating {
-                comfort: portion(heating.comfort, past, people)
-                    - portion(heating.comfort, seen, people),
-                minimum: portion(heating.minimum, past, people)
-                    - portion(heating.minimum, seen, people),
+                comfort,
+                minimum,
                 days: heating.days,
             };
-            let target = portion(native(plan.target), past, people)
-                - portion(native(plan.target), seen, people);
             result.include(
                 &money,
                 &home,
@@ -210,7 +209,6 @@ pub(super) fn forecast(
                 goal,
                 mix(fortune.lot + rank),
             );
-            seen = past;
         }
     }
     result

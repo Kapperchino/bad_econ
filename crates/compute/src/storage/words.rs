@@ -145,24 +145,77 @@ pub fn narrowed(value: u64) -> Ticks {
 
 #[cube]
 pub fn divide(a: Ticks, b: u32) -> Ticks {
-    let divisor = max(b, 1);
-    let high = a.extract(HIGH_WORD);
-    let low = a.extract(LOW_WORD);
-    let head = select(high == 0, low, high) / divisor;
-    let mut quotient = ticks(head, 0);
-    if high != 0 {
-        let shift = divisor.leading_zeros();
-        let normalized = divisor << shift;
-        let carried = (low >> 1) >> (WORD_TOP_BIT - shift);
-        let below = low << shift;
-        let word = LimbDivision::word(
-            ((high - head * divisor) << shift) | carried,
-            below,
-            normalized,
-        );
-        quotient = ticks(word, head);
-    }
+    let quotient = WordDivisor::new(b).quotient(a.extract(HIGH_WORD), a.extract(LOW_WORD));
     select(b == 0, ticks(u32::MAX, u32::MAX), quotient)
+}
+
+#[derive(CubeType)]
+struct WordDivisor {
+    value: u32,
+    shift: u32,
+    normalized: u32,
+}
+
+#[cube]
+impl WordDivisor {
+    fn new(whole: u32) -> WordDivisor {
+        let value = max(whole, 1);
+        let shift = value.leading_zeros();
+        WordDivisor {
+            value,
+            shift,
+            normalized: value << shift,
+        }
+    }
+
+    fn digit(&self, remainder: u32, low: u32) -> u32 {
+        let carried = (low >> 1) >> (WORD_TOP_BIT - self.shift);
+        LimbDivision::word(
+            (remainder << self.shift) | carried,
+            low << self.shift,
+            self.normalized,
+        )
+    }
+
+    fn quotient(&self, high: u32, low: u32) -> Ticks {
+        let head = select(high == 0, low, high) / self.value;
+        let mut result = ticks(head, 0);
+        if high != 0 {
+            result = ticks(self.digit(high - head * self.value, low), head);
+        }
+        result
+    }
+}
+
+#[cube]
+pub fn portion(amount: u64, part: u32, whole: u32) -> u64 {
+    let divisor = WordDivisor::new(whole);
+    let weight = min(part, whole);
+    let low = u32::cast_from(amount);
+    let high = u32::cast_from(amount >> 32);
+    let upper =
+        u64::cast_from(high) * u64::cast_from(weight) + u64::cast_from(u32::mul_hi(low, weight));
+    let top = u32::cast_from(upper >> 32);
+    let middle = u32::cast_from(upper);
+    let mut prefix = 0u32;
+    if top != 0 {
+        prefix = divisor.digit(top, middle);
+    }
+    let result = divisor.quotient(middle - prefix * divisor.value, low * weight);
+    native(result) + (u64::cast_from(prefix) << 32)
+}
+
+#[cube]
+pub fn portion32(amount: u32, part: u32, whole: u32) -> u32 {
+    let weight = min(part, whole);
+    let high = u32::mul_hi(amount, weight);
+    let low = amount * weight;
+    let divisor = WordDivisor::new(whole);
+    if high == 0 {
+        low / divisor.value
+    } else {
+        divisor.digit(high, low)
+    }
 }
 
 #[cube]
@@ -207,15 +260,12 @@ impl LimbDivision {
     fn of(head: u32, next: u32, divisor: u32) -> LimbDivision {
         let leading = divisor >> LIMB_BITS;
         let trailing = divisor & LIMB_MASK;
-        let mut digit = head / leading;
-        let mut left = head - digit * leading;
-        #[unroll]
-        for _correction in 0..2 {
-            let excessive = left <= LIMB_MASK
-                && (digit > LIMB_MASK || digit * trailing > ((left << LIMB_BITS) | next));
-            digit -= u32::cast_from(excessive);
-            left += select(excessive, leading, 0u32);
-        }
+        let estimate = head / leading;
+        let available = ((head - estimate * leading) << LIMB_BITS) | next;
+        let required = estimate * trailing;
+        let excess = required - min(required, available);
+        let digit =
+            estimate - u32::cast_from(required > available) - u32::cast_from(excess > divisor);
         LimbDivision {
             digit,
             remainder: ((head << LIMB_BITS) | next) - digit * divisor,
@@ -440,6 +490,8 @@ mod tests {
             quotient: TickLayout => QUOTIENT,
             ratio: TickLayout => RATIO,
             ratio_faults: u32 => RATIO_FAULTS,
+            portion: TickLayout => PORTION,
+            portion32: u32 => PORTION32,
             ceiling: TickLayout => CEILING,
             ceiling_faults: u32 => CEILING_FAULTS,
             fraction: u32 => FRACTION,
@@ -498,6 +550,14 @@ mod tests {
             result.set_amount(ProbeOutput::QUOTIENT, quotient);
             result.set_amount(ProbeOutput::RATIO, scaled.value);
             result.set_number(ProbeOutput::RATIO_FAULTS, scaled.faults.bits());
+            result.set_amount(
+                ProbeOutput::PORTION,
+                narrowed(portion(native(a), numerator, denominator)),
+            );
+            result.set_number(
+                ProbeOutput::PORTION32,
+                portion32(a.extract(LOW_WORD), numerator, denominator),
+            );
             result.set_amount(ProbeOutput::CEILING, ceiling.value);
             result.set_number(ProbeOutput::CEILING_FAULTS, ceiling.faults.bits());
             result.set_number(ProbeOutput::FRACTION, fraction_index(a, b));
@@ -627,7 +687,7 @@ mod tests {
             u64::MAX - 1,
             u64::MAX,
         ];
-        let cases = (0..512u64)
+        let cases = (0..4096u64)
             .map(|index| {
                 let draw = drawn(81, index);
                 let a = match index {
@@ -710,6 +770,13 @@ mod tests {
             );
             assert_eq!(u64::from(output.ratio), wide_ratio as u64, "ratio {case:?}");
             assert_eq!(FaultFlags::new(output.ratio_faults)?, faults(wide_ratio));
+            let allocated = |value: u64| u128::from(value) * u128::from(n.min(d)) / u128::from(d);
+            assert_eq!(u64::from(output.portion), allocated(a) as u64, "{case:?}");
+            assert_eq!(
+                output.portion32,
+                allocated(u64::from(a as u32)) as u32,
+                "{case:?}"
+            );
             let ceiling = wide_product.div_ceil(u128::from(d));
             assert_eq!(
                 u64::from(output.ceiling),
@@ -744,6 +811,8 @@ mod tests {
             1000,
             65_535,
             65_536,
+            0x8000_ffff,
+            0x8001_fffe,
             1 << 31,
             u32::MAX,
         ];
@@ -772,7 +841,16 @@ mod tests {
                     right: 0u64.into(),
                 })
             })
-            .chain((0..1024u64).map(|index| {
+            .chain((0x8000u32..=0xffff).map(|leading| {
+                let denominator = (leading << 16) | 0xffff;
+                ProbeInput {
+                    left: ((u64::from(denominator) << 32) - 1).into(),
+                    numerator: 0,
+                    denominator,
+                    right: 0u64.into(),
+                }
+            }))
+            .chain((0..4096u64).map(|index| {
                 let draw = drawn(83, index);
                 ProbeInput {
                     left: draw.into(),

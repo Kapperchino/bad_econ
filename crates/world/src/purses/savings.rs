@@ -1,6 +1,6 @@
 use super::{
     HOUSEHOLD_CASH, Savers,
-    cohorts::{Adjustment, BANDS, Cohort, Cohorts, portion},
+    cohorts::{Adjustment, BANDS, Cohort, Cohorts},
 };
 use crate::tables::{Band, PurseRow, PurseView, purse};
 use bad_econ_core::model::prelude::*;
@@ -53,13 +53,12 @@ impl SavingsPlan {
         let mut meals = Adjustment::new(held, native(self.stock), people);
         let mut claims = [0u64; HOUSEHOLD_BANDS];
         let mut savers = Savers::empty();
-        let bands = (0u32..cash.bands()).scan(|rank| cash.band(rank).members as u64);
-        for (rank, before) in bands {
-            let seen = before as u32;
+        let bands = (0u32..cash.bands()).allocate(native(self.target), people, |rank| {
+            cash.band(rank).members as u64
+        });
+        for (rank, due) in bands {
             let money = cash.band(rank);
             let bread = meals.next(native(purse.bread[At::<Band>::new(rank)]), money.members);
-            let due = portion(native(self.target), seen + money.members, people)
-                - portion(native(self.target), seen, people);
             let mut claim = 0u64;
             savers.stocked_bands |= ((bread >= due) as u32) << rank;
             if bread >= due && money.amount >= threshold {

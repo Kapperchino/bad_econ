@@ -71,8 +71,11 @@ impl FamilyBudget {
             select(workers < people, people - workers, people),
         );
         let mut secure = 0u32;
-        let mut seen = 0u32;
-        for rank in 0..const { BANDS } {
+        let bands =
+            (0u32..cash.bands()).allocate((self.food as u64, native(self.rent)), people, |rank| {
+                cash.band(rank).members as u64
+            });
+        for (rank, food, rent) in bands {
             let money = cash.band(rank);
             if money.members > 0 {
                 let at = At::<Band>::new(rank);
@@ -86,15 +89,7 @@ impl FamilyBudget {
                     native(purse.arrears[at]),
                     select(workers < people, money.members - working, money.members),
                 );
-                let next = seen + money.members;
-                let food = self.food as u64;
-                let rent = native(self.rent);
-                let need = self.savings(
-                    portion(food, next, people) - portion(food, seen, people),
-                    portion(rent, next, people) - portion(rent, seen, people),
-                    bread,
-                    income,
-                );
+                let need = self.savings(food, rent, bread, income);
                 let required = quotient_up(need, money.members as u64);
                 let able = money.reaching(
                     required,
@@ -108,7 +103,6 @@ impl FamilyBudget {
                 let healthy = money.members - exposed;
                 let supported = portion(able as u64, healthy, money.members);
                 secure += select(arrears == 0, supported as u32, 0);
-                seen = next;
             }
         }
         secure

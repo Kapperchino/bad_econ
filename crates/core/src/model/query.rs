@@ -309,24 +309,77 @@ pub fn total_ticks(group: &Group, value: crate::Ticks, faults: &mut Faults) -> c
     crate::storage::words::narrowed(total(group, crate::storage::words::native(value), faults))
 }
 
+pub enum Weight {
+    Count(NativeExpand<u32>),
+    Wide(NativeExpand<u64>),
+}
+
+impl From<NativeExpand<u32>> for Weight {
+    fn from(value: NativeExpand<u32>) -> Self {
+        Self::Count(value)
+    }
+}
+
+impl From<NativeExpand<u64>> for Weight {
+    fn from(value: NativeExpand<u64>) -> Self {
+        Self::Wide(value)
+    }
+}
+
+impl From<u32> for Weight {
+    fn from(value: u32) -> Self {
+        Self::Count(value.into())
+    }
+}
+
+impl From<u64> for Weight {
+    fn from(value: u64) -> Self {
+        Self::Wide(value.into())
+    }
+}
+
 #[derive(CubeType)]
 pub struct Allocation {
     shares: crate::groups::Split,
+    #[cube(comptime)]
+    bits: u32,
+}
+
+impl Allocation {
+    pub fn new<T: Int>(amount: u64, total: T) -> Self {
+        Self::typed(amount, total)
+    }
+
+    pub fn __expand_new(
+        scope: &Scope,
+        amount: NativeExpand<u64>,
+        total: Weight,
+    ) -> AllocationExpand {
+        match total {
+            Weight::Count(value) => Self::__expand_typed::<u32>(scope, amount, value),
+            Weight::Wide(value) => Self::__expand_typed::<u64>(scope, amount, value),
+        }
+    }
 }
 
 #[cube]
 impl Allocation {
-    pub fn new(amount: u64, total: u64) -> Self {
+    fn typed<T: Int>(amount: u64, total: T) -> Self {
         Allocation {
             shares: crate::groups::Split::new(
                 crate::storage::words::narrowed(amount),
-                crate::storage::words::narrowed(total),
+                crate::storage::words::narrowed(u64::cast_from(total)),
             ),
+            bits: comptime!(T::BITS),
         }
     }
 
     pub fn share(&mut self, weight: u64) -> u64 {
-        crate::storage::words::native(self.shares.next(crate::storage::words::narrowed(weight)))
+        if comptime!(self.bits == 32) {
+            self.shares.next_count(weight)
+        } else {
+            crate::storage::words::native(self.shares.next(crate::storage::words::narrowed(weight)))
+        }
     }
 
     pub fn next(&mut self, group: &Group, weight: u64) -> u64 {

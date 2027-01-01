@@ -1,4 +1,4 @@
-use super::cohorts::{Adjustment, BANDS, portion};
+use super::cohorts::{Adjustment, BANDS};
 use crate::tables::{Band, PurseRow, PurseView};
 use bad_econ_core::model::prelude::*;
 use bad_econ_core::storage::words::{narrowed, native, quotient};
@@ -84,26 +84,26 @@ impl Heating {
         }
         let mut coal_share = Adjustment::new(held_coal, coal, members);
         let mut wood_share = Adjustment::new(held_wood, wood, members);
-        let mut seen = 0u32;
         let mut total = Fire {
             coal: 0u64,
             wood: 0u64,
             served: 0u64,
         };
-        for rank in 0..const { BANDS } {
+        let bands =
+            (0u32..const { BANDS }).allocate((self.comfort, self.minimum), members, |rank| {
+                purse.people[At::<Band>::new(rank)] as u64
+            });
+        for (rank, comfort, minimum) in bands {
             let at = At::<Band>::new(rank);
             let people = purse.people[at];
             let own_coal = coal_share.next(native(purse.coal[at]), people);
             let own_wood = wood_share.next(native(purse.wood[at]), people);
             let home = Heating {
-                comfort: portion(self.comfort, seen + people, members)
-                    - portion(self.comfort, seen, members),
-                minimum: portion(self.minimum, seen + people, members)
-                    - portion(self.minimum, seen, members),
+                comfort,
+                minimum,
                 days: self.days,
             };
             let used = home.burn(own_coal, own_wood, people);
-            seen += people;
             purse.coal[at] = narrowed(own_coal - used.coal);
             purse.wood[at] = narrowed(own_wood - used.wood);
             purse.warmed[at] = used.served as u32;

@@ -8,9 +8,22 @@ mod parcels {
         pub rate: u64,
         pub code: u64,
         pub planned: u64,
+        pub split: u64,
     }
 
     impl Bag {
+        fn count_weighted(&mut self) {
+            let mut code = 0u64;
+            let shares = (0u32..4u32)
+                .take(self.size)
+                .allocate(10_000_000_000u64, self.size, |_| 1u64)
+                .allocate(10u64, 10_000_000_000, |_, scaled| scaled);
+            for (_, _, share) in shares {
+                code = code * 10 + share;
+            }
+            self.split = code;
+        }
+
         fn divide(&mut self) {
             let shares = (3u32..7u32)
                 .take(self.size)
@@ -45,6 +58,10 @@ fn ordered_distribution_uses_exclusive_prefixes_and_falls_back_only_for_zero_tot
     assert_eq!(bags[1].code, 3333);
     assert_eq!(bags[1].planned, 0);
     assert_eq!(bags[2].code, 0);
+    assert_eq!(
+        [bags[0].split, bags[1].split, bags[2].split],
+        [334, 2323, 0]
+    );
     let mut game = parcels::builder();
     game.create(1, |_| Bag {
         size: 3,

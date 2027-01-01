@@ -379,7 +379,8 @@ The [irrigation example](examples/irrigation.rs) first calculates how much water
 - **Structured reductions** use `.reduce(initial, |totals, row| { ... })` with a `#[value]` record marked `#[aggregate]`. Use zero for summed fields and maxima, and `u32::MAX` for minima. Each partial result starts with that identity. The engine sums `u32`, `u64` and `Ticks` fields and combines `#[minimum]` or `#[maximum]` fields as unsigned 32-bit keys. Use a wide enough accumulator for each partial result. The final merge checks overflow.
 - **Independent updates** use `.for_each(|row| { ... })`. Write to the corresponding row or send contributions to another population. Do not depend on updates from other iterations. Use separate rules for a later read of the settled contributions.
 - **Exclusive prefixes** use `.scan(|row| weight).for_each(|row, before| { ... })`. The first prefix is zero. Each later prefix is the sum of the preceding weights in source order.
-- **Weighted shares** use `.allocate(amount, total_weight, |row| weight).for_each(|row, share| { ... })`. Supply `u64` amounts and weights and the sum of all weights. The engine assigns the difference between consecutive rounded cumulative amounts. Zero-weight rows receive zero. With a positive matching total the shares add up to the supplied amount. Pass zero as the amount when all weights are zero.
+- **Weighted shares** use `.allocate(amount, total_weight, |row| weight).for_each(|row, share| { ... })`. Supply `u64` amounts and weights. The sum of all weights can be a `u32` count or a `u64` total. The engine assigns the difference between consecutive rounded cumulative amounts. Zero-weight rows receive zero. With a positive matching total the shares add up to the supplied amount. Pass zero as the amount when all weights are zero.
+- **Amounts with the same weights** can travel together. For example, `.allocate((water, grain), population, |v| v.residents as u64)` reads the weight once and produces separate water and grain shares in that order. Each amount keeps its own rounding. Later closures receive one argument per share.
 - **Dependent shares** can use earlier results. For example, a second `.allocate(cost, units, |row, share| share)` distributes the cost according to the units already assigned. Each closure takes the original element followed by the results of the earlier steps. Finish an ordered chain with `for_each` or `reduce`. Use a dense range, entity slice or packed list for ordered chains.
 
 The [household checkout rules](../markets/src/market/posting.rs) use this API for purchases and shared payments. The [GPU regression cases](src/model/tests.rs) include partial groups, zero weights, unequal zip lengths, rollback and deterministic selection.
@@ -387,6 +388,15 @@ The [household checkout rules](../markets/src/market/posting.rs) use this API fo
 ### Ordered distribution
 
 Use a tuple pattern in a `for` loop when applying each share changes state needed by subsequent iterations. The engine runs consecutive scans and allocations in order, with no collective arguments in the calculation. See [household purchases](../world/src/purses/savings.rs) for one mapped input driving two dependent allocations.
+
+For example, to split two supplies among three villages with equal populations, the following loop assigns water shares of 3, 3 and 4 and grain shares of 2, 2 and 3. Each share uses the same village count.
+
+```rust
+let supplies = (0u32..3u32).allocate((10u64, 7u64), 3u32, |_| 1u64);
+for (village, water, grain) in supplies {
+    self.deliver(village, water, grain);
+}
+```
 
 When weights need to be calculated first, `distribute` compiles a preparation pass, a cached total and a settlement pass. This example shares a supply across an active prefix of eight slots. If the primary weights sum to zero, it divides the supply equally.
 

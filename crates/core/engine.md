@@ -118,6 +118,16 @@ The [storage planner](../macros/src/model/query/storage.rs) gives two vectors th
 
 The scheduler keeps the device's binding and column limits. For a prospective fused group, it also bounds the largest estimated live word count among its functions plus preceding outputs by twice the device's live-column budget. This is a planning estimate. Exact register allocation and spilling depend on the target compiler.
 
+## Exact weighted allocation
+
+The [ordered iterator compiler](../macros/src/model/query/ordered.rs) lowers serial loops and cooperative rounds from the same list of steps. A tuple of amounts shares one weight expression and one total. Each amount keeps its own cumulative result. Adjacent steps may also reuse an identical call to a resolved, read-only scalar helper with no column dependencies and simple immutable arguments. Opaque calls keep their original evaluations. The compiler reports these choices in the execution plan.
+
+In a serial allocation with a `u32` total, the [engine](src/groups/split.rs) limits each weight to the remaining count before narrowing it. For an amount `a`, cumulative count `c` and positive total `d`, the running result is `floor(a × c / d)`. Subtracting the saved result from the new result gives the current share. If the counts add up to the total, these differences sum to exactly `a`. The wider path remains available for `u64` totals. Cooperative rounds use the existing parallel prefix calculation.
+
+The [bounded arithmetic](../compute/src/storage/words.rs) keeps the full 96-bit product of a 64-bit amount and a 32-bit weight. With the weight capped by the denominator, the highest word is strictly smaller than the positive denominator and the quotient fits 64 bits. A zero whole gives a zero portion. Both division steps use the same normalized divisor. General ratios that can overflow still report their arithmetic faults.
+
+For the division itself, write a normalized divisor as `D = h × B + l`, with `B = 65536` and `h ≥ B/2`. The partial dividend is `head × B + next` with `head < D`. The first estimate `q = floor(head / h)` is at most `B + 1`. Its low product `q × l` fits in 32 bits since `(B + 1) × (B - 1) = 2³² - 1`. Compare it with `(head - q × h) × B + next`. When the product exceeds that value, one correction is needed. A difference strictly greater than `D` needs a second correction. The difference is always less than `2D`, so both corrections can be calculated from the same operands.
+
 ## Packing rows by workload
 
 The [row selector](src/filter.rs) handles expensive independent rules with a read-only guard. An automatic guard reading one count column on its own row can use that count as a cost estimate. The source table must have one stored word per row for this column, with no shared partition or row offset. Explicit filters and prepared updates keep their own order.
