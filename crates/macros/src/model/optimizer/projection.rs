@@ -169,33 +169,77 @@ struct Rewrite<'a> {
     methods: &'a mut Projections,
 }
 
+impl Rewrite<'_> {
+    fn specialize(&mut self, base: &mut Expr, field: &Ident) -> Option<()> {
+        match base {
+            Expr::Call(call) => {
+                let Expr::Path(path) = &*call.func else { None? };
+                path.qself.is_none().then_some(())?;
+                let name = path.path.get_ident()?;
+                let scalar = self
+                    .functions
+                    .select(name, field, &mut call.args, self.symbols)?;
+                *call.func = parse_quote!(#scalar);
+            }
+            Expr::MethodCall(call)
+                if matches!(&*call.receiver, Expr::Path(p) if p.path.is_ident("self"))
+                    && call.turbofish.is_none() =>
+            {
+                call.method =
+                    self.methods
+                        .select(&call.method, field, &mut call.args, self.symbols)?;
+            }
+            _ => None?,
+        }
+        Some(())
+    }
+
+    fn local(&mut self, binding: &mut Stmt, tail: &mut [Stmt]) -> Option<()> {
+        super::local(binding)?;
+        let Stmt::Local(local) = binding else { None? };
+        let Pat::Ident(name) = &local.pat else { None? };
+        (local.attrs.is_empty() && name.attrs.is_empty()).then_some(())?;
+        let (next, rest) = tail.split_first_mut()?;
+        let value = match next {
+            Stmt::Expr(Expr::Assign(assign), _) if super::field(&assign.left).is_some() => {
+                &mut *assign.right
+            }
+            Stmt::Expr(expr, None) => expr,
+            _ => None?,
+        };
+        let Expr::Field(read) = value else { None? };
+        let Member::Named(field) = &read.member else {
+            None?
+        };
+        (read.attrs.is_empty()
+            && matches!(&*read.base, Expr::Path(path) if path.path.is_ident(&name.ident)))
+        .then_some(())?;
+        let mut later = BTreeSet::new();
+        references(quote!(#(#rest)*), &mut later);
+        (!later.contains(&name.ident)).then_some(())?;
+        self.specialize(&mut local.init.as_mut()?.expr, field)?;
+        *value = (*read.base).clone();
+        Some(())
+    }
+}
+
 impl VisitMut for Rewrite<'_> {
+    fn visit_block_mut(&mut self, block: &mut Block) {
+        visit_mut::visit_block_mut(self, block);
+        for index in 1..block.stmts.len() {
+            let (head, tail) = block.stmts.split_at_mut(index);
+            self.local(&mut head[index - 1], tail);
+        }
+    }
+
     fn visit_expr_mut(&mut self, expr: &mut Expr) {
         visit_mut::visit_expr_mut(self, expr);
         if let Expr::Field(projection) = expr
             && let Member::Named(field) = &projection.member
             && projection.attrs.is_empty()
+            && self.specialize(&mut projection.base, field).is_some()
         {
-            if let Expr::Call(call) = &mut *projection.base
-                && let Expr::Path(path) = &*call.func
-                && path.qself.is_none()
-                && let Some(name) = path.path.get_ident()
-                && let Some(scalar) =
-                    self.functions
-                        .select(name, field, &mut call.args, self.symbols)
-            {
-                *call.func = parse_quote!(#scalar);
-                *expr = (*projection.base).clone();
-            } else if let Expr::MethodCall(call) = &mut *projection.base
-                && matches!(&*call.receiver, Expr::Path(p) if p.path.is_ident("self"))
-                && call.turbofish.is_none()
-                && let Some(scalar) =
-                    self.methods
-                        .select(&call.method, field, &mut call.args, self.symbols)
-            {
-                call.method = scalar;
-                *expr = (*projection.base).clone();
-            }
+            *expr = (*projection.base).clone();
         }
     }
 }

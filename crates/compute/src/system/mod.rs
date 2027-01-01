@@ -9,10 +9,12 @@ mod group;
 mod instances;
 mod optional;
 mod program;
+mod query;
 mod resource;
 mod source;
 mod stage;
 mod streams;
+mod tile;
 mod tiling;
 mod trace;
 mod unit;
@@ -37,10 +39,12 @@ pub use instances::{Chain, Instance, InstanceArgument};
 pub use program::{
     Binding, CallInput, CallInputLaunch, Calls, Footing, Program, ProgramBuilder, ProgramHost, Rows,
 };
+pub use query::{QuerySource, QueryWork};
 pub use resource::{Constant, Overlap, Res, ResMut, Resource, ResourceId, ResourceTouch, Sharing};
 pub use source::{FunctionInfo, RuleSource, SourceWork};
 pub use stage::{Stage, StageInput};
 pub use streams::{StreamBinding, StreamBindings};
+pub use tile::Tile;
 pub use tiling::*;
 pub use trace::{Delegation, RuleTrace};
 pub use trace::{Exposure, StandIns, Standings, Trace, Tracing, traced};
@@ -66,6 +70,7 @@ pub enum Extent {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Lanes {
+    Tile(Tile),
     Single,
     Plane,
     Fixed(u32),
@@ -76,6 +81,13 @@ pub enum Lanes {
 impl Lanes {
     pub fn mode(self, device: &Device) -> LaneMode {
         match (self, LaneMode::of(device)) {
+            (Self::Tile(tile), LaneMode::Plane)
+                if device.capabilities.platform
+                    == crate::capabilities::Platform::MetalSimdgroups =>
+            {
+                LaneMode::Tile(tile)
+            }
+            (Self::Tile(_), mode) => mode,
             (Self::Plane, mode) => mode,
             (Self::Search, LaneMode::Plane) => LaneMode::Plane,
             (Self::Search, _) => LaneMode::Single,
@@ -85,6 +97,8 @@ impl Lanes {
 
     pub fn under(self, mode: LaneMode) -> Self {
         match (self, mode) {
+            (Self::Search, LaneMode::Tile(tile)) => Self::Tile(tile),
+            (Self::Tile(_), LaneMode::Shared | LaneMode::Plane) => Self::Plane,
             (Self::Search, LaneMode::Plane) => Self::Plane,
             (Self::Search, LaneMode::Shared) => Self::Workgroup,
             (Self::Search, LaneMode::Single) => Self::Single,
@@ -370,61 +384,6 @@ impl Cast {
         Self {
             key: SpecKey::of::<S>(standings),
             spec: SystemSpec::under(system, standings),
-        }
-    }
-}
-
-#[derive(Debug)]
-pub struct QueryWork {
-    pub source: &'static str,
-    pub owners: Option<&'static str>,
-    pub serial_through: u32,
-    pub workgroup_from: Option<u32>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum QuerySize {
-    Small,
-    Medium,
-    Large,
-}
-
-impl QueryWork {
-    fn size(&self, rows: impl Fn(&str) -> usize) -> QuerySize {
-        match self.per_owner(rows) {
-            n if n <= self.serial_through as usize => QuerySize::Small,
-            n if self.workgroup_from.is_some_and(|first| n >= first as usize) => QuerySize::Large,
-            _ => QuerySize::Medium,
-        }
-    }
-
-    pub fn per_owner(&self, rows: impl Fn(&str) -> usize) -> usize {
-        let count = rows(self.source);
-        self.owners
-            .map_or(count, |owner| count.div_ceil(rows(owner).max(1)))
-    }
-
-    pub fn mode(
-        spec: &SystemSpec,
-        work: &[Self],
-        device: &Device,
-        rows: impl Fn(&str) -> usize,
-    ) -> LaneMode {
-        let size = match spec.lanes {
-            Lanes::Search => work.iter().map(|query| query.size(&rows)).max(),
-            _ => None,
-        };
-        match size {
-            Some(QuerySize::Small) => LaneMode::Single,
-            Some(QuerySize::Large)
-                if spec.filter.is_none()
-                    && matches!(spec.extent, Extent::Rows { .. })
-                    && device.workgroup().is_power_of_two()
-                    && work.iter().all(|query| query.workgroup_from.is_some()) =>
-            {
-                LaneMode::Shared
-            }
-            _ => spec.lanes.mode(device),
         }
     }
 }

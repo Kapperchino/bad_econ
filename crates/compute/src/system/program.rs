@@ -33,7 +33,7 @@ impl Work {
     pub fn over_rows(lanes: Lanes) -> Self {
         match lanes {
             Lanes::Single | Lanes::Search => Self::Items,
-            Lanes::Plane => Self::Teams,
+            Lanes::Tile(_) | Lanes::Plane => Self::Teams,
             Lanes::Workgroup | Lanes::Fixed(_) => Self::Crews,
         }
     }
@@ -381,6 +381,7 @@ pub(super) fn walk_program(
 pub(super) struct Linked {
     cast: Cast,
     system: SystemHandle,
+    mode: LaneMode,
     work: Work,
 }
 
@@ -418,7 +419,8 @@ impl Linked {
         mode: LaneMode,
     ) -> Self {
         let (lane_mode, work) = match (cast.spec.lanes, mode, work) {
-            (Lanes::Search, LaneMode::Plane, Work::Items) => (LaneMode::Plane, Work::Teams),
+            (Lanes::Search, LaneMode::Tile(_) | LaneMode::Plane, Work::Items)
+            | (Lanes::Tile(_), LaneMode::Tile(_), Work::Teams) => (mode, Work::Teams),
             (Lanes::Search, LaneMode::Shared, Work::Items) => (LaneMode::Shared, Work::Crews),
             (Lanes::Search, mode, work) => (mode, work),
             (_, _, Work::Teams) => (LaneMode::of(device), work),
@@ -427,6 +429,7 @@ impl Linked {
         Self {
             cast,
             system: SystemHandle::new(Dispatched { system, lane_mode }),
+            mode: lane_mode,
             work,
         }
     }
@@ -572,13 +575,11 @@ impl<'a> ProgramBuilder<'a> {
     }
 
     fn fusing(&self, at: usize) -> Fusing {
-        let lanes = self.lanes(FUSED_WIDTH);
         let whole = self.links.len() > 1
             && self.device.capabilities.shared_memory == SharedMemory::Reused
-            && self
-                .links
-                .iter()
-                .all(|link| (0..self.parts).all(|part| link.light(part, lanes)));
+            && self.links.iter().enumerate().all(|(index, link)| {
+                (0..self.parts).all(|part| link.light(part, self.step(index, FUSED_WIDTH).lanes))
+            });
         match whole || self.links[at].lone() {
             true => Fusing::Fused,
             false => Fusing::Spread,
@@ -602,17 +603,14 @@ impl<'a> ProgramBuilder<'a> {
         })
     }
 
-    fn lanes(&self, width: u32) -> u32 {
-        match LaneMode::of(self.device) {
-            LaneMode::Plane => SIMDGROUP_WIDTH,
-            LaneMode::Shared | LaneMode::Single => width,
-        }
-    }
-
     fn step(&self, at: usize, width: u32) -> Step {
         Step {
             work: self.links[at].linked.work,
-            lanes: self.lanes(width),
+            lanes: match self.links[at].linked.mode {
+                LaneMode::Tile(tile) => tile.width(),
+                LaneMode::Plane => SIMDGROUP_WIDTH,
+                LaneMode::Single | LaneMode::Shared => width,
+            },
         }
     }
 
@@ -1209,6 +1207,32 @@ mod tests {
                 device.read(&linked.nearest)?[..counts[0]],
                 expected[..counts[0]]
             );
+        }
+        if device.capabilities.platform == crate::capabilities::Platform::MetalSimdgroups {
+            use system::Tile;
+            for tile in [Tile::Pair, Tile::Quad, Tile::Eight, Tile::Sixteen] {
+                for rows in [13, count] {
+                    let ledger = Ledger::new(&device, &[rows]);
+                    let links = [
+                        Linked::new(&device, total_rows, Cast::of(&total_rows), Work::Crews),
+                        Linked::planned(
+                            &device,
+                            choose_fitted,
+                            Cast::of(&choose_fitted),
+                            Work::Items,
+                            LaneMode::Tile(tile),
+                        ),
+                    ];
+                    ProgramBuilder::counted(&device, &links, &[&[Rows::from(1), Rows::from(rows)]])
+                        .build()
+                        .run(&device, &[Binding::of::<LedgerInput>(|| ledger.launch())]);
+                    assert_eq!(
+                        device.read(&ledger.nearest)?[..rows],
+                        expected[..rows],
+                        "{tile:?}"
+                    );
+                }
+            }
         }
         let fitted = Ledger::new(&device, &[count]);
         dispatch(&device, choose_fitted, Tiling::items(count), {

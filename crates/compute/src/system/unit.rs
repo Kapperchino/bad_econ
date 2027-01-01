@@ -23,6 +23,7 @@ pub struct Place {
 impl Place {
     pub fn of(members: &Members, #[comptime] lanes: Lanes) -> Place {
         let width = match comptime!(lanes) {
+            Lanes::Tile(tile) => u32::new(comptime!(i64::from(tile.width()))),
             Lanes::Plane => u32::new(comptime!(i64::from(SIMDGROUP_WIDTH))),
             _ => members.width,
         };

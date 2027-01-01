@@ -295,10 +295,9 @@ impl Folded {
                 narrowed(u64::MAX - native(reversed))
             }
             _ => {
-                let low = group.sum64(self.total & 0xffff_ffffu64);
-                let high = group.sum64(self.total >> 32u64) + (low >> 32u64);
-                overflow = overflow || high > 0xffff_ffffu64;
-                ticks(u32::cast_from(low), u32::cast_from(high))
+                let sum = group.checked_total(self.total);
+                overflow = overflow || !sum.faults.is_empty();
+                sum.value
             }
         };
         CheckedTicks {

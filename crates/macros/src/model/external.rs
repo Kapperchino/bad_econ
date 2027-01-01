@@ -150,8 +150,10 @@ impl Domain {
             item.attrs.retain(|attr| !attr.path().is_ident("members"));
             item.attrs.push(
                 parse_quote!(#[query_work([bad_econ_compute::system::QueryWork {
-                    source: <#members as ::bad_econ_core::table::TableName>::NAME,
-                    owners: Some(<#source as ::bad_econ_core::table::TableName>::NAME),
+                    source: bad_econ_compute::system::QuerySource::Related {
+                        table: <#members as ::bad_econ_core::table::TableName>::NAME,
+                        owner: <#source as ::bad_econ_core::table::TableName>::NAME,
+                    },
                     serial_through: 1,
                     workgroup_from: None,
                 }])]),

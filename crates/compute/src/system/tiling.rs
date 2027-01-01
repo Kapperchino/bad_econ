@@ -254,6 +254,10 @@ impl Tiling {
     pub fn fitted(self, device: &Device, lanes: Lanes) -> Self {
         let mode = lanes.mode(device);
         let (extent, width) = match (lanes.under(mode), mode) {
+            (Lanes::Tile(tile), _) => (
+                self.shape.extent * tile.width() as usize,
+                device.workgroup(),
+            ),
             (Lanes::Plane, LaneMode::Plane) => (
                 self.shape.extent * SIMDGROUP_WIDTH as usize,
                 device.workgroup(),

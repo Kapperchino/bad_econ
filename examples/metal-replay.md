@@ -4,6 +4,45 @@ Commands use the current [DuckDB workflow](diagnostics.md). For comparisons, set
 
 The Apple M5 Pro has 20 GPU cores and 64 GB of unified system memory. These release runs used Metal, workgroups of 64, one million population groups and 41,666 firm rows. Four warmup days preceded measurements of days 5–24. Most comparisons use two measured trials per build. The window includes both scheduled reviews and full audits on days 10, 20 and 24. All other days ran incremental conservation checks.
 
+## Static query widths and private storage
+
+These measurements use the working tree based on `c441c4fa`, including the pending compiler and scheduler edits on both sides. The [query planner](../crates/compute/src/system/query.rs) uses source lengths, operation costs, independent row counts and device capabilities. No benchmark record or timing enters dispatch decisions.
+
+We ran the releases sequentially in both orders, with one priming window and two measured trials per process. The table excludes an earlier baseline that overlapped a build. Each row represents 40 timed days. Startup, resetting the simulation and priming are outside the day timings.
+
+| Run order | Release | Trial 1 mean ms/day | Trial 2 mean ms/day | Median ms/day | Mean ms/day |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1 | Control | 696.864 | 691.905 | 708.010 | 694.384 |
+| 2 | Updated | 688.822 | 688.644 | 707.087 | 688.733 |
+| 3 | Updated | 686.673 | 686.962 | 705.271 | 686.818 |
+| 4 | Control | 703.836 | 702.805 | 728.084 | 703.320 |
+
+Across 80 days per build the mean fell from 698.852 to 687.776 ms/day. The median fell from 717.488 to 706.322 ms/day. Pairing the same trial number and day in adjacent releases, the update was faster on 36 of 40 days in the first comparison and 40 of 40 in the second. Its mean saving was 0.81% in the first comparison and 2.35% in the second, or 1.59% overall. The control means differed by 8.936 ms/day. This variation limits the precision of the estimate. The comparisons measure all changes together.
+
+All eight trials agreed on the starting state, audit cadence, phase order, event counts, frontier depths and final state hash `f7d9260ea7118c373a13d3d0199747a6dce5aefc5d4909ff475c17eeea75a518`. Each read back 246,191,936 bytes. Peak reserved memory was 8,253,994,784 bytes for both builds.
+
+### Short reductions
+
+A separate GPU model ran a filtered 64-bit sum over 1,000,003 independent rows. The row index plus the current day determines which residue class modulo three to exclude. Each surviving item contributes its index plus the row and day, multiplied by 4,294,967,297. A literal upper bound enables width selection. The comparison uses the same bound expressed as an addition, which leaves the rule on the default full SIMD group. Both models use the updated checked arithmetic. The execution plans confirmed each width.
+
+Each measurement covers eight simulated days including device synchronization. After each batch the benchmark read and checked every row outside the timed interval. The order alternated across 14 pairs in each of three processes per length. Dropping the first two pairs per process leaves 36 batches per method and length. Times are median milliseconds per day.
+
+| Items per row | Selected lanes | Full SIMD group | Selected width | Speedup |
+| ---: | ---: | ---: | ---: | ---: |
+| 8 | 2 | 0.9878 | 0.1402 | 7.05× |
+| 16 | 4 | 0.9881 | 0.2398 | 4.12× |
+| 27 | 8 | 0.9985 | 0.4612 | 2.17× |
+| 63 | 16 | 1.3974 | 0.9512 | 1.47× |
+| 97 | 32 | 1.8117 | 1.8111 | 1.00× |
+
+Related work includes [Apple MLX dispatch](https://github.com/ml-explore/mlx/blob/dc57a4699930bb992b7add01b652207a27971dea/mlx/backend/metal/primitives.cpp#L81-L102) for short reductions, [Futhark incremental flattening](https://futhark-lang.org/publications/ppopp19.pdf) for nested parallelism and [CUB logical warps](https://github.com/NVIDIA/cccl/blob/main/cub/cub/warp/warp_reduce.cuh#L48-L105) for sharing a hardware group among independent reductions.
+
+The [GPU tests](../crates/core/src/model/tests/engine.rs) also check partial launches, wide totals and stable winners. [Compute tests](../crates/compute/src/system/group.rs) check carries and overflow independently in each logical group.
+
+### Wallet experiments
+
+Two scratch versions of the million-wallet [savings delivery](../crates/world/examples/wealth_cost.rs) matched all 221 million output words against their respective controls. We reset the purses outside each measurement and alternated the launch order for 20 pairs per experiment. Deferring moves until after choosing the pair to merge took 63.49 ms against 48.46 ms for direct insertion. Splitting the candidate scan between two lanes while duplicating the other work and limiting settlement to one lane took 96.61 ms against 47.80 ms. Both measurements are medians including GPU synchronization. The production wallet path keeps its existing order and single-lane implementation.
+
 ## Streaming collections and cooperative search
 
 The [query compiler](../crates/macros/src/model/query/scan.rs) shares eligible calculations across reductions. Weighted allocations can share a cumulative count. The [fuel search](../crates/markets/src/households/consumption.rs) now asks for the best eligible sample with `min_by`. The engine distributes those positions across the available lanes. The rule still checks both fuels, affordability, distance and the earlier offer on a tie.

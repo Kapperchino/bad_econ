@@ -148,6 +148,7 @@ impl Crew {
     fn over(&self, items: usize) -> Tiling {
         let threads = match self.lanes {
             Lanes::Single => items,
+            Lanes::Tile(tile) => items * tile.width() as usize,
             _ => items.max(1) * self.width as usize,
         };
         Tiling::whole(threads, self.width).sharing(items)
@@ -419,7 +420,9 @@ impl World {
                 Lanes::Plane => SIMDGROUP_WIDTH,
                 Lanes::Fixed(width) => width,
                 Lanes::Workgroup if alone => MAX_WORKGROUP_SIZE,
-                Lanes::Single | Lanes::Workgroup | Lanes::Search => self.device.workgroup(),
+                Lanes::Single | Lanes::Tile(_) | Lanes::Workgroup | Lanes::Search => {
+                    self.device.workgroup()
+                }
             },
         }
     }

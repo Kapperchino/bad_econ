@@ -162,6 +162,52 @@ mod tests {
         target.set(members.item + comptime!(EXTENT as u32), members.item);
     }
 
+    #[system(threads)]
+    fn private_slots(input: Config<OverhangInput>, members: Members) {
+        let mut target = input.value.target;
+        let row = members.item;
+        let mut slots = Array::<u32>::new(3usize);
+        slots[0usize] = row + 1;
+        slots[1usize] = row + 2;
+        slots[2usize] = row + 3;
+        let first = slots[0usize];
+        let second = slots[1usize];
+        slots[(row % 3) as usize] = row * 4;
+        let saved = slots[0usize];
+        if row % 2 == 1 {
+            slots[1usize] = first;
+        }
+        target.set(
+            row,
+            second + saved * 2 + slots[1usize] * 4 + slots[2usize] * 8 + saved,
+        );
+    }
+
+    #[test]
+    fn private_slots_keep_values_across_independent_and_aliasing_writes_on_gpu()
+    -> anyhow::Result<()> {
+        let device = crate::testing::device(64)?;
+        let target = device.empty(64);
+        dispatch(
+            &device,
+            private_slots,
+            Tiling::items(64),
+            OverhangInputLaunch {
+                target: target.buffer_arg(),
+            },
+        );
+        for (row, observed) in device.read(&target)?.into_iter().enumerate() {
+            let n = row as u32;
+            let mut slots = [n + 1, n + 2, n + 3];
+            slots[row % 3] = n * 4;
+            if n % 2 == 1 {
+                slots[1] = n + 1;
+            }
+            assert_eq!(observed, n + 2 + slots[0] * 3 + slots[1] * 4 + slots[2] * 8);
+        }
+        Ok(())
+    }
+
     #[test]
     fn writes_past_the_end_of_a_buffer_are_dropped_on_gpu() -> anyhow::Result<()> {
         let device = crate::testing::device(64)?;

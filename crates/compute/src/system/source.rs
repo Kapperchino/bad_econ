@@ -102,6 +102,24 @@ impl std::fmt::Display for FunctionInfo {
     }
 }
 
+pub(super) fn local_array_words(ctx: &Context, op: Ptr<Operation>) -> usize {
+    match op.is_op::<DeclareVariableOp>(ctx) {
+        true => op
+            .result(ctx)
+            .get_type(ctx)
+            .deref(ctx)
+            .downcast_ref::<PointerType>()
+            .filter(|pointer| {
+                pointer.address_space == AddressSpace::Local
+                    && pointer.inner.deref(ctx).is::<ArrayType>()
+            })
+            .and_then(|pointer| pointer.inner.try_size(ctx))
+            .unwrap_or_default()
+            .div_ceil(4),
+        false => 0,
+    }
+}
+
 struct LiveValue {
     remaining: usize,
     words: usize,
@@ -226,18 +244,7 @@ impl RuleSource {
             counts.global_loads += usize::from(load);
             counts.global_stores += usize::from(store);
         }
-        if op.is_op::<DeclareVariableOp>(ctx)
-            && let Some(pointer) = operation
-                .get_result(0)
-                .get_type(ctx)
-                .deref(ctx)
-                .downcast_ref::<PointerType>()
-            && pointer.address_space == AddressSpace::Local
-            && pointer.inner.deref(ctx).is::<ArrayType>()
-            && let Some(bytes) = pointer.inner.try_size(ctx)
-        {
-            self.local_array_words += bytes.div_ceil(4);
-        }
+        self.local_array_words += local_array_words(ctx, op);
         operation
             .operands()
             .for_each(|operand| live.consume(operand));

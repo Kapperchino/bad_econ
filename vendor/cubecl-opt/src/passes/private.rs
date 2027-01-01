@@ -3,7 +3,10 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use cubecl_common::collections::{HashMap, HashSet};
 use cubecl_ir::{
     AddressSpace,
-    dialect::memory::{IndexOp, LoadOp, StoreOp},
+    dialect::{
+        general::CastOp,
+        memory::{IndexOp, LoadOp, StoreOp},
+    },
     interfaces::TypedExt,
     prelude::{Rewriter as _, *},
     types::{ArrayType, PointerType},
@@ -12,6 +15,7 @@ use pliron::{
     basic_block::BasicBlock, irbuild::listener::DummyListener, linked_list::ContainsLinkedList,
 };
 
+static REBUILT: AtomicUsize = AtomicUsize::new(0);
 static ARRAYS: AtomicUsize = AtomicUsize::new(0);
 static FORWARDED: AtomicUsize = AtomicUsize::new(0);
 static DEAD: AtomicUsize = AtomicUsize::new(0);
@@ -27,8 +31,9 @@ impl PrivateStorage {
         Self { zeroed }
     }
 
-    pub fn counts() -> [(&'static str, usize); 5] {
+    pub fn counts() -> [(&'static str, usize); 6] {
         [
+            ("rematerialized_word", REBUILT.load(Ordering::Relaxed)),
             ("private_arrays_analyzed", ARRAYS.load(Ordering::Relaxed)),
             ("private_load_forwarded", FORWARDED.load(Ordering::Relaxed)),
             ("private_store_dead", DEAD.load(Ordering::Relaxed)),
@@ -144,10 +149,50 @@ struct Lower {
     result: PassResult,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cell {
+    Whole,
+    Fixed(u64),
+    Dynamic(Value),
+}
+
+impl Cell {
+    fn fixed(ctx: &Context, index: IndexOp) -> Option<Self> {
+        let offset = super::unsigned::literal(ctx, index.index(ctx))?;
+        let base = index.base(ctx).get_type(ctx).deref(ctx);
+        let pointer = base.downcast_ref::<PointerType>()?;
+        let array = pointer.inner.deref(ctx);
+        (offset < array.downcast_ref::<ArrayType>()?.length as u64).then_some(Self::Fixed(offset))
+    }
+
+    fn at(ctx: &Context, ptr: Value) -> Self {
+        match ptr.defining_op().and_then(|op| op.as_op::<IndexOp>(ctx)) {
+            Some(index) => Self::fixed(ctx, index).unwrap_or(Self::Dynamic(ptr)),
+            None => Self::Whole,
+        }
+    }
+
+    fn separate(self, other: Self) -> bool {
+        matches!((self, other), (Self::Fixed(a), Self::Fixed(b)) if a != b)
+    }
+}
+
 struct Write {
-    ptr: Value,
+    cell: Cell,
     store: Ptr<Operation>,
     at: usize,
+}
+
+fn first_use(ctx: &Context, value: Value, sites: &Positions) -> Option<Ptr<Operation>> {
+    let users = value.uses(ctx);
+    users
+        .iter()
+        .all(|usage| sites.contains_key(&usage.user_op()))
+        .then_some(())?;
+    users
+        .iter()
+        .map(|usage| usage.user_op())
+        .min_by_key(|op| sites[op])
 }
 
 impl Lower {
@@ -170,12 +215,20 @@ impl Lower {
         let ops = block.deref(ctx).iter(ctx).collect::<Vec<_>>();
         let mut positions = None;
         let mut loads = 0;
+        let mut casts = Vec::new();
         let mut arrays = Vec::new();
-        let mut writes = HashMap::<Value, Write>::new();
+        let mut writes = HashMap::<Value, Vec<Write>>::new();
         for (at, &op) in ops.iter().enumerate() {
             if op.deref(ctx).num_regions() > 0 {
                 writes.clear();
                 self.visit(ctx, op, pass);
+            } else if ops.len() > 24
+                && op.is_op::<CastOp>(ctx)
+                && (2..=4).contains(&op.result(ctx).num_uses(ctx))
+                && let Some(word) = super::unsigned::word(ctx, op.result(ctx))
+                && !word.is_vector(ctx)
+            {
+                casts.push(op);
             } else if (pass.zeroed)(ctx, op)
                 && let Some(array) = Scratch::inspect(
                     ctx,
@@ -193,20 +246,27 @@ impl Lower {
             } else if let Some(store) = op.as_op::<StoreOp>(ctx)
                 && let Some(base) = element(ctx, store.ptr(ctx), &self.active)
             {
-                let ptr = store.ptr(ctx);
-                if let Some(old) = writes.insert(base, Write { ptr, store: op, at })
-                    && (old.ptr == ptr || ptr == base)
-                {
-                    self.remove(ctx, old.store);
-                }
+                let cell = Cell::at(ctx, store.ptr(ctx));
+                let pending = writes.entry(base).or_default();
+                pending.retain(|old| {
+                    if old.cell == cell || cell == Cell::Whole {
+                        self.remove(ctx, old.store);
+                    }
+                    old.cell.separate(cell)
+                });
+                pending.push(Write {
+                    cell,
+                    store: op,
+                    at,
+                });
             } else if let Some(load) = op.as_op::<LoadOp>(ctx)
                 && let Some(base) = element(ctx, load.ptr(ctx), &self.active)
             {
                 loads += 1;
-                match writes.get(&base) {
-                    Some(old)
-                        if old.ptr != base && old.ptr == load.ptr(ctx) && at - old.at <= 24 =>
-                    {
+                let cell = Cell::at(ctx, load.ptr(ctx));
+                let pending = writes.entry(base).or_default();
+                match pending.iter().find(|old| old.cell == cell) {
+                    Some(old) if cell != Cell::Whole && at - old.at <= 24 => {
                         let value = old
                             .store
                             .as_op::<StoreOp>(ctx)
@@ -218,15 +278,22 @@ impl Lower {
                         self.result.ir_changed |= IRStatus::Changed;
                     }
                     _ => {
-                        writes.remove(&base);
+                        pending.retain(|old| old.cell.separate(cell));
                     }
                 }
             }
         }
+        let mut sites = || ops.iter().enumerate().map(|(i, &op)| (op, i)).collect();
         if loads > 0 && ops.len() > 9 {
-            let sites = positions
-                .get_or_insert_with(|| ops.iter().enumerate().map(|(i, &op)| (op, i)).collect());
-            self.delay(ctx, block, sites, &arrays);
+            self.delay(
+                ctx,
+                block,
+                positions.get_or_insert_with(&mut sites),
+                &arrays,
+            );
+        }
+        for cast in casts {
+            self.narrow_lifetime(ctx, cast, positions.get_or_insert_with(&mut sites));
         }
         if !arrays.is_empty() {
             for array in &arrays {
@@ -256,8 +323,8 @@ impl Lower {
             } else if let Some(load) = op.as_op::<LoadOp>(ctx)
                 && let Some(base) = element(ctx, load.ptr(ctx), &self.active)
                 && load.ptr(ctx) != base
-                && let [usage] = load.get_result(ctx).uses(ctx).as_slice()
-                && let Some(&end) = positions.get(&usage.user_op())
+                && let Some(first) = first_use(ctx, load.get_result(ctx), positions)
+                && let Some(&end) = positions.get(&first)
                 && arrays
                     .iter()
                     .all(|array| array.base != base || end <= array.last)
@@ -266,11 +333,51 @@ impl Lower {
                 && end <= *next_write.get(&base).unwrap_or(&usize::MAX)
             {
                 op.unlink(ctx);
-                op.insert_before(ctx, usage.user_op());
+                op.insert_before(ctx, first);
                 DELAYED.fetch_add(1, Ordering::Relaxed);
                 self.result.ir_changed |= IRStatus::Changed;
             }
         }
+    }
+
+    fn narrow_lifetime(
+        &mut self,
+        ctx: &mut Context,
+        op: Ptr<Operation>,
+        sites: &Positions,
+    ) -> Option<()> {
+        let value = op.result(ctx);
+        let word = super::unsigned::word(ctx, value)?;
+        let mut uses = value.uses(ctx);
+        uses.iter()
+            .all(|usage| sites.contains_key(&usage.user_op()))
+            .then_some(())?;
+        uses.sort_by_key(|usage| sites[&usage.user_op()]);
+        let mut last = sites[&op];
+        let mut current = value;
+        for (number, usage) in uses.into_iter().enumerate() {
+            let user = usage.user_op();
+            if sites[&user] > last + 24 {
+                match number {
+                    0 => {
+                        op.unlink(ctx);
+                        op.insert_before(ctx, user);
+                    }
+                    _ => {
+                        let widen = CastOp::new(ctx, value.get_type(ctx), word);
+                        widen.get_operation().insert_before(ctx, user);
+                        current = widen.get_result(ctx);
+                        REBUILT.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                self.result.ir_changed |= IRStatus::Changed;
+            }
+            if current != value {
+                value.replace_use_with(ctx, usage, &current);
+            }
+            last = sites[&user];
+        }
+        Some(())
     }
 
     fn reuse(&mut self, ctx: &mut Context, arrays: Vec<Scratch>) {

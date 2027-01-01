@@ -1,3 +1,4 @@
+use super::tile::{Tile, prefix_tile, reduce_tile};
 use super::{Members, StandIns, SystemParam, Unit};
 use crate::{
     Device,
@@ -8,7 +9,6 @@ use crate::{
         prefix_sum, reduce,
         reduction::Folded,
         search::{Candidates, CandidatesExpand},
-        workgroup::{TickTree, WorkgroupTree},
     },
     storage::{
         flags::{FaultFlags, KernelFaults},
@@ -20,6 +20,7 @@ use cubecl::{prelude::*, unexpanded};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LaneMode {
+    Tile(Tile),
     Plane,
     Shared,
     Single,
@@ -88,14 +89,14 @@ impl Group {
     pub fn lane(&self) -> u32 {
         match comptime!(self.mode) {
             LaneMode::Single => 0u32,
-            LaneMode::Plane | LaneMode::Shared => self.members.unit,
+            LaneMode::Tile(_) | LaneMode::Plane | LaneMode::Shared => self.members.unit,
         }
     }
 
     pub fn width(&self) -> u32 {
         match comptime!(self.mode) {
             LaneMode::Single => 1u32,
-            LaneMode::Plane | LaneMode::Shared => self.members.width,
+            LaneMode::Tile(_) | LaneMode::Plane | LaneMode::Shared => self.members.width,
         }
     }
 
@@ -106,6 +107,7 @@ impl Group {
     pub fn sum(&self, value: u32) -> u32 {
         match comptime!(self.mode) {
             LaneMode::Single => value,
+            LaneMode::Tile(tile) => reduce_tile(value, tile, comptime!(Reduction::Sum)),
             LaneMode::Plane => plane_sum(value),
             LaneMode::Shared => reduce::<u32>(value, comptime!(Reduction::Sum), &self.members),
         }
@@ -114,6 +116,7 @@ impl Group {
     pub fn minimum(&self, value: u32) -> u32 {
         match comptime!(self.mode) {
             LaneMode::Single => value,
+            LaneMode::Tile(tile) => reduce_tile(value, tile, comptime!(Reduction::Minimum)),
             LaneMode::Plane => plane_min(value),
             LaneMode::Shared => reduce::<u32>(value, comptime!(Reduction::Minimum), &self.members),
         }
@@ -122,6 +125,7 @@ impl Group {
     pub fn maximum(&self, value: u32) -> u32 {
         match comptime!(self.mode) {
             LaneMode::Single => value,
+            LaneMode::Tile(tile) => reduce_tile(value, tile, comptime!(Reduction::Maximum)),
             LaneMode::Plane => plane_max(value),
             LaneMode::Shared => reduce::<u32>(value, comptime!(Reduction::Maximum), &self.members),
         }
@@ -134,6 +138,7 @@ impl Group {
     pub fn prefix(&self, value: u32) -> u32 {
         match comptime!(self.mode) {
             LaneMode::Single => value,
+            LaneMode::Tile(tile) => prefix_tile(value, self.lane(), tile),
             LaneMode::Plane => plane_inclusive_sum(value),
             LaneMode::Shared => prefix_sum::<u32>(value, &self.members).inclusive,
         }
@@ -155,57 +160,64 @@ impl Group {
     }
 
     pub fn total(&self, amount: Ticks) -> CheckedTicks {
-        match comptime!(self.mode) {
-            LaneMode::Single => CheckedTicks {
-                value: amount,
-                faults: KernelFaults::none(),
-            },
-            LaneMode::Plane | LaneMode::Shared => {
-                let mut tree = TickTree::new(amount, &self.members);
-                WorkgroupTree::reduce::<TickTree>(&mut tree, &self.members);
-                CheckedTicks {
-                    value: tree.values[0],
-                    faults: tree.faults,
-                }
-            }
-        }
+        self.checked_total(native(amount))
     }
 
     pub fn folded(&self, lane: &Folded) -> CheckedTicks {
         match comptime!(self.mode) {
             LaneMode::Single => lane.checked(),
-            LaneMode::Plane => lane.in_plane(self),
+            LaneMode::Tile(_) | LaneMode::Plane => lane.in_plane(self),
             LaneMode::Shared => lane.across(&self.members),
         }
     }
 
-    pub fn checked_sum64(&self, amount: u64, control: &mut [u32]) -> u64 {
+    pub fn checked_total(&self, amount: u64) -> CheckedTicks {
         match comptime!(self.mode) {
-            LaneMode::Single => amount,
-            LaneMode::Shared => native(self.total(narrowed(amount)).record(control)),
-            LaneMode::Plane => {
-                let low = plane_sum(piece_of(amount, comptime!(0u32)));
-                let middle = plane_sum(piece_of(amount, comptime!(1u32)));
-                let high = plane_sum(piece_of(amount, comptime!(2u32)));
+            LaneMode::Single => CheckedTicks {
+                value: narrowed(amount),
+                faults: KernelFaults::none(),
+            },
+            LaneMode::Shared => {
+                let low = self.sum64(amount & 0xffff_ffffu64);
+                let high = self.sum64(amount >> 32u64) + (low >> 32u64);
+                CheckedTicks {
+                    value: ticks(low as u32, high as u32),
+                    faults: KernelFaults::when(
+                        high > 0xffff_ffffu64,
+                        KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)),
+                    ),
+                }
+            }
+            LaneMode::Tile(_) | LaneMode::Plane => {
+                let low = self.sum(piece_of(amount, comptime!(0u32)));
+                let middle = self.sum(piece_of(amount, comptime!(1u32)));
+                let high = self.sum(piece_of(amount, comptime!(2u32)));
                 let lower = restored(low, comptime!(0u32)) + restored(middle, comptime!(1u32));
                 let room =
                     (comptime!(u64::MAX).runtime() - lower) >> comptime!((2 * PIECE_BITS) as u64);
-                if u64::cast_from(high) > room {
-                    KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)).record(control);
+                CheckedTicks {
+                    value: narrowed(lower + restored(high, comptime!(2u32))),
+                    faults: KernelFaults::when(
+                        u64::cast_from(high) > room,
+                        KernelFaults::new(comptime!(FaultFlags::ARITHMETIC_OVERFLOW)),
+                    ),
                 }
-                lower + restored(high, comptime!(2u32))
             }
         }
+    }
+
+    pub fn checked_sum64(&self, amount: u64, control: &mut [u32]) -> u64 {
+        native(self.checked_total(amount).record(control))
     }
 
     pub fn sum64(&self, amount: u64) -> u64 {
         match comptime!(self.mode) {
             LaneMode::Single => amount,
-            LaneMode::Plane => {
+            LaneMode::Tile(_) | LaneMode::Plane => {
                 let mut total = 0u64;
                 #[unroll]
                 for piece in 0..comptime!(PIECES) {
-                    total += restored(plane_sum(piece_of(amount, piece)), piece);
+                    total += restored(self.sum(piece_of(amount, piece)), piece);
                 }
                 total
             }
@@ -216,6 +228,14 @@ impl Group {
     pub fn before64(&self, amount: u64) -> u64 {
         match comptime!(self.mode) {
             LaneMode::Single => u64::new(0),
+            LaneMode::Tile(_) => {
+                let mut through = 0u64;
+                #[unroll]
+                for piece in 0..comptime!(PIECES) {
+                    through += restored(self.prefix(piece_of(amount, piece)), piece);
+                }
+                through - amount
+            }
             LaneMode::Plane => {
                 let mut before = 0u64;
                 #[unroll]
@@ -404,6 +424,8 @@ mod tests {
         values: Words,
         before: Words,
         through: Words,
+        totals: Words,
+        faults: Words,
         #[cube(comptime)]
         mode: LaneMode,
     }
@@ -412,12 +434,20 @@ mod tests {
     fn scan_lanes(input: Config<ScanInput>, members: Members) {
         let mut input = input.value;
         let row = members.item;
-        let group = Group::over(members, comptime!(input.mode));
+        let mut local = members;
+        if let LaneMode::Tile(tile) = comptime!(input.mode) {
+            local.width = comptime!(tile.width()).runtime();
+            local.unit = row % local.width;
+        }
+        let group = Group::over(local, comptime!(input.mode));
         let amount = input.values.wide(2 * row);
         input
             .before
             .set_amount(2 * row, narrowed(group.before64(amount)));
         input.through.set(row, group.prefix(u32::cast_from(amount)));
+        let checked = group.checked_total(amount);
+        input.totals.set_amount(2 * row, checked.value);
+        input.faults.set(row, checked.faults.bits());
     }
 
     #[test]
@@ -446,9 +476,19 @@ mod tests {
             .flat_map(|&n| [n as u32, (n >> 32) as u32])
             .collect::<Vec<_>>();
         let source = device.tensor(&words);
-        for mode in [LaneMode::Shared, LaneMode::of(&device)] {
+        let mut modes = vec![LaneMode::Shared, LaneMode::of(&device)];
+        if device.capabilities.platform == crate::capabilities::Platform::MetalSimdgroups {
+            modes.extend([Tile::Pair, Tile::Quad, Tile::Eight, Tile::Sixteen].map(LaneMode::Tile));
+        }
+        for mode in modes {
+            let width = match mode {
+                LaneMode::Tile(tile) => tile.width() as usize,
+                _ => width,
+            };
             let before = device.empty(words.len());
             let through = device.empty(values.len());
+            let totals = device.empty(words.len());
+            let faults = device.empty(values.len());
             dispatch(
                 &device,
                 scan_lanes,
@@ -457,15 +497,27 @@ mod tests {
                     values: source.buffer_arg(),
                     before: before.buffer_arg(),
                     through: through.buffer_arg(),
+                    totals: totals.buffer_arg(),
+                    faults: faults.buffer_arg(),
                     mode,
                 },
             );
             let before = decode(&device.read(&before)?);
             let through = device.read(&through)?;
+            let totals = decode(&device.read(&totals)?);
+            let faults = device.read(&faults)?;
             for (group, block) in values.chunks_exact(width).enumerate() {
+                let expected = block.iter().copied().map(u128::from).sum::<u128>();
+                let overflow = u32::from(expected > u128::from(u64::MAX));
                 let mut sum = 0u64;
                 for (lane, &amount) in block.iter().enumerate() {
                     let row = group * width + lane;
+                    assert_eq!(totals[row], expected as u64, "{mode:?} row {row}");
+                    assert_eq!(
+                        faults[row],
+                        overflow * FaultFlags::ARITHMETIC_OVERFLOW.bits(),
+                        "{mode:?} row {row}"
+                    );
                     assert_eq!(before[row], sum, "{mode:?} row {row}");
                     sum = sum.wrapping_add(amount);
                     assert_eq!(through[row], sum as u32, "{mode:?} row {row}");

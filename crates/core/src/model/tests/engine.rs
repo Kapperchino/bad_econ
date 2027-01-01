@@ -63,7 +63,8 @@ mod stations {
         }
 
         fn assess(&mut self) {
-            self.tax = assessment(self.cost, self.age).fare;
+            let assessed = assessment(self.cost, self.age);
+            self.tax = assessed.fare;
         }
 
         fn publish(&mut self) {
@@ -2543,5 +2544,63 @@ fn computed_contributions_follow_predicates_and_joined_edits_on_gpu() -> Result<
     world.restore(&start)?;
     world.run(3)?;
     assert_eq!(districts.read(&world)?, expected);
+    Ok(())
+}
+
+#[model]
+mod short_queries {
+    #[derive(Default)]
+    pub struct Counter {
+        pub small: u32,
+        pub total: u64,
+        pub first: u32,
+    }
+
+    impl Counter {
+        fn sum(&mut self) {
+            let index = self.index();
+            let small = (0u32..8u32)
+                .map(|i| i * (index + 1u32) + index)
+                .sum::<u32>();
+            let total = (0u32..27u32)
+                .filter(|i| i % 3u32 != index % 3u32)
+                .map(|i| (i as u64 + index as u64) * 4294967297u64)
+                .sum::<u64>();
+            self.small = small;
+            self.total = total;
+        }
+
+        fn choose(&mut self) {
+            let index = self.index();
+            let best = (0u32..19u32)
+                .filter(|i| i >= index % 23u32)
+                .min_by(|i| (i + index) % 5u32);
+            self.first = best.index_or(99u32);
+        }
+    }
+}
+
+#[test]
+fn short_queries_keep_wide_totals_and_stable_ties_with_partial_tiles_on_gpu() -> Result<()> {
+    use short_queries::Counter;
+    let mut game = short_queries::builder();
+    game.create(8195, |_| Counter::default());
+    let mut world = game.open(48)?;
+    let plan = world.execution_plan()?;
+    if world.device.capabilities.platform == crate::capabilities::Platform::MetalSimdgroups {
+        assert!(plan.contains("Search -> Tile("), "{plan}");
+    }
+    world.advance()?;
+    for (row, result) in world.entities::<Counter>()?.into_iter().enumerate() {
+        let index = row as u32;
+        let total = (0..27u32)
+            .filter(|i| i % 3 != index % 3)
+            .map(|i| u64::from(i + index) * 4294967297)
+            .sum::<u64>();
+        let best = (index % 23..19).min_by_key(|i| (i + index) % 5);
+        assert_eq!(result.first, best.unwrap_or(99));
+        assert_eq!(result.total, total);
+        assert_eq!(result.small, 28 + 36 * index);
+    }
     Ok(())
 }

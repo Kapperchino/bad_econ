@@ -159,6 +159,7 @@ pub enum Tracing {
         rule: Option<RuleTrace>,
         source: Option<std::sync::Arc<super::RuleSource>>,
         row_ops: Option<usize>,
+        private_words: usize,
     },
     Untraced,
     Awaiting(Vec<ConfigId>),
@@ -176,6 +177,13 @@ impl Tracing {
         match self {
             Self::Traced { rule, .. } => rule.as_ref(),
             _ => None,
+        }
+    }
+
+    pub fn private_words(&self) -> usize {
+        match self {
+            Self::Traced { private_words, .. } => *private_words,
+            _ => 0,
         }
     }
 
@@ -214,6 +222,7 @@ impl Exposure {
 struct Instructions {
     count: usize,
     positioned: usize,
+    private_words: usize,
 }
 
 impl Instructions {
@@ -237,6 +246,7 @@ impl Instructions {
 
     fn visit(&mut self, ctx: &Context, op: Ptr<Operation>, executions: usize) {
         self.count = self.count.saturating_add(executions);
+        self.private_words += super::source::local_array_words(ctx, op);
         self.positioned +=
             usize::from(op.is_op::<ReadBuiltinOp>(ctx) || op.impls::<dyn Synchronizes>(ctx));
         if op.deref(ctx).num_regions() > 0 {
@@ -272,6 +282,7 @@ pub struct Trace {
     pub(super) dense: BTreeSet<ColumnId>,
     paths: BTreeMap<ColumnId, Option<Vec<ColumnId>>>,
     row_ops: Option<usize>,
+    private_words: usize,
     glimpses: Vec<Glimpse>,
     addresses: Vec<ColumnId>,
     faults: Vec<FaultId>,
@@ -374,6 +385,7 @@ impl Trace {
         for (column, path) in other.paths {
             self.route(column, path);
         }
+        self.private_words = self.private_words.max(other.private_words);
         self.row_ops = self.row_ops.zip(other.row_ops).map(|(a, b)| a.max(b));
         other
             .glimpses
@@ -422,10 +434,11 @@ impl Trace {
         trace.source = super::RuleSource::enabled().then(|| {
             std::sync::Arc::new(super::RuleSource::trace(scope, declared, &trace.functions))
         });
-        trace.row_ops = trace
-            .row_ops
-            .and(setup)
-            .and_then(|setup| Instructions::of(scope).since(setup));
+        trace.row_ops = trace.row_ops.and(setup).and_then(|setup| {
+            let body = Instructions::of(scope);
+            trace.private_words = body.private_words.saturating_sub(setup.private_words);
+            body.since(setup)
+        });
         trace
     }
 
@@ -608,6 +621,7 @@ impl Trace {
                 source: self.source.clone(),
                 rule,
                 row_ops: self.row_ops,
+                private_words: self.private_words,
             },
             ..declared
         }

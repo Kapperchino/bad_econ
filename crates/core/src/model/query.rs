@@ -54,13 +54,12 @@ pub fn add(total: u64, amount: u64, faults: &mut Faults) -> u64 {
 
 #[cube]
 pub fn total(group: &Group, value: u64, faults: &mut Faults) -> u64 {
-    let low = group.sum64(value & 0xffff_ffffu64);
-    let high = group.sum64(value >> 32u64) + (low >> 32u64);
+    let sum = group.checked_total(value);
     faults.raise(
         comptime!(FaultId::of::<ArithmeticOverflow>()),
-        high > 0xffff_ffffu64,
+        !sum.faults.is_empty(),
     );
-    (high << 32u64) | (low & 0xffff_ffffu64)
+    crate::storage::words::native(sum.value)
 }
 
 #[cube]

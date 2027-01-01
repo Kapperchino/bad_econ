@@ -135,7 +135,8 @@ Use the same source profile to inspect backend rewrites with `SELECT * FROM comp
 | `private_arrays_analyzed` | One fixed local array passed the private access checks. This counts candidates. |
 | `private_words_reused` | A new array reused one 32-bit word of an earlier array's storage. This adds the sizes of reused arrays across compilations. |
 | `private_load_forwarded` | A recent store supplied the value of a read from the same element. |
-| `private_load_delayed` | A private load moved closer to its single use. |
+| `private_load_delayed` | A private load moved closer to its first use in the same block. |
+| `rematerialized_word` | The compiler repeated a scalar unsigned 32-to-64-bit conversion after a gap between uses. |
 | `private_store_dead` | An overwrite or the absence of any read made a store unnecessary. |
 | `commuted_integer_expression` | Reversing the operands of a commutative integer operation finds an existing result. |
 | `common_branch_integer` | Both arms share an unsigned expression moved before the branch. |

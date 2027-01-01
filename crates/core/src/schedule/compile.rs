@@ -6,6 +6,7 @@ use super::{
 use crate::{
     filter::FilterPlan,
     system::{ConfigId, Extent, Form, LaneMode, Lanes, Reach, SystemInstance},
+    table::ColumnId,
     tally::Totals,
     world::{Offer, RuleSnapshot, Scope, World, recorded},
 };
@@ -41,6 +42,7 @@ struct Placed {
 
 #[derive(Default)]
 struct Variants {
+    tiles: [OnceLock<Box<SystemInstance>>; 4],
     single: OnceLock<Box<SystemInstance>>,
     plane: OnceLock<Box<SystemInstance>>,
     shared: OnceLock<Box<SystemInstance>>,
@@ -49,6 +51,7 @@ struct Variants {
 impl Variants {
     fn get(&self, mode: LaneMode, bind: impl FnOnce() -> SystemInstance) -> &SystemInstance {
         let slot = match mode {
+            LaneMode::Tile(tile) => &self.tiles[tile as usize],
             LaneMode::Single => &self.single,
             LaneMode::Plane => &self.plane,
             LaneMode::Shared => &self.shared,
@@ -295,10 +298,57 @@ fn same_rows(left: &[SystemInstance], right: &[SystemInstance]) -> bool {
     }
 }
 
-fn peak_words<'a>(systems: impl Iterator<Item = &'a SystemInstance>) -> usize {
+fn value_words(world: &World, column: ColumnId) -> usize {
+    world
+        .tables
+        .get(column.table)
+        .and_then(|table| {
+            table
+                .layout
+                .spans()
+                .iter()
+                .find(|span| span.column == column)
+        })
+        .map_or(2, |span| span.value_words() as usize)
+}
+
+fn peak_words<'a>(
+    systems: impl Iterator<Item = &'a SystemInstance> + Clone,
+    world: &World,
+) -> usize {
+    let last_read = systems
+        .clone()
+        .enumerate()
+        .flat_map(|(at, system)| {
+            system
+                .spec
+                .observed()
+                .into_iter()
+                .map(move |read| (read.column, at))
+        })
+        .collect::<BTreeMap<_, _>>();
+    let mut live = BTreeMap::new();
     systems
-        .flat_map(|system| system.spec.functions.iter())
-        .map(|function| function.peak_words)
+        .enumerate()
+        .map(|(at, system)| {
+            live.retain(|column, _| last_read[column] >= at);
+            let carried = live.values().sum::<usize>();
+            for write in &system.spec.writes {
+                if last_read.get(&write.column).is_some_and(|&last| last > at) {
+                    live.insert(write.column, value_words(world, write.column));
+                }
+            }
+            let local = system
+                .spec
+                .functions
+                .iter()
+                .map(|function| function.peak_words)
+                .max()
+                .unwrap_or_default();
+            local
+                .saturating_add(system.spec.tracing.private_words())
+                .saturating_add(carried)
+        })
         .max()
         .unwrap_or_default()
 }
@@ -351,22 +401,20 @@ fn joins<C>(
         .map(|touch| touch.column)
         .collect::<BTreeSet<_>>();
     let budget = world.device.capabilities.live_columns();
-    let pressure = peak_words(
-        group
-            .iter()
-            .chain([&stage])
-            .flat_map(|&at| instances[at].iter()),
-    );
-    let carried = members
-        .iter()
-        .map(|member| member.writes.len())
-        .sum::<usize>()
-        .saturating_sub(access.writes.len());
+    let pressure = || {
+        peak_words(
+            group
+                .iter()
+                .chain([&stage])
+                .flat_map(|&at| instances[at].iter()),
+            world,
+        )
+    };
     same_extent
         && same_gate
         && independent
         && live.len() <= budget
-        && pressure.saturating_add(carried) <= budget * 2
+        && pressure() <= budget * 2
         && bound_together(&members, world)
 }
 
@@ -850,7 +898,7 @@ impl<C: Driver> CompiledSchedule<C> {
                             "    fused {} rules, budget {} columns, peak {} estimated live words",
                             systems.len(),
                             world.device.capabilities.live_columns(),
-                            peak_words(systems.iter())
+                            peak_words(systems.iter(), world)
                         );
                     }
                     let report = systems
@@ -917,12 +965,13 @@ impl<C: Driver> CompiledSchedule<C> {
                             );
                         }
                         for work in system.work {
-                            let rows = world.table(work.source).rows;
-                            let per_owner = work.per_owner(|table| world.table(table).rows);
+                            let rows = work.source.count(|table| world.table(table).rows);
+                            let per_owner = work.source.per_owner(|table| world.table(table).rows);
                             let _ = write!(
                                 text,
                                 "    {} has {rows} rows, {per_owner} per owner, serial through {}",
-                                work.source, work.serial_through
+                                work.source.name(),
+                                work.serial_through
                             );
                             if let Some(first) = work.workgroup_from {
                                 let _ = write!(text, ", workgroup from {first}");

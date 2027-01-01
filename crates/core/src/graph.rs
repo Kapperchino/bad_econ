@@ -23,6 +23,7 @@ impl SearchPlan {
     pub fn for_nodes(world: &World, nodes: usize) -> Self {
         let width = match world.lane_mode(Lanes::Search) {
             LaneMode::Plane => SIMDGROUP_WIDTH as usize,
+            LaneMode::Tile(tile) => tile.width() as usize,
             LaneMode::Single | LaneMode::Shared => 1,
         };
         match nodes.div_ceil(width) {
