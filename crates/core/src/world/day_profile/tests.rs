@@ -69,6 +69,8 @@ fn hiring() -> DayProfile {
     DayProfile::new(Trace {
         entries,
         traced: Traced {
+            lanes: Vec::new(),
+            lane_errors: Vec::new(),
             queue: Vec::new(),
             batches: vec![
                 batch(vec![pass(50_000, 100_000, &[(5, 8)])]),

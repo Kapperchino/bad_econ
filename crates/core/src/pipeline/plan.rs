@@ -117,6 +117,7 @@ fn lifetimes(steps: &[PipelineStep], streams: &mut [Lifetime], clock: &mut usize
 }
 
 pub struct CompiledPipeline {
+    workload: Option<crate::table::ColumnId>,
     streams: Vec<StreamDeclaration>,
     steps: Vec<PipelineStep>,
     lifetimes: Vec<Lifetime>,
@@ -136,9 +137,33 @@ impl CompiledPipeline {
         Self {
             streams,
             steps,
+            workload: None,
             lifetimes: spans,
             output,
         }
+    }
+
+    pub(crate) fn by_count(
+        mut self,
+        world: &World,
+        id: crate::table::ColumnId,
+        rule: &'static str,
+        work: usize,
+    ) -> Self {
+        let table = world.table(id.table);
+        if let Some(column) = table.schema.column(id)
+            && column.measure == crate::table::Measure::Count
+            && column.share.is_none()
+            && table.layout.span(id).row_words() == 1
+            && table.rows > 0
+            && table.origin == 0
+            && matches!(&self.steps[..], [PipelineStep::System(_)])
+            && self.streams[self.output.0].record_words == 1
+            && world.device.row_packing.groups(rule, table.rows, work)
+        {
+            self.workload = Some(id);
+        }
+        self
     }
 
     pub fn output(&self) -> StreamIndex {
@@ -340,12 +365,20 @@ impl CompiledPipeline {
     }
 
     fn compact(&self, emission: &Emission, world: &World, streams: &StreamSet) {
-        (emission.compact)(
-            &world.device,
-            &streams.counts,
-            &streams.stores[emission.raw.0],
-            &streams.stores[emission.dense.0],
-        );
+        let raw = &streams.stores[emission.raw.0];
+        let dense = &streams.stores[emission.dense.0];
+        match self.workload {
+            Some(id) if world.table(id.table).rows == raw.capacity => {
+                crate::operator::workload::partition(
+                    &world.device,
+                    &streams.counts,
+                    raw,
+                    dense,
+                    &world.table(id.table).column(id),
+                )
+            }
+            _ => (emission.compact)(&world.device, &streams.counts, raw, dense),
+        }
     }
 
     fn run_system(&self, step: &SystemStep, world: &World, streams: &StreamSet) {

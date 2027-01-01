@@ -1,5 +1,7 @@
 mod clock;
+mod lanes;
 mod log;
+pub use lanes::{LaneCapture, LaneCount};
 mod plan;
 mod spans;
 mod tag;

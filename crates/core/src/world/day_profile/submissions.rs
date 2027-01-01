@@ -8,6 +8,8 @@ use serde::Serialize;
 
 #[derive(Serialize)]
 pub struct SubmissionReport {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    lanes: Vec<Lanes>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     compiler_counts: std::collections::BTreeMap<&'static str, usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -37,6 +39,21 @@ pub struct SubmissionReport {
     batches: Vec<Submission>,
     places: Vec<Place>,
     systems: Vec<System>,
+}
+
+#[derive(Serialize)]
+struct Lanes {
+    tag: usize,
+    system: String,
+    location: String,
+    shader: String,
+    width: usize,
+    line: usize,
+    lines: usize,
+    kind: &'static str,
+    logs: usize,
+    active: u64,
+    visits: u64,
 }
 
 #[derive(Serialize, Default)]
@@ -216,6 +233,28 @@ impl SubmissionReport {
                 .sum()
         };
         Self {
+            lanes: traced
+                .lanes
+                .iter()
+                .filter_map(|record| {
+                    let Doing::Launch { system, .. } = &trace.entry(record.tag)?.doing else {
+                        None?
+                    };
+                    Some(Lanes {
+                        tag: record.tag.index(),
+                        system: system.clone(),
+                        location: location(record.tag),
+                        shader: record.shader.to_string(),
+                        width: record.width,
+                        line: record.line,
+                        lines: record.lines,
+                        kind: record.kind,
+                        logs: record.logs,
+                        active: record.active,
+                        visits: record.visits,
+                    })
+                })
+                .collect(),
             compiler_counts: bad_econ_compute::system::RuleSource::compiler_counts(),
             sources: profile.sources.clone(),
             device: device.name.clone(),

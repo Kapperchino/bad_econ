@@ -255,6 +255,20 @@ struct ProfileArgs {
         help = "Record static operations and memory sites for each source line"
     )]
     sources: bool,
+    #[arg(
+        long,
+        value_delimiter = ',',
+        value_name = "SYSTEM",
+        help = "Measure active Metal lanes in named systems. Instrumentation changes timings"
+    )]
+    lanes: Vec<String>,
+    #[arg(
+        long,
+        value_delimiter = ',',
+        value_name = "SYSTEM",
+        help = "Group eligible active rows by the count read by their filter"
+    )]
+    partition_by_count: Vec<String>,
 }
 
 #[derive(Args)]
@@ -838,14 +852,50 @@ impl DebugArgs {
 
 impl ProfileArgs {
     fn profile(self) -> Result<()> {
+        let _capture = match self.lanes.is_empty() {
+            true => None,
+            false => {
+                if !cfg!(target_os = "macos") {
+                    Err(anyhow::anyhow!("lane capture requires Metal on macOS"))?;
+                }
+                Some(
+                    bad_econ_core::world::LaneCapture::select(&self.lanes)
+                        .context("another lane capture is running")?,
+                )
+            }
+        };
         if self.sources {
             bad_econ_core::system::RuleSource::enable();
         }
         let start = Start::of(self.restore.as_deref(), &self.scenario)?;
-        let mut simulation = start.simulation(Device::headless(self.workgroup)?)?;
+        let mut device = Device::headless(self.workgroup)?;
+        device.row_packing =
+            bad_econ_core::gpu::workload::RowPacking::by_count(&self.partition_by_count);
+        let mut simulation = start.simulation(device)?;
         (0..self.skip)
             .try_for_each(|_| simulation.advance_with(self.audits.on(simulation.day() + 1)))?;
         let profile = simulation.profile_with(self.days.get(), |day| self.audits.on(day))?;
+        if !self.partition_by_count.is_empty()
+            && !profile.systems.iter().any(|s| s.system == "pack_workloads")
+        {
+            Err(anyhow::anyhow!(
+                "no eligible count filters were partitioned during this profile"
+            ))?;
+        }
+        for requested in &self.lanes {
+            let measured = profile.trace.traced.lanes.iter().any(|count| {
+                matches!(profile.trace.entry(count.tag).map(|e| &e.doing),
+                Some(bad_econ_core::gpu::ledger::Doing::Launch {system,..}) if system == requested)
+            });
+            if !measured {
+                Err(anyhow::anyhow!(
+                    "no Metal lane measurements for {requested} in the selected days"
+                ))?;
+            }
+        }
+        if !self.lanes.is_empty() {
+            println!("Metal lane capture enabled. Use an uninstrumented profile for timings.");
+        }
         print!("{profile}");
         self.diagnostics.trace(
             Data::Profile,

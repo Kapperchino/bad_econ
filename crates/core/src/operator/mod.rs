@@ -24,6 +24,7 @@ mod segments;
 mod square;
 mod terms;
 mod trades;
+pub(crate) mod workload;
 
 pub use allocate::{Allocation, FillMode, Precedence};
 pub use arrange::{RowCopy, append_rows, resize_rows, sort_rows};
@@ -165,6 +166,76 @@ mod tests {
             proposal.quantity == 1 + u64::from(proposal.buyer * 17 % 11)
                 && proposal.referrer == (proposal.buyer % 3 == 0).then_some(proposal.buyer / 3)
         }));
+        Ok(())
+    }
+
+    #[test]
+    fn workload_partitions_preserve_row_ids_and_measure_the_selected_lanes_on_gpu() -> Result<()> {
+        use crate::filter::Active;
+        use bad_econ_compute::gpu::tracing::Trace;
+        type Row = Active<Buyer>;
+        let device = device(64)?;
+        let rows = 1_000_003;
+        let ids = (0..rows as u32).collect::<Vec<_>>();
+        let weights = ids
+            .iter()
+            .map(|&id| match id {
+                0..256 => 1,
+                256..512 => 8,
+                512..768 => u32::MAX,
+                _ => id % 15,
+            })
+            .collect::<Vec<_>>();
+        let cost = device.tensor(&weights);
+        let counts = Counts::new(&device, 2);
+        let target = StreamStore::new::<Row>(&device, "active", rows, 1);
+        for stride in [1, 11, rows + 1] {
+            let selected = |row: usize| (row + 1).is_multiple_of(stride);
+            let source = raw_stream::<Row>(&device, &ids, selected, 0);
+            #[cfg(target_os = "macos")]
+            let _capture = {
+                if stride == 1 {
+                    workload::partition(&device, &counts, &source, &target, &cost);
+                    device.sync()?;
+                }
+                bad_econ_timing::LaneCapture::select(&["pack_workloads".into()]).unwrap()
+            };
+            let ((), trace) = Trace::of(&device, || {
+                workload::partition(&device, &counts, &source, &target, &cost);
+            })?;
+            let mut expected = ids
+                .iter()
+                .copied()
+                .filter(|&id| selected(id as usize))
+                .collect::<Vec<_>>();
+            expected.sort_by_key(|&id| {
+                let bucket = match weights[id as usize] {
+                    0..=1 => 0,
+                    2..=8 => 1,
+                    _ => 2,
+                };
+                id / bad_econ_compute::parallel::crew::CREW * 3 + bucket
+            });
+            assert_eq!(target.download::<Row>(&device, &counts)?, expected);
+            assert_eq!(trace.traced.lost, 0);
+            #[cfg(target_os = "macos")]
+            {
+                let sites = &trace.traced.lanes;
+                let entry = sites.iter().find(|s| s.kind == "entry").unwrap();
+                assert_eq!(entry.active, rows.next_multiple_of(64) as u64);
+                assert_eq!(entry.active, entry.visits * entry.width as u64);
+                assert!(
+                    sites
+                        .iter()
+                        .any(|s| s.kind == "if" && s.active == expected.len() as u64)
+                );
+                assert!(
+                    sites
+                        .iter()
+                        .all(|s| s.active <= s.visits * s.width as u64 && s.tag == entry.tag)
+                );
+            }
+        }
         Ok(())
     }
 

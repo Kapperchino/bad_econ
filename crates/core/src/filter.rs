@@ -70,6 +70,12 @@ pub fn rule_input(input: &crate::system::StandIn) -> bool {
 pub enum FilterPlan {
     Changed(Changes),
     Cached(fn() -> CompiledPipeline),
+    Counted {
+        rule: &'static str,
+        work: usize,
+        column: ColumnId,
+        build: fn() -> CompiledPipeline,
+    },
     Prepared(fn() -> CompiledPipeline),
 }
 
@@ -205,7 +211,19 @@ pub trait Filter: System + Default {
     fn automatic(mut system: SystemSpec) -> SystemSpec {
         let guard = Self::default().spec();
         if Selection::for_system(&system, &guard, Self::Table::NAME) == Selection::Packed {
-            system.filter = Some(Self::named(std::any::type_name::<Self>(), &guard));
+            let mut filter = Self::named(std::any::type_name::<Self>(), &guard);
+            if let [read] = filter.reads.as_slice()
+                && read.column.table == filter.table
+                && read.reach == Reach::Own
+            {
+                filter.plan = Arc::new(FilterPlan::Counted {
+                    rule: system.name,
+                    work: system.tracing.row_ops().unwrap_or_default(),
+                    column: read.column,
+                    build: Self::plan,
+                });
+            }
+            system.filter = Some(filter);
         }
         system
     }
@@ -285,6 +303,12 @@ pub struct ActiveSet {
 
 impl ActiveSet {
     pub(crate) fn build(filter: &FilterTouch, world: &World, plan: CompiledPipeline) -> Self {
+        let plan = match FilterPlan::of(filter) {
+            FilterPlan::Counted {
+                rule, work, column, ..
+            } => plan.by_count(world, *column, rule, *work),
+            _ => plan,
+        };
         Self {
             output: plan.output().0,
             streams: plan

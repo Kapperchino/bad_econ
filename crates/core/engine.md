@@ -41,7 +41,7 @@ The game defines entities, relationships and rules in a Rust `#[model]` module. 
 | 23 | Work distribution | **Extended.** Query plans choose lanes or workgroups using estimated work and live sizes. [Audit reductions](src/world/totals.rs) cap initial groups per channel using device core count and stride over the remaining rows. |
 | 24 | Persistent execution | **Extended.** For a fresh network with 32–512 edges and at most 512 nodes, one eligible workgroup can stay resident across relaxation rounds. Larger searches retain the parallel or serial fallback. |
 | 25 | GPU-resident control flow | **Extended.** The resident search tests convergence on the GPU, first for distances and then for first-hop ties. Row journals write indirect dispatch sizes on the GPU. Reading results and checking faults still involve the host. |
-| 26 | Temporary-buffer lifetimes | **Extended.** [Runtime vectors](src/model/vector.rs) in one launch get distinct slots. Ordered later launches can reuse a table's slot when its capacity is sufficient and at most twice the requested size. |
+| 26 | Temporary-buffer lifetimes | **Extended.** [Runtime vectors](src/model/vector.rs) with overlapping lifetimes get distinct slots. The compiler can reuse a slot once the last compatible reader finishes. Ordered later launches can reuse a table's slot when its capacity is sufficient and at most twice the requested size. |
 | 27 | Workload specialization | **Extended.** The planner uses population sizes and relationship occupancy, and can time eligible reductions on actual turns. Extracted query producers keep this choice of execution plan. |
 | 28 | Incremental auditing | **Extended.** Within a checked batch, unchanged whole-column totals can share a reduction and download. Each day still has its own balance check. Changed or physically partitioned columns are reduced again. |
 
@@ -117,6 +117,16 @@ The [query planner](../macros/src/model/query/packing.rs) considers dependencies
 The [storage planner](../macros/src/model/query/storage.rs) gives two vectors the same scratch slot only for matching source plans and element types with nonoverlapping lifetimes. A use outside a recognized local iterator consumer, shadowing or an opaque macro prevents reuse. It can also stream a single-use range collection directly into an immediately following sum when the positive capacity covers the entire literal range and the numeric element types agree. An unproven capacity keeps the checked materialization.
 
 The scheduler keeps the device's binding and column limits. For a prospective fused group, it also bounds the largest estimated live word count among its functions plus preceding outputs by twice the device's live-column budget. This is a planning estimate. Exact register allocation and spilling depend on the target compiler.
+
+## Packing rows by workload
+
+The [row selector](src/filter.rs) handles expensive independent rules with a read-only guard. An automatic guard reading one count column on its own row can use that count as a cost estimate. The source table must have one stored word per row for this column, with no shared partition or row offset. Explicit filters and prepared updates keep their own order.
+
+The [packing pass](src/operator/workload.rs) preserves the guard's admission decisions. It groups admitted rows within each 256-row block into counts of 0–1, 2–8 and 9 or more. Three ten-bit counters share one prefix scan. Each block contributes at most 256 entries, so no count carries into the next field. The groups retain the original row order internally. A second scan across block totals puts each block's output next to the previous one. The existing indirect dispatch visits the resulting row IDs, with no CPU readback of counts.
+
+These cutoffs are heuristics. Grouping can help divergent branches and hurt memory locality. The engine defaults to ordinary compaction. A driver can use `gpu::workload::RowPacking::discover()` for a representative window and `RowPacking::by_count` to try a candidate on a fresh device configuration. See [packing comparisons](../../examples/diagnostics.md#tune-workload-packing) for the paired replay and DuckDB decision.
+
+Separately, simple serial reductions over literal ranges of up to four elements can expand directly into straight-line code. Empty ranges keep the reduction's initial result. A singleton executes the body once with the original starting value. Ordered and cursor-based traversals retain their usual lowering. The compiler reports these decisions in `compiler_plans.optimizations`.
 
 ## Inspect a run
 

@@ -72,3 +72,9 @@ CREATE TABLE IF NOT EXISTS benchmark_systems (
 INSERT INTO benchmark_systems
 SELECT run_id,sample,arm,unnest(json_transform(doc->'systems',
     '[{"system":"VARCHAR","launches_per_day":"DOUBLE","groups_per_launch":"DOUBLE","microseconds_per_day":"DOUBLE"}]'),recursive:=true) FROM samples;
+
+CREATE OR REPLACE VIEW packing_plans AS
+SELECT c.run_id, payload->>'$.packing.system' AS system, payload->>'$.packing.selected' AS selected,
+       b.device, b.workgroup, b.start_hash, c.median_speedup, c.mean_speedup
+FROM comparisons c JOIN run_documents USING (run_id) JOIN benchmarks b USING (run_id)
+WHERE b.arm='baseline' AND json_exists(payload, '$.packing.system');

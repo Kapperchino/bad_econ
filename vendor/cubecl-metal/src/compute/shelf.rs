@@ -32,6 +32,14 @@ impl SourceHash {
     pub(crate) fn of(entry: &MslCacheEntry) -> Self {
         Self(StableHasher::hash_one(entry))
     }
+
+    pub(crate) fn source(self, device: &str) -> Option<String> {
+        Namespace::Sources
+            .open::<Self, MslCacheEntry>(device)?
+            .remove(&self)
+            .filter(|entry| Self::of(entry) == self)
+            .map(|entry| entry.source)
+    }
 }
 
 #[derive(
@@ -118,7 +126,8 @@ impl Pipelines {
                 && let Some(entry) = self.read(source)
                 && SourceHash::of(&entry) == source
             {
-                slot.pipeline.get_or_init(|| self.builder.build(&entry));
+                slot.pipeline
+                    .get_or_init(|| self.builder.build(&entry, Some(source)));
             }
         });
         slot.pipeline.get().cloned()
@@ -127,7 +136,10 @@ impl Pipelines {
     pub(crate) fn compiled(&self, source: SourceHash, entry: &MslCacheEntry) -> Built {
         self.slot(source)
             .pipeline
-            .get_or_init(|| self.builder.build(entry))
+            .get_or_init(|| {
+                self.builder
+                    .build(entry, self.sources.as_ref().map(|_| source))
+            })
             .clone()
     }
 }

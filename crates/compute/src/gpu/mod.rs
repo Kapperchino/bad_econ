@@ -13,3 +13,4 @@ mod shelf;
 pub mod sightings;
 pub mod tensor;
 pub mod tracing;
+pub mod workload;

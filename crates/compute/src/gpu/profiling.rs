@@ -278,10 +278,16 @@ impl LaunchMeter {
         let Workload { groups, rows } = workload;
         let launch = || match ledger {
             None => launch(),
-            Some(ledger) => ledger.enter(launch, |()| Doing::Launch {
-                system: system.clone(),
-                rows,
-            }),
+            Some(ledger) => ledger.enter(
+                || {
+                    bad_econ_timing::Log::mark_launch(&system);
+                    launch();
+                },
+                |()| Doing::Launch {
+                    system: system.clone(),
+                    rows,
+                },
+            ),
         };
         let began = Instant::now();
         let elapsed = match metering {

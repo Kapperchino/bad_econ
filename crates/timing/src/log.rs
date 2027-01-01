@@ -99,6 +99,8 @@ pub struct QueueCall {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Traced {
+    pub lanes: Vec<crate::LaneCount>,
+    pub lane_errors: Vec<String>,
     pub queue: Vec<QueueCall>,
     pub batches: Vec<Batch>,
     pub compilations: Vec<Compilation>,
@@ -107,12 +109,14 @@ pub struct Traced {
 
 #[derive(Default)]
 struct State {
+    selected: std::collections::BTreeSet<Tag>,
     traced: Traced,
     awaited: usize,
 }
 
 #[derive(Default)]
 pub struct Log {
+    targets: Option<Arc<[String]>>,
     state: Mutex<State>,
     settled: Condvar,
 }
@@ -125,6 +129,28 @@ fn current() -> MutexGuard<'static, Option<Arc<Log>>> {
 }
 
 impl Log {
+    pub fn mark_launch(system: &str) {
+        if let Some(log) = Self::current()
+            && log
+                .targets
+                .as_ref()
+                .is_some_and(|names| names.iter().any(|name| name == system))
+        {
+            log.state().selected.insert(Tag::current());
+        }
+    }
+
+    pub fn probes(&self, tag: Tag) -> bool {
+        self.targets.is_some() && self.state().selected.contains(&tag)
+    }
+
+    pub fn record_lanes(&self, counts: Result<Vec<crate::LaneCount>, String>) {
+        match counts {
+            Ok(counters) => self.state().traced.lanes.extend(counters),
+            Err(error) => self.state().traced.lane_errors.push(error),
+        }
+    }
+
     pub fn queue<T>(operation: QueueOperation, work: impl FnOnce() -> T) -> T {
         match Self::current() {
             None => work(),
@@ -236,7 +262,10 @@ impl Listening {
         match current.is_some() {
             true => None,
             false => {
-                let log = Arc::new(Log::default());
+                let log = Arc::new(Log {
+                    targets: crate::LaneCapture::targets(),
+                    ..Log::default()
+                });
                 *current = Some(log.clone());
                 LISTENING.store(true, Ordering::Relaxed);
                 Some(Self { log })

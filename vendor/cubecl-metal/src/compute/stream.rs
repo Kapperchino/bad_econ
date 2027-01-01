@@ -577,6 +577,11 @@ impl MetalQueue {
                     bindings,
                     info_buffer,
                 } => {
+                    let mut kernel = kernel;
+                    if let Some(trace) = &mut batch.trace {
+                        let slots = bindings.buffers.len() + usize::from(!bindings.info.is_empty());
+                        trace.instrument(tag, &mut kernel, encoder, slots);
+                    }
                     encode_dispatch(encoder, &kernel, count, &bindings, info_buffer.as_deref());
                     batch.temporaries.extend(info_buffer);
                     match (&mut batch.trace, &bindings.grid) {

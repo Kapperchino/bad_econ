@@ -3,7 +3,7 @@ pub(super) use comparison::ComparisonArgs;
 
 use super::{Audits, DEFAULT_WORKGROUP, DayRecord, ScenarioArgs, read_json, warm_up, write_line};
 use anyhow::{Context, Result};
-use bad_econ_core::Device;
+use bad_econ_core::{Device, gpu::workload::RowPacking};
 use bad_econ_domain::{Checkpoint, Restored, STATE_HASH_VERSION, arithmetic};
 use bad_econ_simulation::{
     Simulation,
@@ -55,6 +55,15 @@ pub(super) struct ReplayArgs {
     prime: bool,
     #[arg(long, help = "Read one JSON request per line until EOF")]
     interactive: bool,
+    #[arg(
+        long,
+        value_delimiter = ',',
+        value_name = "SYSTEM",
+        help = "Group eligible active rows by the count read by their filter"
+    )]
+    partition_by_count: Vec<String>,
+    #[arg(long, conflicts_with_all=["partition_by_count","interactive"],help="Apply the winning row order from a matching DuckDB packing comparison")]
+    packing_plan: Option<u64>,
 }
 
 #[derive(Deserialize, Default)]
@@ -95,8 +104,14 @@ struct Session {
 }
 
 impl Session {
-    fn open(opening: &Opening, workgroup: u32, audits: Audits) -> Result<Self> {
-        let device = Device::headless(workgroup)?;
+    fn open(
+        opening: &Opening,
+        workgroup: u32,
+        audits: Audits,
+        partition_by_count: &[String],
+    ) -> Result<Self> {
+        let mut device = Device::headless(workgroup)?;
+        device.row_packing = RowPacking::by_count(partition_by_count);
         let days = opening
             .warmup
             .unwrap_or(if opening.restore.is_some() { 0 } else { 2 });
@@ -139,8 +154,13 @@ impl Session {
     }
 
     fn trial(&self, window: Window) -> Result<Trial> {
+        self.trial_with(window, &self.device.row_packing)
+    }
+
+    fn trial_with(&self, window: Window, packing: &RowPacking) -> Result<Trial> {
         let clock = Instant::now();
-        let device = self.device.for_replay(window.workgroup)?;
+        let mut device = self.device.for_replay(window.workgroup)?;
+        device.row_packing = packing.clone();
         let mut simulation = Simulation::replay(&self.point, device)?;
         simulation.device().sync()?;
         let reset_seconds = clock.elapsed().as_secs_f64();
@@ -208,7 +228,16 @@ impl ReplayArgs {
     }
 
     pub(super) fn run(self) -> Result<()> {
-        let session = Session::open(&self.opening, self.workgroup, self.audits)?;
+        let mut session = Session::open(
+            &self.opening,
+            self.workgroup,
+            self.audits,
+            &self.partition_by_count,
+        )?;
+        if let Some(id) = self.packing_plan {
+            session.device.row_packing =
+                comparison::packing(&self.diagnostics, id, &session.start, self.workgroup)?;
+        }
         match self.interactive {
             false => {
                 let series = self.measure(&session, Request::default())?;

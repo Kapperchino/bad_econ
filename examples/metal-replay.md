@@ -4,6 +4,34 @@ Commands use the current [DuckDB workflow](diagnostics.md). For comparisons, set
 
 The Apple M5 Pro has 20 GPU cores and 64 GB of unified system memory. These release runs used Metal, workgroups of 64, one million population groups and 41,666 firm rows. Four warmup days preceded measurements of days 5–24. Most comparisons use two measured trials per build. The window includes both scheduled reviews and full audits on days 10, 20 and 24. All other days ran incremental conservation checks.
 
+## Grouping active rows by count
+
+Basket delivery already visits a packed list of parcels. On the warmed eleventh day it launched 12 times with 31,324 workgroups. Four generated Metal shaders accounted for those launches. We compared the original order with two ways to group admitted rows by parcel quantity. Both kept the original row IDs and used the existing indirect dispatch.
+
+The [lane counters](diagnostics.md#measure-active-metal-lanes) recorded 512 distinct sites across the four shaders. Each site saw the same number of active lane visits in all three runs. The number of SIMD groups that reached the site could change. The following percentages weight sites by their group visits.
+
+| Sampled site | Original order | Whole-table grouping | Grouping within 256 rows |
+| --- | ---: | ---: | ---: |
+| Entry | 100.00% | 100.00% | 100.00% |
+| `for` body | 49.23% | 55.15% | 49.93% |
+| `while` body | 23.94% | 26.12% | 24.07% |
+| `if` body | 57.69% | 64.46% | 58.04% |
+
+In separate uninstrumented runs, whole-table grouping increased the time of GPU passes containing delivery from 104.73 to 128.71 ms. Grouping within each block changed it from 103.47 to 111.97 ms against a fresh control. These figures include shared passes. The 12 launches kept the same individual workgroup counts.
+
+Ranking and packing for the block-local version took 0.41 and 0.36 ms respectively. The larger change occurred while executing the delivery rule itself. For the 11 launches that ran alone in a pass in both profiles, delivery took 95.90 ms in the original order and 103.86 ms after grouping. Timestamps cannot identify a particular memory stall or register spill. Higher lane utilization at these sites was a poor predictor of overall speed.
+
+The [paired comparison](diagnostics.md#tune-workload-packing) picked `deliver_baskets` as the most expensive eligible rule by estimated work. We primed both orders, then ran two pairs of 20-day trials with the order reversed in the second pair. Timings include the cost of packing.
+
+| Row order | First trial mean ms/day | Second trial mean ms/day | Median ms/day | Mean ms/day |
+| --- | ---: | ---: | ---: | ---: |
+| Original | 716.659 | 715.531 | 737.335 | 716.095 |
+| Grouped within 256 rows | 725.418 | 725.980 | 747.329 | 725.699 |
+
+Grouping added 9.994 ms to the median day and 9.604 ms to the mean. The purchase phase alone rose from 414.177 to 424.531 ms on average. The original order was faster on 38 of 40 paired days and in both trial totals, so the tuner recorded `Original` in DuckDB. All four trials agreed on phase order, event counts, frontier depths and the final state hash. Each read back 246,191,936 bytes. Replaying the saved choice matched the reference over the same 20 days. Only the block-local experiment remains available.
+
+After updating the profiler to support preloaded shaders, we replayed the saved choice on the rebuilt release. An unprimed run took 737.294 ms/day by median and 826.417 ms/day by mean. Day 17 took 2,909.963 ms, including 2,624.05 ms in purchasing. After priming the full window, two more trials measured 737.913 ms/day by median and 714.161 ms/day by mean across 40 days. Day 17 took 755.811 and 757.091 ms. The spike did not recur and its cause remains unknown. All three trials matched the reference.
+
 ## Shared compiler analysis
 
 We measured `7588e08e` and the new compiler with the same seed, workgroup size, audit cadence and priming window. Each row covers two 20-day trials. Between the two comparisons we extended the analysis of helper locals and reused the same statement representation for sparse dependencies. The second comparison used the final build and reversed the run order.

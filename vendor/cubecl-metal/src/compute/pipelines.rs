@@ -19,6 +19,7 @@ use std::sync::Arc;
 /// A compute pipeline and what launching it needs.
 #[derive(Debug, Clone)]
 pub struct MetalCompiledKernel {
+    pub(crate) probe: Arc<super::lanes::Probe>,
     pub(crate) pipeline: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
     pub(crate) cube_dim: CubeDim,
     /// What the kernel does with each buffer binding, by buffer position --

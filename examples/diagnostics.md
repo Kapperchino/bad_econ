@@ -92,6 +92,58 @@ Use the same source profile to inspect backend rewrites with `SELECT * FROM comp
 | `branch_and_continuation_integer` | An expression needed in a branch and later in its parent block moves before the branch. |
 | `loop_invariant_integer` | A loop can use an unsigned result computed before entry. |
 
+## Measure active Metal lanes
+
+Use the system names from `gpu_systems`. On macOS, this captures lane counts during one day after ten warmup days.
+
+```sh
+target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 10 --days 1 --audit-every 10 --lanes deliver_baskets,find_customers --label lane-visits
+```
+
+The Metal backend instruments the selected dispatches only during the profile window. It compiles a separate pipeline from the generated shader. If Metal preloaded the shader before capture began, the profiler retrieves the source from the device cache and verifies its hash. With the compilation cache disabled, the backend retains the source in memory. Compilation and GPU counters affect the timings. Run the same command without `--lanes` for performance comparisons.
+
+`gpu_lanes` has per-launch counts with the launch tag, location and shader. `gpu_lane_sites` combines visits to the same site across launches. A visit counts the lanes executing that statement and one visit by their SIMD group. Each iteration of a loop body counts separately. A site that no group visited has a null percentage. The percentage describes the lanes reaching that site. It cannot tell you how much time that code took or how busy the whole GPU was.
+
+```sql
+SELECT system, shader, line, kind, lines, lane_visits, group_visits,
+       round(active_percent, 1) AS active_pct
+FROM gpu_lane_sites
+WHERE run_id = (SELECT max(run_id) FROM gpu_lanes)
+ORDER BY group_visits DESC LIMIT 20;
+
+SELECT system, kind, sum(active) AS lane_visits, sum(visits) AS group_visits,
+       round(100.0 * sum(active) / nullif(sum(visits * width), 0), 1) AS active_pct
+FROM gpu_lanes WHERE run_id = (SELECT max(run_id) FROM gpu_lanes)
+GROUP BY system, kind ORDER BY system, kind;
+```
+
+Each shader gets at most 128 sites. The entry comes first, followed by blocks with logarithms, loop bodies, then the largest remaining branches. `line` and `lines` identify the starting line and span in the original generated Metal source. `logs` counts direct log operations in the block prefix. Match sites only within the same shader version. The probe needs a free Metal buffer slot at index 30.
+
+## Tune workload packing
+
+```sh
+target/release/bad_econ bench-ab --tune-packing --people 1000000000 --groups 1000000 --baseline-audit-every 10 --warmup 4 --days 20 --repeat 2 --label checkout-order
+```
+
+The baseline warmup discovers eligible rules and ranks them by the estimated work per row times the number of source rows across filter builds. The candidate groups rows for the highest scoring rule. Both arms start from the same checkpoint with the same workgroup width and audit cadence. The comparison primes both arms, alternates their order and checks event counts, phase order, frontier depths and final state. Timing includes classification and packing.
+
+```sql
+SELECT run_id, system, selected, device, workgroup, median_speedup, mean_speedup
+FROM packing_plans ORDER BY run_id DESC;
+
+SELECT run_id, arm, trial, round(avg(milliseconds), 3) AS mean_ms
+FROM benchmark_days WHERE run_id = (SELECT max(run_id) FROM packing_plans)
+GROUP BY run_id, arm, trial ORDER BY trial, arm;
+```
+
+`ByCount` requires at least two pairs, a lower total time in every pair and speedup ratios of at least 1.01 for both median and mean day time. Otherwise the choice is `Original`. To apply a recorded choice, set `PLAN` to that comparison's run ID. The device, starting state, scenario and workgroup must match.
+
+```sh
+target/release/bad_econ replay --packing-plan "$PLAN" --people 1000000000 --groups 1000000 --audit-every 10 --warmup 4 --days 20 --prime
+```
+
+For a controlled experiment, `profile` and `replay` also accept `--partition-by-count deliver_baskets`. Compare `rank_workloads`, `pack_workloads` and the consuming rule in `gpu_systems`. You can combine that option with `--lanes` when investigating divergence. Ordinary runs keep their original row order.
+
 ## Compare runs
 
 Replace the IDs below with the IDs printed by your commands.

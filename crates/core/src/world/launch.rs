@@ -454,7 +454,9 @@ impl World {
                             configs,
                         )
                     }
-                    FilterPlan::Cached(plan) => self.cached(filter, *plan).tiling(crew.width),
+                    FilterPlan::Cached(plan) | FilterPlan::Counted { build: plan, .. } => {
+                        self.cached(filter, *plan).tiling(crew.width)
+                    }
                     FilterPlan::Prepared(plan) => {
                         let rows = ActiveSet::build(filter, self, plan());
                         configs.push(rows.argument(filter));
@@ -535,7 +537,9 @@ impl World {
             .iter()
             .filter_map(|cast| cast.spec.filter.as_ref())
             .filter_map(|filter| match FilterPlan::of(filter) {
-                FilterPlan::Cached(plan) => Some(self.cached(filter, *plan).argument(filter)),
+                FilterPlan::Cached(plan) | FilterPlan::Counted { build: plan, .. } => {
+                    Some(self.cached(filter, *plan).argument(filter))
+                }
                 FilterPlan::Prepared(_) | FilterPlan::Changed(_) => None,
             })
             .collect()

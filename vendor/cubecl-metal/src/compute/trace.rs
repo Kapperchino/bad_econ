@@ -84,6 +84,8 @@ impl Sheets {
 
 /// The record of one batch, open while the timing log listens.
 pub(crate) struct Trace {
+    log: Arc<Log>,
+    counters: Vec<super::lanes::Counters>,
     plan: Plan,
     sheet: Sheet,
     sheets: Arc<Sheets>,
@@ -99,6 +101,8 @@ impl Trace {
         };
         Some(Self {
             plan: Plan::open(&log, detail),
+            log,
+            counters: Vec::new(),
             sheet,
             sheets: sheets.clone(),
         })
@@ -144,6 +148,21 @@ impl Trace {
             }
         }
         descriptor
+    }
+
+    pub(crate) fn instrument(
+        &mut self,
+        tag: Tag,
+        kernel: &mut super::pipelines::MetalCompiledKernel,
+        encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>,
+        slots: usize,
+    ) {
+        if self.log.probes(tag) {
+            match super::lanes::Counters::bind(tag, kernel, &self.sheets.device, encoder, slots) {
+                Ok(record) => self.counters.push(record),
+                Err(reason) => self.log.record_lanes(Err(reason)),
+            }
+        }
     }
 
     pub(crate) fn launched(&mut self, tag: Tag, (x, y, z): (u32, u32, u32)) {
@@ -196,6 +215,9 @@ impl Trace {
         committed: Moment,
         finished: Moment,
     ) {
+        for counters in self.counters {
+            self.log.record_lanes(Ok(counters.read()));
+        }
         let spans = match &self.sheet.samples {
             Some(samples) => sampled(samples, self.plan.passes()),
             None => vec![Some(DeviceSpan {

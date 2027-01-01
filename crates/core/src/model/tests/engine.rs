@@ -1989,8 +1989,17 @@ mod batches {
         pub limit: u32,
         pub selected: u32,
         pub check: u32,
+        pub small: u32,
     }
     impl Batch {
+        fn small_ranges(&mut self) {
+            let offset = self.size;
+            let empty = (5u32..5u32).count();
+            let single = (3u32..4u32).map(|i| i + offset).sum::<u32>();
+            let few = (5u32..9u32).filter(|i| i < 8u32).sum::<u32>();
+            self.small = single + few + empty;
+        }
+
         fn measure(&mut self) {
             let first = (0u32..128u32).filter(|i| i < 32u32).count();
             let offset = first + 1u32;
@@ -2073,6 +2082,7 @@ fn independent_traversals_share_work_and_keep_consumers_after_their_inputs_on_gp
             })
             .sum::<u32>();
         assert_eq!(batch.check, expected);
+        assert_eq!(batch.small, n + 21);
         assert_eq!(
             [
                 batch.first,
@@ -2088,7 +2098,10 @@ fn independent_traversals_share_work_and_keep_consumers_after_their_inputs_on_gp
     assert!(
         plan.contains("ledger_close_part_1")
             && plan.contains("one traversal for first, last")
-            && plan.contains("streamed values into sum"),
+            && plan.contains("streamed values into sum")
+            && plan.contains("expanded 0 entries for empty")
+            && plan.contains("expanded 1 entries for single")
+            && plan.contains("expanded 4 entries for few"),
         "{plan}"
     );
     Ok(())

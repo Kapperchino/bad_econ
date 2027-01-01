@@ -61,6 +61,9 @@ impl Trace {
         drop(compiling_in_place);
         device.sync()?;
         let trace = Self::new(ledger.take(), listening.close(PATIENCE), device.cores());
+        if let Some(reason) = trace.traced.lane_errors.first() {
+            Err(anyhow::anyhow!("Metal lane capture failed for {reason}"))?;
+        }
         Ok((outcome, trace))
     }
 

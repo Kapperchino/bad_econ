@@ -29,7 +29,7 @@ use std::sync::Arc;
 /// and the pipeline states it creates are thread-safe.
 #[derive(Debug)]
 pub(crate) struct PipelineBuilder {
-    device: Retained<ProtocolObject<dyn MTLDevice>>,
+    pub(crate) device: Retained<ProtocolObject<dyn MTLDevice>>,
 }
 
 /// Compiles kernels to MSL for one Metal device, and has the device build
@@ -181,10 +181,12 @@ impl PipelineBuilder {
     pub(crate) fn build(
         &self,
         entry: &MslCacheEntry,
+        cached: Option<SourceHash>,
     ) -> Result<MetalCompiledKernel, CompilationError> {
         let cube_dim = entry.cube_dim.into();
         let pipeline = self.create_pipeline(&entry.source, &entry.entrypoint_name, cube_dim)?;
         Ok(MetalCompiledKernel {
+            probe: super::lanes::Probe::retain(entry, cached),
             pipeline,
             cube_dim,
             io: entry.io.clone().map(std::sync::Arc::from),
@@ -193,7 +195,7 @@ impl PipelineBuilder {
     }
 
     /// Creates a compute pipeline from MSL source code.
-    fn create_pipeline(
+    pub(crate) fn create_pipeline(
         &self,
         source: &str,
         entrypoint_name: &str,

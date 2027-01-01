@@ -27,6 +27,7 @@ mod timeline;
 mod totals;
 mod tracker;
 
+pub use bad_econ_timing::LaneCapture;
 pub use builder::{Module, WorldBuilder};
 pub use checkpoint::{Checkpoint, TableRecord};
 pub use day::{DayReport, QuantityTotal};

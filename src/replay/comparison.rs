@@ -1,8 +1,9 @@
 use super::{AuditSchedule, Opening, Priming, Series, Session, Window};
 use crate::{Audits, DEFAULT_WORKGROUP};
 use anyhow::{Context, Result};
+use bad_econ_core::gpu::workload::RowPacking;
 use clap::Args;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     num::NonZeroU32,
     path::{Path, PathBuf},
@@ -37,10 +38,14 @@ pub(crate) struct ComparisonArgs {
     baseline_bin: Option<PathBuf>,
     #[arg(long, requires = "restore", conflicts_with_all = ["warmup", "save_start"])]
     candidate_bin: Option<PathBuf>,
+    #[arg(long, conflicts_with_all=["baseline_bin","candidate_bin","candidate_workgroup","candidate_audit_every"],help="Compare the largest eligible count filter against ordinary row order at the baseline width and audit cadence")]
+    tune_packing: bool,
 }
 
 #[derive(Serialize)]
 struct Comparison {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    packing: Option<Packing>,
     median_speedup: f64,
     mean_speedup: f64,
     reserved_bytes_delta: i128,
@@ -49,6 +54,73 @@ struct Comparison {
     candidate_bin: PathBuf,
     baseline: Series,
     candidate: Series,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+enum Choice {
+    Original,
+    ByCount,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Packing {
+    system: String,
+    selected: Choice,
+}
+
+impl Packing {
+    fn decide(system: &str, comparison: &Comparison) -> Self {
+        let control = &comparison.baseline.trials;
+        let grouped = &comparison.candidate.trials;
+        let elapsed =
+            |trial: &super::Trial| trial.daily.iter().map(|day| day.milliseconds).sum::<f64>();
+        let consistent = control.len() >= 2
+            && control.len() == grouped.len()
+            && control
+                .iter()
+                .zip(grouped)
+                .all(|(a, b)| elapsed(b) < elapsed(a));
+        let selected = match consistent
+            && comparison.median_speedup >= 1.01
+            && comparison.mean_speedup >= 1.01
+        {
+            true => Choice::ByCount,
+            false => Choice::Original,
+        };
+        Self {
+            system: system.into(),
+            selected,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Saved {
+    baseline: Series,
+    packing: Option<Packing>,
+}
+
+pub(super) fn packing(
+    diagnostics: &bad_econ::cli::Diagnostics,
+    id: u64,
+    start: &super::Start,
+    width: u32,
+) -> Result<RowPacking> {
+    let saved: Saved = diagnostics.read(id, crate::Data::Comparison)?;
+    let advice = saved
+        .packing
+        .context("comparison did not tune row packing")?;
+    (saved.baseline.start == *start && saved.baseline.workgroup == width)
+        .then_some(())
+        .context("packing plan requires the same device, starting state and workgroup size")?;
+    eprintln!(
+        "Using {:?} for {} from DuckDB run {id}",
+        advice.selected, advice.system
+    );
+    Ok(match advice.selected {
+        Choice::Original => RowPacking::Ordered,
+        Choice::ByCount => RowPacking::by_count(&[advice.system]),
+    })
 }
 
 impl ComparisonArgs {
@@ -113,9 +185,26 @@ impl ComparisonArgs {
     }
 
     fn local(&self, baseline: Window, candidate: Window) -> Result<Comparison> {
-        let session = Session::open(&self.opening, baseline.workgroup, baseline.audits)?;
-        let before = session.trial(baseline)?;
-        let after = session.trial(candidate)?;
+        let session = Session::open(&self.opening, baseline.workgroup, baseline.audits, &[])?;
+        let discovery = match self.tune_packing {
+            true => RowPacking::discover(),
+            false => RowPacking::Ordered,
+        };
+        let before = session.trial_with(baseline, &discovery)?;
+        let rule = self
+            .tune_packing
+            .then(|| {
+                discovery
+                    .largest()
+                    .context("no eligible count filter in the measured window")
+            })
+            .transpose()?;
+        let order = rule.map_or(RowPacking::Ordered, |name| {
+            eprintln!("Testing count-based packing for {name}");
+            RowPacking::by_count(&[name.into()])
+        });
+        let measure = || session.trial_with(candidate, &order);
+        let after = measure()?;
         before.matches(&after, AuditSchedule::Varying)?;
         let mut a = Vec::new();
         let mut b = Vec::new();
@@ -123,10 +212,10 @@ impl ComparisonArgs {
             match round % 2 {
                 0 => {
                     a.push(session.trial(baseline)?);
-                    b.push(session.trial(candidate)?);
+                    b.push(measure()?);
                 }
                 _ => {
-                    b.push(session.trial(candidate)?);
+                    b.push(measure()?);
                     a.push(session.trial(baseline)?);
                 }
             }
@@ -135,7 +224,7 @@ impl ComparisonArgs {
             a.first().context("no baseline measurements")?,
             AuditSchedule::Fixed,
         )?;
-        self.compare(
+        let mut report = self.compare(
             Series::new(
                 session.start.clone(),
                 baseline.workgroup,
@@ -143,7 +232,9 @@ impl ComparisonArgs {
                 a,
             ),
             Series::new(session.start, candidate.workgroup, Priming::Primed, b),
-        )
+        )?;
+        report.packing = rule.map(|name| Packing::decide(name, &report));
+        Ok(report)
     }
 
     fn compare(&self, baseline: Series, candidate: Series) -> Result<Comparison> {
@@ -161,6 +252,7 @@ impl ComparisonArgs {
             .try_for_each(|trial| trial.matches(first, AuditSchedule::Varying))?;
         let current = std::env::current_exe()?;
         Ok(Comparison {
+            packing: None,
             median_speedup: baseline.median_day_ms / candidate.median_day_ms,
             mean_speedup: baseline.mean_day_ms / candidate.mean_day_ms,
             reserved_bytes_delta: i128::from(candidate.peak_reserved_bytes)
@@ -189,12 +281,16 @@ impl ComparisonArgs {
             self.candidate_audit_every,
             self.baseline_audit_every,
         ) {
-            (None, None, None, None) => 128,
+            (None, None, None, None) if !self.tune_packing => 128,
             _ => baseline.workgroup,
         };
         let candidate = Window {
             audits: Audits {
-                audit_every: self.candidate_audit_every,
+                audit_every: if self.tune_packing {
+                    self.baseline_audit_every
+                } else {
+                    self.candidate_audit_every
+                },
             },
             workgroup: self.candidate_workgroup.unwrap_or(width),
             ..baseline
@@ -213,6 +309,9 @@ impl ComparisonArgs {
             "Matching states and phase counts. Median {:.2} ms to {:.2} ms ({:.3}x).",
             report.baseline.median_day_ms, report.candidate.median_day_ms, report.median_speedup
         );
+        if let Some(guide) = &report.packing {
+            eprintln!("Selected {:?} for {}", guide.selected, guide.system);
+        }
         self.diagnostics.record(crate::Data::Comparison, &report)
     }
 }

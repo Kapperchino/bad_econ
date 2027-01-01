@@ -135,3 +135,10 @@ pub(super) fn group(steps: &mut [Step], sources: &Sources<'_>) {
         }
     }
 }
+
+pub(super) fn small(queries: &[Query], sources: &Sources<'_>) -> Option<u32> {
+    let source = &queries.first()?.chain.source;
+    matches!(source, Source::Range { .. }).then_some(())?;
+    let count = crate::model::ir::execution::bound(source)?;
+    (count <= 4 && queries.iter().all(|query| plain(query, sources))).then_some(count)
+}

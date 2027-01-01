@@ -95,3 +95,21 @@ SELECT run_id, elapsed_ns, busy_ns,
     coalesce(overlap_ns,0) AS concurrent_ns,
     busy_ns - single_pass_ns - shared_pass_ns - concurrent_ns AS bridged_ns, idle_ns
 FROM profiles LEFT JOIN totals USING(run_id);
+
+CREATE TABLE IF NOT EXISTS gpu_lanes (
+    run_id BIGINT, tag UBIGINT, system VARCHAR, location VARCHAR, shader VARCHAR,
+    width UBIGINT, line UBIGINT, lines UBIGINT, kind VARCHAR, logs UBIGINT,
+    active UBIGINT, visits UBIGINT
+);
+INSERT INTO gpu_lanes
+SELECT run_id, unnest(json_transform_strict(payload->'lanes',
+    '[{"tag":"UBIGINT","system":"VARCHAR","location":"VARCHAR","shader":"VARCHAR",
+       "width":"UBIGINT","line":"UBIGINT","lines":"UBIGINT","kind":"VARCHAR",
+       "logs":"UBIGINT","active":"UBIGINT","visits":"UBIGINT"}]'), recursive:=true)
+FROM incoming;
+
+CREATE OR REPLACE VIEW gpu_lane_sites AS
+SELECT run_id, system, shader, line, kind, lines, logs, width, count(*) AS launches,
+       sum(active) AS lane_visits, sum(visits) AS group_visits,
+       100.0 * sum(active) / nullif(sum(visits * width), 0) AS active_percent
+FROM gpu_lanes GROUP BY ALL;

@@ -1099,16 +1099,33 @@ impl Compiler<'_> {
                 }
                 _ => None,
             };
+            let short = match plan {
+                Plan::Serial => packing::small(pending, &self.sources),
+                _ => None,
+            };
+            if let Some(count) = short {
+                self.sources
+                    .spaces
+                    .decisions
+                    .push(format!("expanded {count} entries for {}", first.result));
+            }
             let scan = Scan::compile(pending, self.inputs, &self.sources, sample)?;
             let first = &pending[0];
             let iter = first.chain.traversal();
-            result.extend(self.expand(plan, read, scan, iter)?.stmts);
+            result.extend(self.expand(plan, read, scan, iter, short)?.stmts);
             pending.clear();
         }
         Ok(())
     }
 
-    fn expand(&mut self, plan: Plan, read: Read, scan: Scan, iter: Traversal<'_>) -> Result<Block> {
+    fn expand(
+        &mut self,
+        plan: Plan,
+        read: Read,
+        scan: Scan,
+        iter: Traversal<'_>,
+        short: Option<u32>,
+    ) -> Result<Block> {
         let Read {
             other,
             present,
@@ -1187,6 +1204,16 @@ impl Compiler<'_> {
                 }
                 let rounds = ordered::expand(ordered, self.inputs, &element, &update);
                 quote! { let __query_count = #count; #rounds }
+            }
+            Traversal::Independent if let Some(length) = short => {
+                let entries = (0..length).map(|pos| {
+                    quote!({
+                        let __query_pos = #pos;
+                        let __query_index = #index;
+                        #body
+                    })
+                });
+                quote!(#(#entries)*)
             }
             traversal => {
                 let positions = match traversal {

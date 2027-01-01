@@ -2,6 +2,7 @@ pub(crate) mod artifact;
 pub(crate) mod capture;
 pub mod context;
 pub(crate) mod driver;
+mod lanes;
 pub(crate) mod pipelines;
 pub mod server;
 pub(crate) mod shelf;
