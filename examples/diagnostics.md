@@ -108,6 +108,7 @@ Use the same source profile to inspect backend rewrites with `SELECT * FROM comp
 | `constant_from_bounds`, `redundant_operation` | The range proves the result is a constant or one of the inputs. |
 | `reused_quotient` | A preceding division by a known nonzero divisor supplies the quotient for a remainder. |
 | `record_projection` | A field read can use the value passed to its constructor. |
+| `unchanged_local_store` | A thread would have stored an unchanged value back into the same element of a private array. |
 | `commuted_integer_expression` | Reversing the operands of a commutative integer operation finds an existing result. |
 | `common_branch_integer` | Both arms share an unsigned expression moved before the branch. |
 | `branch_and_continuation_integer` | An expression needed in a branch and later in its parent block moves before the branch. |

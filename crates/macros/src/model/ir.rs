@@ -375,10 +375,10 @@ impl<'a> Value<'a> {
 
     pub fn peak_words(&self) -> usize {
         let mut retained = 0;
-        let mut peak = 1 + usize::from(self.scalar.wide());
+        let mut peak = self.scalar.words();
         for child in &self.inputs {
             peak = peak.max(retained + child.peak_words());
-            retained += 1 + usize::from(child.scalar.wide());
+            retained += child.scalar.words();
         }
         peak
     }
@@ -406,7 +406,7 @@ impl<'a> Value<'a> {
         self.closed_over(&BTreeSet::new())
     }
 
-    fn closed_over(&self, bindings: &BTreeSet<Ident>) -> bool {
+    pub(in crate::model) fn closed_over(&self, bindings: &BTreeSet<Ident>) -> bool {
         match self.op {
             Op::Name(name) => bindings.contains(name),
             Op::Literal | Op::Load(_) => true,

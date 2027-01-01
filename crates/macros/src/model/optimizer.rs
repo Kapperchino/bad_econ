@@ -7,6 +7,8 @@ mod group;
 pub(super) use group::Group;
 mod layout;
 pub(super) use layout::Layout;
+mod projection;
+pub(super) use projection::project;
 mod scalar;
 mod shared;
 pub(super) use graph::{Graph, Total};
@@ -456,6 +458,7 @@ impl Optimizer {
 
 #[derive(Default)]
 struct StageCost {
+    statements: usize,
     work: usize,
     columns: BTreeMap<Ident, usize>,
     peak: usize,
@@ -463,6 +466,7 @@ struct StageCost {
 
 impl StageCost {
     fn add(&mut self, next: &Self) {
+        self.statements += next.statements;
         self.work += next.work;
         self.columns.extend(next.columns.clone());
         self.peak = self.peak.max(next.peak);
@@ -487,37 +491,49 @@ impl Optimizer {
     fn stage_costs(&self, method: &ImplItemFn, owner: &Type) -> Option<Vec<StageCost>> {
         (method.block.stmts.len() > 1).then_some(())?;
         let mut total = StageCost::default();
-        let costs = self
-            .derivation(method, owner)?
-            .program
-            .steps
-            .into_iter()
-            .map(|step| {
-                let Store::Column(output) = step.target else {
-                    None?
-                };
-                let rhs = step.value?;
-                rhs.closed().then_some(())?;
-                let columns = rhs
-                    .columns()
-                    .into_iter()
-                    .chain([output.clone()])
-                    .map(|field| {
-                        let width = 1 + usize::from(
-                            self.symbols.fields.get(&field).is_some_and(|ty| ty.wide()),
-                        );
-                        (field, width)
-                    })
-                    .collect();
-                let cost = StageCost {
-                    work: 3 + rhs.cost,
-                    columns,
-                    peak: rhs.peak_words(),
-                };
-                total.add(&cost);
-                Some(cost)
-            })
-            .collect::<Option<Vec<_>>>()?;
+        let steps = self.derivation(method, owner)?.program.steps;
+        let mut last = BTreeMap::new();
+        for (at, step) in steps.iter().enumerate() {
+            step.value.as_ref()?.walk(&mut |value| {
+                if let super::ir::Op::Name(name) = value.op {
+                    last.insert(name.clone(), at);
+                }
+            });
+        }
+        let mut defined = BTreeSet::new();
+        let mut live = BTreeMap::new();
+        let mut costs = Vec::new();
+        let mut chunk = StageCost::default();
+        for (at, step) in steps.into_iter().enumerate() {
+            let rhs = step.value?;
+            rhs.closed_over(&defined).then_some(())?;
+            let retained = live.values().sum::<usize>();
+            chunk.peak = chunk.peak.max(retained + rhs.peak_words());
+            chunk.work += rhs.cost;
+            chunk.statements += 1;
+            let mut columns = rhs.columns();
+            match step.target {
+                Store::Column(name) => {
+                    chunk.work += 3;
+                    columns.insert(name.clone());
+                }
+                Store::Local(name) => {
+                    defined.insert(name.clone()).then_some(())?;
+                    live.insert(name.clone(), rhs.scalar.words());
+                }
+                _ => None?,
+            }
+            for field in columns {
+                let width = self.symbols.fields.get(&field).copied()?.words();
+                chunk.columns.insert(field, width);
+            }
+            live.retain(|name, _| last.get(name).is_some_and(|end| *end > at));
+            if live.is_empty() && matches!(step.target, Store::Column(_)) {
+                total.add(&chunk);
+                costs.push(std::mem::take(&mut chunk));
+            }
+        }
+        (chunk.statements == 0 && costs.len() > 1).then_some(())?;
         (total.work > 48 || total.pressure() > 24).then_some(costs)
     }
 
@@ -613,17 +629,18 @@ impl Optimizer {
                 {
                     let mut stage = StageCost::default();
                     let mut groups = vec![Vec::new()];
-                    for (stmt, cost) in std::mem::take(&mut method.block.stmts)
-                        .into_iter()
-                        .zip(costs)
-                    {
+                    let mut statements = std::mem::take(&mut method.block.stmts).into_iter();
+                    for cost in costs {
                         if stage.work > 0
                             && (stage.work + cost.work > STAGE_BUDGET || stage.crowded(&cost))
                         {
                             groups.push(Vec::new());
                             stage = StageCost::default();
                         }
-                        groups.last_mut().expect("first stage").push(stmt);
+                        groups
+                            .last_mut()
+                            .expect("first stage")
+                            .extend(statements.by_ref().take(cost.statements));
                         stage.add(&cost);
                     }
                     for (at, group) in groups.into_iter().enumerate() {

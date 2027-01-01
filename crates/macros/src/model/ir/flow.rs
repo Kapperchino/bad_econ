@@ -12,7 +12,7 @@ use syn::{Block, Expr, Result, ReturnType, Signature, Type, parse_quote};
 use types::Data;
 pub(in crate::model) use types::Types;
 
-pub(super) fn unused(body: &Block, candidates: &BTreeSet<usize>) -> BTreeSet<usize> {
+pub(in crate::model) fn unused(body: &Block, candidates: &BTreeSet<usize>) -> BTreeSet<usize> {
     match candidates.is_empty() {
         true => BTreeSet::new(),
         false => Lower::new(&Types::default()).unused(body, candidates),

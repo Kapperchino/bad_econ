@@ -481,6 +481,7 @@ fn inline(arguments: TokenStream, module: ItemMod) -> Result<TokenStream> {
     match module.content {
         Some((_, mut items)) if arguments.is_empty() => {
             events::expand(&mut items)?;
+            optimizer::project(&mut items);
             query::infer(&mut items)?;
             model.changes = changes::Changes::collect(&mut items)?;
             model.keys = materialize::Keys::collect(&mut items)?;

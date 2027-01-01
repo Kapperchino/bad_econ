@@ -136,7 +136,7 @@ impl<'a> Visit<'a> for Shadows {
 }
 
 impl Functions {
-    pub fn collect(items: &[Item]) -> Self {
+    pub fn shadowed(items: &[Item]) -> BTreeSet<Ident> {
         let mut shadows = Shadows::default();
         for item in items {
             match item {
@@ -144,11 +144,16 @@ impl Functions {
                 _ => shadows.visit_item(item),
             }
         }
+        shadows.0
+    }
+
+    pub fn collect(items: &[Item]) -> Self {
+        let shadows = Self::shadowed(items);
         let functions = items.iter().filter_map(|item| match item {
             Item::Fn(f)
                 if f.sig.generics.params.is_empty()
                     && f.attrs.iter().all(|attr| attr.path().is_ident("doc"))
-                    && !shadows.0.contains(&f.sig.ident) =>
+                    && !shadows.contains(&f.sig.ident) =>
             {
                 Some(f)
             }

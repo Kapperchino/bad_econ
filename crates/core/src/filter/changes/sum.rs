@@ -36,7 +36,7 @@ impl SystemParam for RunningSum {
 #[cube]
 impl RunningSum {
     pub fn count(words: &Words, row: u32) -> u32 {
-        words.get(row * 3)
+        words.get(row)
     }
 
     pub fn total(words: &Words, row: u32, faults: &mut Faults) -> u64 {
@@ -60,6 +60,13 @@ pub(super) struct Contributions {
     width: u32,
 }
 
+#[derive(CubeType)]
+pub(super) struct GroupChanges {
+    pub previous: u32,
+    pub removed: bool,
+    pub changed: bool,
+}
+
 #[cube]
 impl Contributions {
     fn value(&self, table: &Words, row: u32) -> u64 {
@@ -74,40 +81,66 @@ impl Contributions {
         amount
     }
 
-    fn remember(&self, at: u32, amount: u64) {
-        self.cache[at as usize].store(u32::cast_from(amount));
-        self.cache[(at + 1) as usize].store(u32::cast_from(amount >> 32));
+    fn remember(&self, row: u32, owner: u32, amount: u64) {
+        let at = self.previous + row * comptime!(self.width + 1);
+        let group = select(amount == 0, u32::MAX, owner);
+        self.cache[at as usize].store(group);
+        if comptime!(self.width > 0) {
+            self.cache[(at + 1) as usize].store(u32::cast_from(amount));
+        }
+        if comptime!(self.width == 2) {
+            self.cache[(at + 2) as usize].store(u32::cast_from(amount >> 32));
+        }
+    }
+
+    fn remembered(&self, at: u32, owner: u32) -> u64 {
+        match comptime!(self.width) {
+            0 => select(owner == u32::MAX, 0u64, 1u64),
+            1 => u64::cast_from(self.cache[(at + 1) as usize].load()),
+            _ => {
+                u64::cast_from(self.cache[(at + 1) as usize].load())
+                    | (u64::cast_from(self.cache[(at + 2) as usize].load()) << 32)
+            }
+        }
     }
 
     fn apply(&self, owner: u32, before: u64, after: u64) {
-        let difference = after - before;
-        add_limbs(
-            &self.cache,
-            owner * 3,
-            u32::cast_from(difference),
-            u32::cast_from(difference >> 32),
-            select(after < before, u32::MAX, 0u32),
-        );
+        if comptime!(self.width == 0) {
+            self.cache[owner as usize].fetch_add(u32::cast_from(after) - u32::cast_from(before));
+        } else {
+            let difference = after - before;
+            add_limbs(
+                &self.cache,
+                owner * 3,
+                u32::cast_from(difference),
+                u32::cast_from(difference >> 32),
+                select(after < before, u32::MAX, 0u32),
+            );
+        }
     }
 
-    pub(super) fn update(&self, table: &Words, row: u32, owner: u32, owners: u32) -> u32 {
-        let at = self.previous + 3 * row;
-        let prior = self.cache[(at + 2) as usize].load();
-        let old = u64::cast_from(self.cache[at as usize].load())
-            | (u64::cast_from(self.cache[(at + 1) as usize].load()) << 32);
+    pub(super) fn update(&self, table: &Words, row: u32, owner: u32, owners: u32) -> GroupChanges {
+        let at = self.previous + row * comptime!(self.width + 1);
+        let prior = self.cache[at as usize].load();
+        let old = self.remembered(at, prior);
         let amount = self.value(table, row);
-        if owner != prior && prior < owners {
+        let removed = owner != prior && prior < owners && old != 0;
+        if removed {
             self.apply(prior, old, 0u64);
         }
         let before = select(prior == owner, old, 0u64);
-        if owner < owners && amount != before {
+        let changed = owner < owners && amount != before;
+        if changed {
             self.apply(owner, before, amount);
         }
-        if owner != prior || amount != old {
-            self.remember(at, amount);
-            self.cache[(at + 2) as usize].store(owner);
+        if amount != old || (amount != 0 && owner != prior) {
+            self.remember(row, owner, amount);
         }
-        prior
+        GroupChanges {
+            previous: prior,
+            removed,
+            changed,
+        }
     }
 }
 
@@ -127,18 +160,18 @@ fn remember_totals(input: Config<Opening>, members: Members) {
     let row = members.item;
     if row < data.rows {
         let amount = data.contributions.value(&data.source, row);
-        let at = data.contributions.previous + row * 3;
-        data.contributions.remember(at, amount);
-        data.contributions.cache[(at + 2) as usize]
-            .store(data.source.get(data.contributions.owner + row));
+        let owner = data.source.get(data.contributions.owner + row);
+        data.contributions.remember(row, owner, amount);
     }
     if row < data.owners {
-        let total = match comptime!(data.contributions.width) {
-            0 => u64::cast_from(data.output.get(data.start + row)),
-            _ => data.output.wide(data.start + row * 2),
-        };
-        data.contributions.remember(row * 3, total);
-        data.contributions.cache[(row * 3 + 2) as usize].store(0u32);
+        if comptime!(data.contributions.width == 0) {
+            data.contributions.cache[row as usize].store(data.output.get(data.start + row));
+        } else {
+            let total = data.output.wide(data.start + row * 2);
+            data.contributions.cache[(row * 3) as usize].store(u32::cast_from(total));
+            data.contributions.cache[(row * 3 + 1) as usize].store(u32::cast_from(total >> 32));
+            data.contributions.cache[(row * 3 + 2) as usize].store(0u32);
+        }
     }
 }
 
@@ -151,6 +184,25 @@ pub(super) struct Sum {
 }
 
 impl Sum {
+    fn width(&self, world: &World) -> u32 {
+        self.value.map_or(0, |value| {
+            world.table(self.owner.table).layout.span(value).words
+        })
+    }
+
+    fn totals(&self, world: &World) -> usize {
+        let groups = world.table(self.output.table).rows;
+        match self.value {
+            None => groups,
+            Some(_) => groups * 3,
+        }
+    }
+
+    fn words(&self, world: &World) -> usize {
+        let rows = world.table(self.owner.table).rows;
+        self.totals(world) + rows * (1 + self.width(world) as usize)
+    }
+
     pub fn worthwhile(&self, world: &World) -> bool {
         let owners = world.table(self.output.table);
         let source = world.table(self.owner.table);
@@ -177,7 +229,8 @@ impl Sum {
             .all(|column| world.tables.partition(column).is_none())
             && source.rows / owners.rows >= world.device.workgroup() as usize
             && owners.layout.span(self.output).words == 1 + u32::from(self.value.is_some())
-            && (source.rows + owners.rows) * 3 <= u32::MAX as usize
+            && self.width(world) <= 2
+            && self.words(world) <= u32::MAX as usize
     }
 
     fn log(&self, filter: &FilterTouch, world: &World) -> std::sync::Arc<Log> {
@@ -201,7 +254,7 @@ impl Sum {
                 .get_or_insert_with(|| {
                     let source = world.table(self.owner.table);
                     let owners = world.table(self.output.table);
-                    let cache = world.device.empty((source.rows + owners.rows) * 3);
+                    let cache = world.device.empty(self.words(world));
                     dispatch(
                         &world.device,
                         remember_totals,
@@ -231,8 +284,8 @@ impl Sum {
             predicate: self
                 .predicate
                 .map_or(u32::MAX, |flag| table.strip(flag, 0).start as u32),
-            previous: world.table(self.output.table).rows as u32 * 3,
-            width: self.value.map_or(0, |value| table.layout.span(value).words),
+            previous: self.totals(world) as u32,
+            width: self.width(world),
         }
     }
 

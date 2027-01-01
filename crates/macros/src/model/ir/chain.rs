@@ -46,6 +46,7 @@ pub(in crate::model) enum Reduction {
     Find,
     Last,
     Minimum,
+    BoundedMinimum(Box<Expr>),
     Maximum,
     Sum,
     WideSum,
@@ -934,6 +935,11 @@ impl Chain {
                 }
                 _ => Err(Error::new_spanned(terminal, "sum supports u32 or u64"))?,
             },
+            ("min_by_bounded", 2, None) if grouping.is_none() => {
+                let lower = expression(&terminal.args[0], storage)?;
+                value = Some(expression(&terminal.args[1], storage)?);
+                Reduction::BoundedMinimum(Box::new(lower))
+            }
             ("min", 0, Some(_)) => Reduction::Minimum,
             ("max", 0, Some(_)) => Reduction::Maximum,
             (

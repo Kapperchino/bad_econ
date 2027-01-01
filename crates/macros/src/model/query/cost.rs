@@ -26,6 +26,7 @@ pub(super) fn runtime(query: &Query, sources: &Sources<'_>) -> Option<TokenStrea
         | Reduction::Accumulate(_)
         | Reduction::Sum
         | Reduction::WideSum
+        | Reduction::BoundedMinimum(_)
         | Reduction::Minimum
         | Reduction::Maximum => match query.chain.filtered() {
             true => quote!(Filtered),

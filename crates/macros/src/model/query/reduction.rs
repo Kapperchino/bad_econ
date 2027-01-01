@@ -310,20 +310,30 @@ impl Fold {
                         update: quote!(if #value { #index = __query_index; __pull = false; }),
                         finish: quote!(let #result = #engine::first(&#group, #index);),
                     },
-                    Reduction::Minimum | Reduction::Maximum => {
+                    Reduction::Minimum | Reduction::BoundedMinimum(_) | Reduction::Maximum => {
                         let (empty, comparison) = match chain.reduction {
                             Reduction::Maximum => (quote!(0u32), quote!(>)),
                             _ => (quote!(const { u32::MAX }), quote!(<)),
                         };
-                        Self {
-                            begin: quote!(let mut #state = #empty; let mut #index = const { u32::MAX };),
-                            update: quote! {
-                                let __candidate: u32 = #value;
-                                if #index == u32::MAX || __candidate #comparison #state {
-                                    #state = __candidate;
-                                    #index = __query_index;
+                        let consider = quote! {
+                            let __candidate: u32 = #value;
+                            if #index == u32::MAX || __candidate #comparison #state {
+                                #state = __candidate;
+                                #index = __query_index;
+                            }
+                        };
+                        let update = match &chain.reduction {
+                            Reduction::BoundedMinimum(lower) => quote! {
+                                let __bound: u32 = #lower;
+                                if #index == u32::MAX || __bound < #state {
+                                    #consider
                                 }
                             },
+                            _ => consider,
+                        };
+                        Self {
+                            begin: quote!(let mut #state = #empty; let mut #index = const { u32::MAX };),
+                            update,
                             finish: quote!(let #result = #engine::best(&#group, #state, #index, #order);),
                         }
                     }

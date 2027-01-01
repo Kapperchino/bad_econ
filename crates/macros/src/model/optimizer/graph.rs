@@ -198,6 +198,12 @@ impl Inputs<'_> {
                 .skip(1)
                 .try_for_each(|arg| self.read(arg)),
             Op::Name(id) if !self.slices.contains_key(id) => Some(()),
+            Op::Branch | Op::Block => {
+                let mut grouped = false;
+                value.walk(&mut |part| grouped |= matches!(part.op, Op::Call(Call::Iterator)));
+                (!grouped).then_some(())?;
+                value.inputs.iter().try_for_each(|input| self.read(input))
+            }
             Op::Group | Op::Cast | Op::Unary | Op::Binary(_) => {
                 value.inputs.iter().try_for_each(|input| self.read(input))
             }

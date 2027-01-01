@@ -204,7 +204,10 @@ impl Query {
             .iter()
             .map(|expr| Filter::analyze(expr, &mut reads))
             .collect::<Result<Vec<_>>>()?;
-        let mut body_cost = 0usize;
+        let mut body_cost = match &chain.reduction {
+            Reduction::BoundedMinimum(lower) => reads.inspect(lower)?,
+            _ => 0usize,
+        };
         for adapter in &chain.adapters {
             body_cost = body_cost.saturating_add(reads.adapter(adapter)?);
         }
@@ -253,7 +256,14 @@ impl Query {
     fn live_words(&self) -> usize {
         match (&self.chain.reduction, &self.chain.grouping) {
             (_, Some(_)) | (Reduction::Ranked { .. }, _) => 8,
-            (Reduction::WideSum | Reduction::Sum | Reduction::Minimum | Reduction::Maximum, _) => 2,
+            (
+                Reduction::WideSum
+                | Reduction::Sum
+                | Reduction::Minimum
+                | Reduction::BoundedMinimum(_)
+                | Reduction::Maximum,
+                _,
+            ) => 2,
             _ => 1,
         }
     }

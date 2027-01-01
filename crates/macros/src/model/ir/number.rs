@@ -27,6 +27,10 @@ impl Scalar {
         matches!(self, Self::Integer(n) if n.width()==Width::Wide)
     }
 
+    pub fn words(self) -> usize {
+        1 + usize::from(self.wide() || self == Self::Unknown)
+    }
+
     pub fn compact(self) -> bool {
         matches!(self, Self::Integer(n) if n.width()==Width::Wide && n.fits_word())
     }

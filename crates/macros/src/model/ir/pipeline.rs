@@ -21,8 +21,8 @@ impl Method {
             | "group_by" | "partition" | "candidates" => Self::Adapter,
             "scan" | "allocate" | "distribute" | "or_else" => Self::Ordered,
             "count" | "sum" | "min" | "max" | "any" | "all" | "first" | "last" | "nth" | "find"
-            | "min_by" | "max_by" | "min_by_key" | "max_by_key" | "sorted_by" | "top_k_by"
-            | "bottom_k_by" | "distinct_by" => Self::Terminal,
+            | "min_by" | "min_by_bounded" | "max_by" | "min_by_key" | "max_by_key"
+            | "sorted_by" | "top_k_by" | "bottom_k_by" | "distinct_by" => Self::Terminal,
             "next" | "for_each" | "reduce" | "fold" | "collect" => Self::Consumer,
             _ => Self::Other,
         }

@@ -7,6 +7,7 @@
 //! multi-block regions. The logic isn't complex enough to handle them properly.
 
 mod motion;
+mod stores;
 pub use motion::StructuredMotion;
 
 use alloc::string::{String, ToString};
@@ -61,6 +62,7 @@ impl Hash for ExpressionKey {
     }
 }
 
+static UNCHANGED_STORES: AtomicUsize = AtomicUsize::new(0);
 static COMMUTED: AtomicUsize = AtomicUsize::new(0);
 
 impl ExpressionKey {
@@ -130,11 +132,17 @@ pub struct SimpleCSEPass {
 }
 
 impl SimpleCSEPass {
-    pub fn counts() -> [(&'static str, usize); 1] {
-        [(
-            "commuted_integer_expression",
-            COMMUTED.load(Ordering::Relaxed),
-        )]
+    pub fn counts() -> [(&'static str, usize); 2] {
+        [
+            (
+                "commuted_integer_expression",
+                COMMUTED.load(Ordering::Relaxed),
+            ),
+            (
+                "unchanged_local_store",
+                UNCHANGED_STORES.load(Ordering::Relaxed),
+            ),
+        ]
     }
 
     /// Run without `MemorySSA`, should be used before [`Mem2Reg`](crate::passes::mem2reg::Mem2RegPass)
@@ -170,6 +178,11 @@ impl Pass for SimpleCSEPass {
         if self.with_memory_ssa {
             let mut memory_ssa = default_memory_ssa(ctx, op, analyses)?;
             res.ir_changed |= cse_op(ctx, op, &mut rewriter, &mut expressions, &mut memory_ssa)?;
+            let removed = stores::eliminate(ctx, op, &mut rewriter);
+            if removed > 0 {
+                UNCHANGED_STORES.fetch_add(removed, Ordering::Relaxed);
+                res.ir_changed |= IRStatus::Changed;
+            }
         } else {
             let mut memory_ssa = MemorySSA::empty(op);
             res.ir_changed |= cse_op(ctx, op, &mut rewriter, &mut expressions, &mut memory_ssa)?;

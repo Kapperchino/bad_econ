@@ -66,6 +66,18 @@ fn allocate(words: &AtomicWords, count: u32, span: u32, population: u32) -> u32 
     start
 }
 
+#[cube]
+fn row_bit(row: u32) -> u32 {
+    1u32 << (row & 31u32)
+}
+
+#[cube]
+fn admit(words: &AtomicWords, base: u32, row: u32) -> bool {
+    let bit = row_bit(row);
+    let prior = words[(base + (row >> 5u32)) as usize].fetch_or(bit);
+    prior & bit == 0
+}
+
 #[derive(CubeType)]
 pub struct Notify<C: 'static, S: 'static> {
     entries: Entries,
@@ -82,6 +94,13 @@ impl<C: 'static, S: 'static> Notify<C, S> {
 
 #[cube]
 impl Entries {
+    fn record_row(&self, row: u32) {
+        if admit(&self.words, 4u32, row) {
+            let at = allocate(&self.words, 1u32, self.span, 0u32);
+            self.words[(at + ceildiv(self.rows, 32u32) + 4) as usize].store(row);
+        }
+    }
+
     fn mark(&self, row: u32) {
         match comptime!(self.record) {
             Record::Blocks(count) => {
@@ -90,11 +109,7 @@ impl Entries {
             }
             Record::Rows => {
                 if row < self.rows {
-                    let previous = self.words[(row + 4) as usize].fetch_or(1u32);
-                    if previous == 0 {
-                        let at = allocate(&self.words, 1u32, self.span, 0u32);
-                        self.words[(at + self.rows + 4) as usize].store(row);
-                    }
+                    self.record_row(row);
                 }
             }
         }
@@ -223,13 +238,25 @@ impl Log {
             .filter(|_| self.record == Record::Blocks(blocks))
     }
 
+    fn header(&self) -> usize {
+        match self.record {
+            Record::Rows => 4 + self.rows.div_ceil(32),
+            Record::Blocks(count) => count as usize,
+        }
+    }
+
+    fn clear(&self, world: &World, words: &Buffer) {
+        world.device.clear(&word_slice(words, 0, self.header()));
+    }
+
     fn words(&self, world: &World) -> &Buffer {
         self.words.get_or_init(|| {
-            let words = world.device.empty(match self.record {
-                Record::Rows => 4 + 2 * self.rows,
-                Record::Blocks(count) => count as usize,
-            });
-            world.device.clear(&words);
+            let entries = match self.record {
+                Record::Rows => self.rows,
+                Record::Blocks(_) => 0,
+            };
+            let words = world.device.empty(self.header() + entries);
+            self.clear(world, &words);
             words
         })
     }
@@ -270,7 +297,7 @@ impl Destination {
     fn append(&mut self, row: u32) {
         #[comptime]
         let fresh = match &self.flags {
-            ComptimeOption::Some(flags) => flags[row as usize].fetch_or(1u32) == 0,
+            ComptimeOption::Some(flags) => admit(flags, 0u32, row),
             ComptimeOption::None => true,
         };
         if fresh {
@@ -307,15 +334,19 @@ impl Destination {
         #[comptime]
         match &owners.contributions {
             ComptimeOption::Some(sum) => {
-                let prior = sum.update(&owners.table, row, target, owners.rows);
-                if prior != target && prior < owners.rows {
-                    self.append(prior);
+                let change = sum.update(&owners.table, row, target, owners.rows);
+                if change.removed {
+                    self.append(change.previous);
+                }
+                if change.changed {
+                    self.append(target);
                 }
             }
-            ComptimeOption::None => (),
-        }
-        if target < owners.rows {
-            self.append(target);
+            ComptimeOption::None => {
+                if target < owners.rows {
+                    self.append(target);
+                }
+            }
         }
     }
 }
@@ -323,7 +354,7 @@ impl Destination {
 #[derive(CubeType, CubeLaunch)]
 struct Propagation {
     owners: ComptimeOption<Owners>,
-    source: Words,
+    source: AtomicWords,
     output: Destination,
     links: ComptimeOption<IndexInput>,
     previous: ComptimeOption<Words>,
@@ -337,15 +368,16 @@ fn propagate(input: Config<Propagation>, members: Members) {
     #[comptime]
     let count = match &input.previous {
         ComptimeOption::Some(previous) => previous.get(0),
-        ComptimeOption::None => input.source.get(0),
+        ComptimeOption::None => input.source[0].load(),
     };
     if at < count {
         #[comptime]
         let row = match &input.previous {
-            ComptimeOption::Some(_) => input.source.get(at),
+            ComptimeOption::Some(_) => input.source[at as usize].load(),
             ComptimeOption::None => {
-                let row = input.source.get(4 + input.rows + at);
-                input.source.set(4 + row, 0);
+                let start = 4u32 + ceildiv(input.rows, 32u32);
+                let row = input.source[(start + at) as usize].load();
+                input.source[(4u32 + (row >> 5u32)) as usize].fetch_and(!row_bit(row));
                 row
             }
         };
@@ -389,7 +421,7 @@ impl Active {
         let flags = match destinations {
             Destinations::Unique => None,
             Destinations::Overlapping => {
-                let flags = device.empty(rows.max(1));
+                let flags = device.empty(rows.div_ceil(32).max(1));
                 device.clear(&flags);
                 Some(flags)
             }
@@ -641,8 +673,9 @@ impl Changes {
                     sum.reset(filter, world);
                 }
                 for input in &self.inputs {
-                    if let Some(words) = input.log(filter, world).words.get() {
-                        world.device.clear(words);
+                    let log = input.log(filter, world);
+                    if let Some(words) = log.words.get() {
+                        log.clear(world, words);
                     }
                 }
                 tiling

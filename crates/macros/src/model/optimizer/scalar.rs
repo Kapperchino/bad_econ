@@ -154,9 +154,29 @@ enum RegionKind {
     Loop,
 }
 
+struct Candidate {
+    expr: Expr,
+    words: usize,
+    cost: usize,
+    uses: usize,
+    first: usize,
+    last: usize,
+}
+
+impl Candidate {
+    fn benefit(&self, scope: &RegionKind) -> usize {
+        let saved = match scope {
+            RegionKind::Loop => self.uses,
+            RegionKind::Statements => self.uses - 1,
+        };
+        let lifetime = self.last - self.first + 1;
+        self.cost.saturating_mul(saved).saturating_mul(64) / (self.words * lifetime)
+    }
+}
+
 struct Region<'a> {
     written: BTreeSet<Ident>,
-    seen: Vec<Expr>,
+    candidates: Vec<Candidate>,
     shared: Vec<Expr>,
     bindings: Vec<Stmt>,
     held: BTreeMap<usize, Ident>,
@@ -203,24 +223,56 @@ fn simple<'a>(optimizer: &Optimizer, stmt: &'a Stmt) -> Option<&'a Expr> {
 }
 
 impl Region<'_> {
-    fn collect(&mut self, value: &Value<'_>) {
+    fn collect(&mut self, value: &Value<'_>, at: usize) {
         let expr = value.source;
-        if self.shared.len() < 8
-            && !matches!(value.op, Op::Group)
+        if !matches!(value.op, Op::Group)
             && value.effect == Effect::Pure
             && value
                 .fixed_columns()
                 .is_some_and(|fields| !fields.is_empty() && fields.is_disjoint(&self.written))
         {
-            match self.scope {
-                RegionKind::Statements if !self.seen.contains(expr) => self.seen.push(expr.clone()),
-                _ if !self.shared.contains(expr) => self.shared.push(expr.clone()),
-                _ => (),
+            match self
+                .candidates
+                .iter_mut()
+                .find(|candidate| candidate.expr == *expr)
+            {
+                Some(existing) => {
+                    existing.last = at;
+                    existing.uses += 1;
+                }
+                None => self.candidates.push(Candidate {
+                    expr: expr.clone(),
+                    words: value.scalar.words(),
+                    cost: value.cost,
+                    uses: 1,
+                    first: at,
+                    last: at,
+                }),
             }
         }
         match value.op {
-            Op::Binary(BinOp::And(_) | BinOp::Or(_)) => self.collect(&value.inputs[0]),
-            _ => value.inputs.iter().for_each(|child| self.collect(child)),
+            Op::Binary(BinOp::And(_) | BinOp::Or(_)) => self.collect(&value.inputs[0], at),
+            _ => value
+                .inputs
+                .iter()
+                .for_each(|child| self.collect(child, at)),
+        }
+    }
+
+    fn select(&mut self, mut capacity: Vec<usize>) {
+        self.candidates
+            .sort_by_key(|c| std::cmp::Reverse(c.benefit(&self.scope)));
+        for candidate in &self.candidates {
+            let window = match self.scope {
+                RegionKind::Loop => &mut capacity[..],
+                RegionKind::Statements => &mut capacity[candidate.first..=candidate.last],
+            };
+            if candidate.benefit(&self.scope) > 0
+                && window.iter().all(|&free| free >= candidate.words)
+            {
+                window.iter_mut().for_each(|free| *free -= candidate.words);
+                self.shared.push(candidate.expr.clone());
+            }
         }
     }
 }
@@ -316,7 +368,7 @@ impl VisitMut for Regions<'_> {
                 scope: RegionKind::Statements,
                 written: BTreeSet::new(),
                 shared: Vec::new(),
-                seen: Vec::new(),
+                candidates: Vec::new(),
                 held: BTreeMap::new(),
                 bindings: Vec::new(),
             };
@@ -341,17 +393,33 @@ impl VisitMut for Regions<'_> {
                 };
                 pass.written.extend(target.cloned());
             }
-            for expr in body.iter().filter_map(|stmt| simple(optimizer, stmt)) {
-                let value = optimizer.symbols.lower(expr);
-                if value.effect == Effect::Pure {
-                    pass.collect(&value);
+            let mut capacity = vec![8; body.len()];
+            for (at, stmt) in body.iter().enumerate() {
+                if let Some(expr) = simple(optimizer, stmt) {
+                    let value = optimizer.symbols.lower(expr);
+                    capacity[at] = 8.min(24usize.saturating_sub(value.peak_words()));
+                    if value.effect == Effect::Pure {
+                        pass.collect(&value, at);
+                    }
                 }
             }
+            pass.select(capacity);
             if !pass.shared.is_empty() {
-                for stmt in body.iter_mut() {
-                    pass.visit_stmt_mut(stmt);
+                match pass.scope {
+                    RegionKind::Loop => {
+                        body.iter_mut().for_each(|stmt| pass.visit_stmt_mut(stmt));
+                        block.stmts.extend(pass.bindings);
+                    }
+                    RegionKind::Statements => {
+                        let mut scheduled = Vec::new();
+                        for mut stmt in region {
+                            pass.visit_stmt_mut(&mut stmt);
+                            scheduled.append(&mut pass.bindings);
+                            scheduled.push(stmt);
+                        }
+                        region = scheduled;
+                    }
                 }
-                block.stmts.extend(pass.bindings);
             }
             block.stmts.extend(region);
         }

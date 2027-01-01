@@ -4,6 +4,40 @@ Commands use the current [DuckDB workflow](diagnostics.md). For comparisons, set
 
 The Apple M5 Pro has 20 GPU cores and 64 GB of unified system memory. These release runs used Metal, workgroups of 64, one million population groups and 41,666 firm rows. Four warmup days preceded measurements of days 5–24. Most comparisons use two measured trials per build. The window includes both scheduled reviews and full audits on days 10, 20 and 24. All other days ran incremental conservation checks.
 
+## Incremental updates and compiler planning
+
+Both builds ran one untimed window and two timed windows in sequence, with other builds and GPU tests idle.
+
+| Release | Trial 1 mean ms/day | Trial 2 mean ms/day | Median ms/day | Mean ms/day |
+| --- | ---: | ---: | ---: | ---: |
+| Control `6467dd54` | 702.810 | 702.616 | 723.622 | 702.713 |
+| Incremental updates and compiler planning | 701.403 | 701.182 | 723.326 | 701.292 |
+
+The updated build was faster on 30 of the 40 paired days. The mean difference was 1.421 ms/day (0.20%), with a paired median of 0.814 ms. The earlier control measurement was 701.828 ms/day. The small difference leaves the economy near 700 ms/day. The fastest updated day took 554.882 ms.
+
+Both trials matched the control and the earlier replay, including the final state hash. Readback stayed at 246,191,936 bytes per trial. All 361 GPU library tests and 11 selected integration cases passed. The archived household and grouped-firm trajectories matched on all 42 days.
+
+### A million meters
+
+The [metering example](../crates/core/examples/metering.rs) compares one edit per day with a full recount. Both paths verified every network total. Each median covers six 12-day batches after four warmup days and includes reading back the totals.
+
+| Edit | Earlier incremental ms/day | Updated incremental ms/day | Updated recount ms/day |
+| --- | ---: | ---: | ---: |
+| Change a reading | 0.074 | 0.067 | 182.207 |
+| Change a reading and transfer the meter | 0.079 | 0.082 | 187.986 |
+
+Both versions already updated groups by difference. Timings moved in opposite directions by a few microseconds. The consistent saving is memory. For one million source rows, a journal shrank from 8,000,016 to 4,125,016 bytes. Only 125,016 bytes need clearing on a full reset. The [contribution cache](../crates/core/README.md#following-changes-through-a-model) now uses 4 MB per million members for counts, 8 MB for one-word sums and 12 MB for wide sums. The example uses wide sums.
+
+### When to skip scoring
+
+In a synthetic search, each of 16,384 rows considered ranks 0 through 1,023. The exact score added a nonnegative eight-bit penalty to the rank. The penalty took 24 iterations of integer arithmetic. Using the rank as the lower bound in `min_by_bounded` reduced median time per day from 0.343 to 0.180 ms. The two methods alternated order across eight timed batches of four days after two warmup batches. Every selected index and score agreed.
+
+In the [million-wallet benchmark](../crates/world/examples/wealth_cost.rs), the original delivery calculation took 48.049 ms. Stopping comparisons after a zero loss took 48.494 ms, testing a three-component bound took 48.974 ms and branching around zero-valued inputs took 48.724 ms. Each median covers seven samples. All wallets passed verification. We kept the original household scoring calculation.
+
+### Generated code
+
+In the [collection test](../crates/core/src/model/tests/engine.rs), the compiler removed two loads and two stores from the emitted Metal code for a one-field edit to a three-field record. The compiler retained the stores that restored a snapshot after an intervening write to a possibly overlapping slot. The production economy already uses explicit field edits. On day 11, the source profile recorded zero additional stores removed, 306 compiled variants, 24,192 declared local array words and the same maximum of 132 estimated live words. These estimates do not measure hardware register allocation.
+
 ## Partial group updates and temporary storage
 
 We tested [group realignment](../crates/core/engine.md#updating-a-range-of-groups) and field-by-field ranked record operations against `d85a91c5`. A realignment scans the membership counts, finds the range whose boundaries moved and redistributes only the cohort records in that range. It still writes the cash distribution. A purchase that changes what a band owns can require a write even when membership stays fixed.

@@ -29,9 +29,26 @@ mod stations {
         }
     }
 
+    #[value]
+    struct Price {
+        fare: u32,
+        expires: u32,
+    }
+
+    fn assessment(cost: u32, age: u32) -> Price {
+        Price {
+            fare: cost * 2,
+            expires: age + 2,
+        }
+    }
+
     impl Station {
-        fn price(&self) -> u32 {
-            self.cost * 3 + 1
+        fn price(&self) -> Price {
+            let expires = self.age + 1;
+            Price {
+                fare: self.cost * 3 + 1,
+                expires,
+            }
         }
 
         fn receipts(&self, sales: &[Ticket]) -> u64 {
@@ -42,15 +59,15 @@ mod stations {
         }
 
         fn set_fare(&mut self) {
-            self.fare = self.price();
+            self.fare = self.price().fare;
         }
 
         fn assess(&mut self) {
-            self.tax = self.cost * 2;
+            self.tax = assessment(self.cost, self.age).fare;
         }
 
         fn publish(&mut self) {
-            self.quote = self.price();
+            self.quote = self.price().fare;
         }
 
         fn account(&mut self, tickets: &[Ticket]) {
@@ -59,8 +76,10 @@ mod stations {
         }
 
         fn tick(&mut self) {
-            let previous = self.age;
-            self.age = previous + 1;
+            let price = self.price();
+            if self.fare == price.fare {
+                self.age = price.expires;
+            }
         }
 
         #[when_changed(cost)]
@@ -141,11 +160,8 @@ fn inferred_queries_and_cached_projections_follow_writes_and_replay_on_gpu() -> 
     );
     let plan = world.execution_plan()?;
     assert!(
-        plan.contains("station_set_fare + station_publish"),
-        "{plan}"
-    );
-    assert!(
-        plan.contains("station_publish derived, skipped 1 times"),
+        plan.contains("station_set_fare + station_publish derived, skipped 1 times")
+            && plan.contains("station_assess derived, skipped 1 times"),
         "{plan}"
     );
     assert!(
@@ -1536,7 +1552,11 @@ mod tariffs {
         }
 
         fn price(&mut self, providers: &[Provider]) {
-            self.charge = providers[self.provider.row()].rate * 3;
+            self.charge = if self.active {
+                providers[self.provider.row()].rate * 3
+            } else {
+                0u32
+            };
         }
 
         fn invoice(&mut self) {
@@ -1549,6 +1569,12 @@ mod tariffs {
             }
             if self.day() == 2 && self.index() == 2 {
                 self.active = false;
+            }
+            if self.day() == 3 && self.index() == 2 {
+                self.town = Ref::<Town>::new(1);
+            }
+            if self.day() == 4 && self.index() == 2 {
+                self.active = true;
             }
         }
     }
@@ -1627,6 +1653,10 @@ fn inferred_changes_cross_links_and_group_totals_after_restore_on_gpu() -> Resul
     world.restore(&opening)?;
     world.run(3)?;
     assert_eq!(customers.read(&world)?, [255, 256, 255, 257]);
+    assert_eq!(revenue.read(&world)?, expected);
+    world.run(2)?;
+    expected[1] += 32;
+    assert_eq!(customers.read(&world)?, [255, 257, 255, 257]);
     assert_eq!(revenue.read(&world)?, expected);
     Ok(())
 }
@@ -1863,7 +1893,9 @@ mod gauges {
         }
 
         fn adjust(&mut self) {
-            if self.index() % 13 == 0 {
+            let row = self.index();
+            if row % 13 == 0 || row % 32 == 31 || row % 32 == 0 {
+                self.offset += 1;
                 self.offset += 1;
             }
         }
@@ -1968,7 +2000,9 @@ fn inferred_widths_and_sparse_inputs_preserve_boundary_values_on_gpu() -> Result
         assert_eq!(row.position, u64::from(u32::MAX - 1));
         assert_eq!(
             row.total,
-            9 + i as u32 + (value & 255) + 3 * u32::from(i % 13 == 0)
+            9 + i as u32
+                + (value & 255)
+                + 6 * u32::from(i % 13 == 0 || i % 32 == 31 || i % 32 == 0)
         );
         assert_eq!(row.quotient, value / (i as u32 | 1));
         assert_eq!(row.residue, value % (i as u32 | 1));
@@ -1995,10 +2029,12 @@ mod batches {
     }
     impl Ledger {
         fn close(&mut self) {
-            self.net_sales = self.sales - self.tax;
-            self.net_cost = self.purchases + self.fees;
-            self.overhead = self.rent + self.fees;
-            self.labor = self.wages + self.tax;
+            let fees = self.fees;
+            self.net_cost = self.purchases + fees;
+            self.overhead = self.rent + fees;
+            let tax = self.tax;
+            self.net_sales = self.sales - tax;
+            self.labor = self.wages + tax;
             self.gross = self.sales + self.rent;
             self.charges = self.tax + self.fees;
         }
@@ -2207,6 +2243,94 @@ fn split_branches_and_cached_helper_arguments_follow_partial_edits_on_gpu() -> R
             false => sensor.low,
         };
         assert_eq!(sensor.result, result);
+    }
+    Ok(())
+}
+
+#[model]
+mod offers {
+    use super::CapacityExceeded;
+    use crate::fault::reject;
+
+    #[value(mutable)]
+    #[ranked(Prices, 4usize)]
+    #[derive(Clone, Copy)]
+    struct Price {
+        cost: u32,
+        units: u32,
+        total: u64,
+    }
+
+    #[derive(Default)]
+    pub struct Book {
+        pub offset: u32,
+        pub winner: u32,
+        pub cost: u32,
+        pub units: u32,
+        pub total: u64,
+    }
+
+    fn exact(rank: u32) -> u32 {
+        if rank >= 2 {
+            reject::<CapacityExceeded>();
+        }
+        max(3u32 - rank, rank)
+    }
+
+    impl Book {
+        fn select_offer(&mut self) {
+            let best = (0u32..4u32).min_by_bounded(|rank| rank, |rank| exact(rank));
+            self.winner = best.index;
+            let mut prices = Prices::empty();
+            for slot in 0u32..4u32 {
+                prices.set(
+                    slot,
+                    &Price {
+                        cost: slot,
+                        units: slot + 2,
+                        total: slot as u64 + 10u64,
+                    },
+                );
+            }
+            let at = (best.index + self.offset) & 3u32;
+            let mut chosen = prices.get(at);
+            chosen.cost += best.key;
+            prices.set(at, &chosen);
+            let mut saved = prices.get(at);
+            let other = (self.offset | 1u32) & 3u32;
+            prices.set(
+                other,
+                &Price {
+                    cost: 100u32,
+                    units: 99u32,
+                    total: 0u64,
+                },
+            );
+            saved.units += 1;
+            prices.set(at, &saved);
+            self.cost = prices.get(at).cost;
+            self.units = prices.get(at).units;
+            self.total = prices.get(at).total;
+        }
+    }
+}
+
+#[test]
+fn bounded_scores_skip_losing_ties_and_slot_edits_preserve_other_fields_on_gpu() -> Result<()> {
+    use offers::Book;
+    let mut game = offers::builder();
+    game.create(67, |i| Book {
+        offset: i as u32,
+        ..Book::default()
+    });
+    let mut world = game.open(11)?;
+    world.advance()?;
+    for book in world.entities::<Book>()? {
+        let at = (book.offset + 1) & 3;
+        assert_eq!(book.winner, 1);
+        assert_eq!(book.cost, at + 2);
+        assert_eq!(book.units, at + 3);
+        assert_eq!(book.total, u64::from(at) + 10);
     }
     Ok(())
 }
