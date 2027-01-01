@@ -107,6 +107,7 @@ impl Batch {
         inputs: TokenStream,
         bindings: &std::collections::BTreeSet<Input>,
         block: &syn::Block,
+        analysis: &Expr,
     ) -> TokenStream {
         let entity = &self.entity;
         let supplier = format_ident!("{entity}Row");
@@ -136,6 +137,7 @@ impl Batch {
                 match self.collective(bindings) {
                     false => quote! {
                         #[::bad_econ_core::system(over = #owner)]
+                        #[model_analysis(#analysis)]
                         #[model_context]
                         fn #name(__id: ::bad_econ_core::system::RowId, __customers: #customers, #inputs) {
                             if __id.row == 0 {
@@ -148,6 +150,7 @@ impl Batch {
                     true => quote! {
                         #[::bad_econ_core::system(over = #owner, lanes = Workgroup)]
                         #[model_batch]
+                        #[model_analysis(#analysis)]
                         #[model_context]
                         fn #name(__id: ::bad_econ_core::system::RowId, __customers: #customers, __crew: ::bad_econ_core::system::Group, #inputs) {
                             if __id.row == 0 {
@@ -196,6 +199,7 @@ impl Batch {
                 };
                 quote! {
                     #[::bad_econ_core::system(over = #entity)]
+                    #[model_analysis(#analysis)]
                     #[model_context]
                     fn #name(mut #row: #supplier, __customers: #customers, #inputs) {
                         let __key = #row.id().row();

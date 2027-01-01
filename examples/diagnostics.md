@@ -46,6 +46,25 @@ FROM source_lines WHERE run_id = (SELECT max(run_id) FROM source_lines)
 ORDER BY operations DESC LIMIT 10;
 ```
 
+The same `--sources` run records one row per system, rule or expanded helper in `compiler_functions`. The pair `(run_id, variant)` identifies the source variant. These queries show the largest functions by live values, which systems use random draws and which systems read a column another system can write.
+
+```sql
+SELECT system, function_name, blocks, definitions, merges, uses, peak_live,
+       escapes, aliases, boundaries
+FROM compiler_functions
+WHERE run_id = (SELECT max(run_id) FROM compiler_functions)
+ORDER BY peak_live DESC LIMIT 10;
+
+SELECT DISTINCT system, function_name FROM compiler_effects
+WHERE run_id = (SELECT max(run_id) FROM compiler_functions) AND effect = 'random';
+
+SELECT DISTINCT writer, column_name, reader FROM compiler_dependencies
+WHERE run_id = (SELECT max(run_id) FROM compiler_columns)
+  AND writer <> reader ORDER BY writer, column_name, reader LIMIT 20;
+```
+
+Use `compiler_functions.inputs` and `outputs` for source paths such as `self.total`. The `ranges`, `collections`, `conflicts` and `boundaries` lists describe the compiler's inferences. `compiler_columns` records the resolved columns per system variant, including index and filter dependencies. `compiler_dependencies` pairs writers and readers that share a column in the same run. A pair shows a possible data dependency across cached variants. Use the execution plan for schedule order and `gpu_launches` for operations that actually ran. When combining function and source-line counts, aggregate each table by run and variant before joining. Each variant can contain several functions and several source lines.
+
 Use the same source profile to inspect backend rewrites with `SELECT * FROM compiler_folds ORDER BY run_id DESC`. Counts cover compilations since process startup, including setup and skipped days. A shader loaded from the disk cache needs no compiler passes and contributes zero rewrites. The counters describe backend transformations. Several passes can rewrite the same expression. Use `source_lines` for the input to those passes and `gpu_time` for measured time.
 
 | `optimization` | What one rewrite means |

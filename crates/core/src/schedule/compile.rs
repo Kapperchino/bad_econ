@@ -124,7 +124,16 @@ impl Reuse {
         };
         passes
             .iter()
-            .all(|pass| pass.configs.is_empty())
+            .all(|pass| {
+                pass.configs.is_empty()
+                    && pass.systems.iter().all(|system| {
+                        !system
+                            .spec
+                            .functions
+                            .iter()
+                            .any(|info| info.requires_turn())
+                    })
+            })
             .then_some(())?;
         let settings = passes
             .iter()
@@ -847,6 +856,9 @@ impl<C: Driver> CompiledSchedule<C> {
                             spec.indexes.len()
                         );
                         let _ = writeln!(text, "    defined at {}", spec.location);
+                        for function in &spec.functions {
+                            let _ = writeln!(text, "    compiler {function}");
+                        }
                         if report.is_none() && step.reuse.is_none() {
                             let _ = writeln!(text, "    {}", spec.execution_reason());
                         }

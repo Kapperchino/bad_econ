@@ -801,6 +801,13 @@ fn partial_fills_keep_the_exchange_ratio_and_reserve_repeated_debits_on_gpu() ->
     });
     let mut world = game.open(99)?;
     world.advance()?;
+    let plan = world.execution_plan()?;
+    assert!(
+        plan.lines().any(|line| line.contains("Customer::buy")
+            && line.contains("transaction")
+            && line.contains("warehouses[*].revenue ~ warehouses[*].revenue")),
+        "{plan}"
+    );
     let orders = projection!(Customer, |money, goods, lots| (money, goods, lots));
     assert_eq!(orders.read(&world)?, [(1, 9, 3), (11, 3, 1), (16, 0, 0)]);
     assert_eq!(world.entities::<Warehouse>()?[0].revenue, 20);
@@ -1060,6 +1067,18 @@ fn profiled_queries_compare_plans_on_real_ticks_without_replaying_side_effects_o
     let mut world = game.open(42)?;
     world.run(6)?;
     let automatic = world.execution_plan()?;
+    for helper in [
+        "formulas::double",
+        "formulas::Sequence::total",
+        "formulas::triangular",
+    ] {
+        assert!(
+            automatic
+                .lines()
+                .any(|line| line.contains(helper) && line.contains("SSA values")),
+            "{automatic}"
+        );
+    }
     assert!(
         automatic.contains("occupied 2/8, largest partition 480"),
         "{automatic}"
@@ -1335,6 +1354,14 @@ fn dynamic_collections_resize_with_linked_populations_and_restore_on_gpu() -> Re
         [(44700, 89400, 424), (45000, 90000, 424), (0, 0, 424)]
     );
     world.advance()?;
+    let plan = world.execution_plan()?;
+    assert!(
+        plan.lines().any(|line| line.contains("Aisle::display")
+            && line.contains("Vector<u64")
+            && line.contains("Grouped owned")
+            && line.contains("lots[*].item")),
+        "{plan}"
+    );
     let counts = projection!(Aisle, |refreshes| refreshes);
     assert_eq!(counts.read(&world)?, [2, 3, 1]);
     world.restore(&opening)?;

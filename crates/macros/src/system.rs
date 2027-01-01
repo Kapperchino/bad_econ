@@ -692,8 +692,16 @@ pub(crate) fn partition_row(item: &ItemFn) -> Result<Option<Ident>> {
 
 pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> {
     let arguments = parse2(arguments)?;
-    let item: ItemFn = parse2(item)?;
+    let mut item: ItemFn = parse2(item)?;
     let context = crate::syntax::marked(&item.attrs, "model_context");
+    let analysis = match attribute::<Expr>(&item.attrs, "model_analysis")? {
+        Some(info) => {
+            item.attrs
+                .retain(|attr| !attr.path().is_ident("model_analysis"));
+            info
+        }
+        None => crate::model::system_summary(&item)?,
+    };
     let targets = item
         .attrs
         .iter()
@@ -1019,6 +1027,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
                 #standings: &bad_econ_compute::system::Standings,
             ) -> bad_econ_compute::system::SystemSpec {
                 let declared = bad_econ_compute::system::SystemSpec {
+                    functions: vec![#analysis],
                     name: #label,
                     location: #location,
                     temporaries: [#(<#owned as bad_econ_compute::system::SystemParam>::temporaries()),*].concat(),

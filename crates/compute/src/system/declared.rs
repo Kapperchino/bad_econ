@@ -454,6 +454,14 @@ pub fn touch_fault(fault: FaultId) {
     });
 }
 
+pub fn function_info(info: super::FunctionInfo) {
+    EXPANDING.with_borrow_mut(|expanding| {
+        if let Expanding::Watching(trace, _) = expanding {
+            trace.record(info.expanded());
+        }
+    });
+}
+
 pub fn delegation(mode: super::Delegation) {
     EXPANDING.with_borrow_mut(|expanding| {
         if let Expanding::Watching(trace, _) = expanding {

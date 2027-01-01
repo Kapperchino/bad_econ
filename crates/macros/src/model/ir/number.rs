@@ -3,7 +3,7 @@ use crate::columns::type_name;
 use bad_econ_ir::{Binary, Unsigned, Width};
 use syn::{BinOp, Expr, Lit, Type};
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::model) enum Scalar {
     Integer(Unsigned),
     Bool,
@@ -31,7 +31,7 @@ impl Scalar {
         matches!(self, Self::Integer(n) if n.width()==Width::Wide && n.fits_word())
     }
 
-    fn cast(self, ty: &Type) -> Self {
+    pub(super) fn cast(self, ty: &Type) -> Self {
         match (Self::declared(ty), self) {
             (Self::Integer(dest), Self::Integer(n)) => Self::Integer(n.cast(dest.width())),
             (Self::Integer(dest), Self::Bool) => {
@@ -57,7 +57,7 @@ impl Scalar {
         }
     }
 
-    fn binary(op: &BinOp, left: Self, right: Self) -> Self {
+    pub(super) fn binary(op: &BinOp, left: Self, right: Self) -> Self {
         match op {
             BinOp::Eq(_)
             | BinOp::Ne(_)
@@ -67,13 +67,16 @@ impl Scalar {
             | BinOp::Ge(_)
             | BinOp::And(_)
             | BinOp::Or(_) => Self::Bool,
-            BinOp::BitAnd(_) => left.combine(Binary::Mask, right),
-            BinOp::BitOr(_) => left.combine(Binary::Or, right),
-            BinOp::Rem(_) => left.combine(Binary::Remainder, right),
-            BinOp::Div(_) => left.combine(Binary::Divide, right),
-            BinOp::Add(_) => left.combine(Binary::Add, right),
-            BinOp::Sub(_) => left.combine(Binary::Subtract, right),
-            BinOp::Mul(_) => left.combine(Binary::Multiply, right),
+            BinOp::BitAnd(_) | BinOp::BitAndAssign(_) => left.combine(Binary::Mask, right),
+            BinOp::BitOr(_) | BinOp::BitOrAssign(_) => left.combine(Binary::Or, right),
+            BinOp::Rem(_) | BinOp::RemAssign(_) => left.combine(Binary::Remainder, right),
+            BinOp::Div(_) | BinOp::DivAssign(_) => left.combine(Binary::Divide, right),
+            BinOp::Add(_) | BinOp::AddAssign(_) => left.combine(Binary::Add, right),
+            BinOp::Sub(_) | BinOp::SubAssign(_) => left.combine(Binary::Subtract, right),
+            BinOp::Mul(_) | BinOp::MulAssign(_) => left.combine(Binary::Multiply, right),
+            BinOp::Shr(_) | BinOp::ShrAssign(_) if matches!(right,Self::Integer(n) if n.upper()<32) => {
+                left.combine(Binary::RightShift, right)
+            }
             _ => Self::Unknown,
         }
     }

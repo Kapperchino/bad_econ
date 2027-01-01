@@ -78,6 +78,7 @@ impl Domain {
     }
 
     fn compile(mut self, mut item: ItemFn) -> Result<TokenStream> {
+        let analysis = super::ir::flow::summary(&item.sig, &item.block, None, &Default::default())?;
         super::optimizer::named(&self.entities, &item.sig, &mut item.block);
         let table = self
             .source
@@ -155,6 +156,7 @@ impl Domain {
                 }])]),
             );
         }
+        item.attrs.push(parse_quote!(#[model_analysis(#analysis)]));
         item.attrs.push(parse_quote!(#[model_context(named)]));
         let rule = system::expand(quote!(over = #source #per #group), quote!(#item))?;
         Ok(quote!(#checks #helpers #rule))

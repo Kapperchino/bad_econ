@@ -445,6 +445,20 @@ pub fn query_with_measure(
     context.group.folded(values)
 }
 
+pub use bad_econ_compute::system::FunctionInfo;
+
+#[doc(hidden)]
+#[inline(always)]
+pub fn describe_function(_info: FunctionInfo) {}
+
+#[doc(hidden)]
+pub mod describe_function {
+    use super::*;
+    pub fn expand(_scope: &Scope, info: FunctionInfo) {
+        bad_econ_compute::system::function_info(info);
+    }
+}
+
 struct Caller {
     faults: crate::fault::FaultsExpand,
     targets: Vec<std::any::TypeId>,

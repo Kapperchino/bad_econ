@@ -90,6 +90,14 @@ impl Unsigned {
         self.width
     }
 
+    pub fn lower(self) -> u64 {
+        self.low
+    }
+
+    pub fn upper(self) -> u64 {
+        self.high
+    }
+
     pub fn fits_word(self) -> bool {
         self.high <= Width::Word.limit()
     }

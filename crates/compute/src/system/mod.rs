@@ -27,8 +27,8 @@ pub use bad_econ_macros::FrameArg;
 pub use body::{SystemBody, SystemHandle};
 pub use config::{CONFIG_LABEL, Config, ConfigId};
 pub use declared::{
-    Access, Glimpse, RowEdit, Standpoint, address, delegation, glimpse, reference, row_access,
-    touch, touch_fault, touch_read, touch_write,
+    Access, Glimpse, RowEdit, Standpoint, address, delegation, function_info, glimpse, reference,
+    row_access, touch, touch_fault, touch_read, touch_write,
 };
 pub use dispatch::dispatch;
 pub use frame::{FrameArg, FrameContents};
@@ -38,7 +38,7 @@ pub use program::{
     Binding, CallInput, CallInputLaunch, Calls, Footing, Program, ProgramBuilder, ProgramHost, Rows,
 };
 pub use resource::{Constant, Overlap, Res, ResMut, Resource, ResourceId, ResourceTouch, Sharing};
-pub use source::{RuleSource, SourceWork};
+pub use source::{FunctionInfo, RuleSource, SourceWork};
 pub use stage::{Stage, StageInput};
 pub use streams::{StreamBinding, StreamBindings};
 pub use tiling::*;
@@ -141,6 +141,7 @@ pub struct Temporary {
 
 #[derive(Clone, Debug)]
 pub struct SystemSpec {
+    pub functions: Vec<FunctionInfo>,
     pub temporaries: Vec<Temporary>,
     pub journals: Vec<Journal>,
     pub location: &'static str,
@@ -260,6 +261,9 @@ impl SystemSpec {
 
     pub fn execution_reason(&self) -> &'static str {
         match () {
+            _ if self.functions.iter().any(FunctionInfo::requires_turn) => {
+                "repeat to preserve time, draws or actions"
+            }
             _ if self.filter.is_some() => "selection determines the active rows",
             _ if !self.faults.is_empty() => "repeat to preserve fault reporting",
             _ if !self.gifts.is_empty() || !self.emits.is_empty() || !self.tallies.is_empty() => {

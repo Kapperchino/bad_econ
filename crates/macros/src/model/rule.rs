@@ -27,6 +27,8 @@ impl Rule {
         stream: Option<&Ident>,
     ) -> Result<Self> {
         let sig = &method.sig;
+        let analysis =
+            super::ir::flow::summary(sig, &method.block, Some(owner), &model.analysis_types)?;
         if sig.asyncness.is_some()
             || sig.unsafety.is_some()
             || sig.constness.is_some()
@@ -106,6 +108,12 @@ impl Rule {
         if let Some(error) = body.error.take() {
             Err(error)?;
         }
+        if !matches!(method.sig.output, ReturnType::Default) {
+            method
+                .block
+                .stmts
+                .insert(0, super::ir::flow::marker(&analysis));
+        }
         let block = &method.block;
         let running = model.graph.total(&entity, &method.sig.ident).map(|field| {
             let record = body.update(field,"set",&parse_quote!(__new_sum));
@@ -179,6 +187,7 @@ impl Rule {
                         quote!(#(#inputs,)* #(#extra,)*),
                         &body.inputs,
                         &method.block,
+                        &analysis,
                     ),
                     step,
                 })
@@ -189,6 +198,7 @@ impl Rule {
                     #producers
                     #[::bad_econ_core::system(over = #owner #lanes)]
                     #[model_context]
+                    #[model_analysis(#analysis)]
                     #changed
                     #delegation
                     #draws

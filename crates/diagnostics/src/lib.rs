@@ -62,7 +62,11 @@ pub enum Report {
 impl Report {
     fn sql(self) -> &'static str {
         match self {
-            Self::Profile => include_str!("profile.sql"),
+            Self::Profile => concat!(
+                include_str!("profile.sql"),
+                "\n",
+                include_str!("compiler.sql")
+            ),
             Self::Debug => include_str!("debug.sql"),
             Self::Replay | Self::Benchmark | Self::Comparison => include_str!("benchmark.sql"),
             Self::Parity => include_str!("parity.sql"),

@@ -354,16 +354,62 @@ fn rules(implementation: &mut syn::ItemImpl) -> Result<TokenStream> {
     Ok(output)
 }
 
+fn summaries(item: &Item) -> Result<std::collections::BTreeMap<String, syn::Expr>> {
+    let types = super::ir::flow::Types::of(std::slice::from_ref(item));
+    let mut summaries = std::collections::BTreeMap::new();
+    let mut add = |sig: &syn::Signature, block: &syn::Block, owner: Option<&Type>| -> Result<()> {
+        let report = super::ir::flow::summary(sig, block, owner, &types)?;
+        summaries.insert(sig.ident.to_string(), report);
+        Ok(())
+    };
+    match item {
+        Item::Fn(f) => add(&f.sig, &f.block, None)?,
+        Item::Impl(imp) => {
+            for part in &imp.items {
+                if let syn::ImplItem::Fn(f) = part {
+                    add(&f.sig, &f.block, Some(&imp.self_ty))?;
+                }
+            }
+        }
+        _ => (),
+    }
+    Ok(summaries)
+}
+
 pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
     let mut item = parse2(input)?;
     let rules = match &mut item {
         Item::Impl(implementation) => rules(implementation)?,
         _ => TokenStream::new(),
     };
+    let facts = summaries(&item)?;
+    let insert = |sig: &syn::Signature, block: &mut syn::Block| {
+        let name = sig.ident.to_string();
+        if let Some(report) = facts
+            .get(&name)
+            .or_else(|| facts.get(name.strip_prefix("query_with_")?))
+        {
+            block.stmts.insert(0, super::ir::flow::marker(report));
+        }
+    };
+    let expand = |item: &mut Item| {
+        lower(item);
+        match item {
+            Item::Fn(f) => insert(&f.sig, &mut f.block),
+            Item::Impl(imp) => {
+                for part in &mut imp.items {
+                    if let syn::ImplItem::Fn(f) = part {
+                        insert(&f.sig, &mut f.block);
+                    }
+                }
+            }
+            _ => (),
+        }
+    };
     let wrapper = super::query::calculations(&mut item)?.map(|mut wrapper| {
-        lower(&mut wrapper);
+        expand(&mut wrapper);
         quote!(#[cube(debug_symbols)] #wrapper)
     });
-    lower(&mut item);
+    expand(&mut item);
     Ok(quote!(#[cube(debug_symbols)] #item #wrapper #rules))
 }

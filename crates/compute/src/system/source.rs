@@ -20,11 +20,88 @@ pub struct SourceWork {
     pub blocks: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct FunctionInfo {
+    pub name: &'static str,
+    pub result: &'static str,
+    pub blocks: usize,
+    pub definitions: usize,
+    pub merges: usize,
+    pub uses: usize,
+    pub peak_live: usize,
+    pub escapes: usize,
+    pub aliases: usize,
+    pub calls: &'static [&'static str],
+    pub conflicts: &'static [&'static str],
+    pub ranges: &'static [&'static str],
+    pub effects: &'static [&'static str],
+    pub inputs: &'static [&'static str],
+    pub outputs: &'static [&'static str],
+    pub collections: &'static [&'static str],
+    pub boundaries: &'static [&'static str],
+}
+
+impl FunctionInfo {
+    pub(super) fn expanded(mut self) -> Self {
+        if let Some((module, function)) = self.name.rsplit_once("::")
+            && module.rsplit("::").next() == Some(function)
+        {
+            self.name = module;
+        }
+        self
+    }
+
+    pub fn requires_turn(&self) -> bool {
+        self.effects.iter().any(|effect| {
+            matches!(
+                *effect,
+                "random" | "clock" | "transaction" | "event" | "lifecycle"
+            )
+        })
+    }
+}
+
+impl std::fmt::Display for FunctionInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} -> {}, {} blocks, {} SSA values, {} merges, {} uses, {} peak live, {} escaping, {} possible aliases",
+            self.name,
+            self.result,
+            self.blocks,
+            self.definitions,
+            self.merges,
+            self.uses,
+            self.peak_live,
+            self.escapes,
+            self.aliases
+        )?;
+        for (label, items) in [
+            ("effects", self.effects),
+            ("calls", self.calls),
+            ("possible aliases", self.conflicts),
+            ("bounds", self.ranges),
+            ("reads", self.inputs),
+            ("writes", self.outputs),
+            ("collections", self.collections),
+            ("conservative", self.boundaries),
+        ] {
+            if !items.is_empty() {
+                write!(f, ", {label} [{}]", items.join(", "))?;
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct RuleSource {
     pub name: &'static str,
     pub definition: &'static str,
     pub lines: BTreeMap<String, SourceWork>,
+    pub functions: Vec<FunctionInfo>,
+    pub reads: Vec<String>,
+    pub writes: Vec<String>,
 }
 
 static ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -54,11 +131,18 @@ impl RuleSource {
         Some(format!("{}:{line}", path.display()))
     }
 
-    pub(super) fn trace(scope: &Scope, spec: &super::SystemSpec) -> Self {
+    pub(super) fn trace(
+        scope: &Scope,
+        spec: &super::SystemSpec,
+        functions: &[FunctionInfo],
+    ) -> Self {
         let mut summary = Self {
             name: spec.name,
             definition: spec.location,
             lines: BTreeMap::new(),
+            functions: functions.to_vec(),
+            reads: Vec::new(),
+            writes: Vec::new(),
         };
         summary.record(scope.ctx(), scope.state().entry_func.get_operation());
         summary

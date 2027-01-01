@@ -137,6 +137,15 @@ fn ranked_queries_merge_lane_ties_and_join_by_reference_on_gpu() -> Result<()> {
         .create(1, |_| Board::default());
     let mut world = builder.open(3)?;
     world.advance()?;
+    let plan = world.execution_plan()?;
+    assert!(
+        plan.lines().any(|line| line.contains("Board::in_order")
+            && line.contains("players[*].score")
+            && line.contains("self.order")
+            && line.contains("merges")
+            && !line.contains(", 0 merges")),
+        "{plan}"
+    );
     assert_eq!(
         world.entities::<Board>()?,
         [Board {

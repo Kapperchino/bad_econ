@@ -1,6 +1,5 @@
 use super::{Effect, Mutation, Op, Scope, Symbols, Value};
 use proc_macro2::TokenTree;
-use quote::quote;
 use std::collections::BTreeSet;
 use syn::{Block, Expr, Ident, Pat, Stmt};
 
@@ -14,7 +13,6 @@ pub(in crate::model) enum Target<'a> {
 pub(in crate::model) struct Instruction<'a> {
     pub target: Target<'a>,
     pub value: Option<Value<'a>>,
-    statement: &'a Stmt,
 }
 
 pub(in crate::model) struct Output<'a> {
@@ -24,6 +22,7 @@ pub(in crate::model) struct Output<'a> {
 
 pub(in crate::model) struct Program<'a> {
     pub steps: Vec<Instruction<'a>>,
+    block: &'a Block,
 }
 
 struct Binding<'a> {
@@ -85,7 +84,6 @@ impl<'a> Instruction<'a> {
         Self {
             target,
             value: rhs.map(|expr| Value::lower(symbols, locals, expr)),
-            statement,
         }
     }
 }
@@ -120,7 +118,7 @@ impl<'a> Program<'a> {
                 step
             })
             .collect();
-        Self { steps }
+        Self { steps, block }
     }
 
     pub fn output(&self) -> Option<Output<'a>> {
@@ -160,24 +158,6 @@ impl<'a> Program<'a> {
                 _ => (),
             }
         }
-        let mut live = BTreeSet::new();
-        for (slot, step) in self.steps.iter().enumerate().rev() {
-            let dead = matches!(step.target,Target::Local(id) if unused.contains(&slot) && !live.contains(id));
-            if !dead {
-                unused.remove(&slot);
-                match (&step.target, &step.value) {
-                    (Target::Local(id), Some(value)) => {
-                        live.remove(*id);
-                        let source = value.source;
-                        references(quote!(#source), &mut live);
-                    }
-                    _ => {
-                        let stmt = step.statement;
-                        references(quote!(#stmt), &mut live);
-                    }
-                }
-            }
-        }
-        unused
+        super::flow::unused(self.block, &unused)
     }
 }

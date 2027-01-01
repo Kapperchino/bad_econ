@@ -46,6 +46,7 @@ struct Counter {
 
 #[derive(Default)]
 struct Model {
+    analysis_types: ir::flow::Types,
     imports: query::Imports,
     changes: changes::Changes,
     graph: optimizer::Graph,
@@ -460,6 +461,10 @@ impl Model {
     }
 }
 
+pub(crate) fn system_summary(item: &syn::ItemFn) -> Result<syn::Expr> {
+    ir::flow::system(item)
+}
+
 pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> {
     match parse2::<Item>(item)? {
         Item::Fn(rule) => external::expand(arguments, rule),
@@ -479,6 +484,7 @@ fn inline(arguments: TokenStream, module: ItemMod) -> Result<TokenStream> {
             query::infer(&mut items)?;
             model.changes = changes::Changes::collect(&mut items)?;
             model.keys = materialize::Keys::collect(&mut items)?;
+            model.analysis_types = ir::flow::Types::of(&items);
             model.graph = optimizer::Graph::compile(&mut items, &mut model.layout)?;
             let (methods, declarations): (Vec<_>, Vec<_>) = items
                 .iter()

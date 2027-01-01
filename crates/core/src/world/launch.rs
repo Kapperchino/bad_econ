@@ -659,7 +659,14 @@ impl World {
     }
 
     pub fn explain_rule(&self, system: &SystemInstance) -> Option<String> {
-        self.reuse_report(std::slice::from_ref(system))
+        let report = self.reuse_report(std::slice::from_ref(system));
+        let details = system
+            .spec
+            .functions
+            .iter()
+            .map(|info| format!("compiler {info}"));
+        let lines = report.into_iter().chain(details).collect::<Vec<_>>();
+        (!lines.is_empty()).then(|| lines.join("\n"))
     }
 
     pub(crate) fn reusable(&self, systems: &[SystemInstance]) -> bool {

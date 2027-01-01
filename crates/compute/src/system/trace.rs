@@ -265,6 +265,7 @@ pub enum Delegation {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Trace {
+    functions: Vec<super::FunctionInfo>,
     source: Option<std::sync::Arc<super::RuleSource>>,
     pub(super) edits: Vec<Edit>,
     pub(super) delegation: Delegation,
@@ -277,6 +278,12 @@ pub struct Trace {
 }
 
 impl Trace {
+    pub(super) fn record(&mut self, info: super::FunctionInfo) {
+        if !self.functions.contains(&info) {
+            self.functions.push(info);
+        }
+    }
+
     pub(super) fn new() -> Self {
         Self {
             row_ops: Some(0),
@@ -329,13 +336,38 @@ impl Trace {
             .cloned()
             .collect::<Vec<_>>();
         let whole = Self::under(system, declared, stand_ins);
-        match lasting.len() < stand_ins.len() {
+        let mut trace = match lasting.len() < stand_ins.len() {
             true => whole.joined(Self::under(system, declared, &lasting)),
             false => whole,
+        };
+        if let Some(mut source) = trace.source.take() {
+            let report = std::sync::Arc::make_mut(&mut source);
+            report.functions.clone_from(&trace.functions);
+            let columns = |touches: Vec<Touch>| {
+                touches
+                    .into_iter()
+                    .map(|t| t.column.to_string())
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect()
+            };
+            report.reads = columns([trace.consulted(), declared.observed()].concat());
+            report.writes = columns(
+                [
+                    trace.touches(trace.seen(Access::Write)),
+                    declared.writes.clone(),
+                ]
+                .concat(),
+            );
+            trace.source = Some(source);
         }
+        trace
     }
 
     fn joined(mut self, other: Self) -> Self {
+        for info in other.functions {
+            self.record(info);
+        }
         self.delegation = self.delegation.max(other.delegation);
         self.edits.extend(other.edits);
         self.dense.extend(other.dense);
@@ -384,8 +416,12 @@ impl Trace {
             table.is_some() && S::RULE_INPUT.is_some_and(|known| stand_ins.iter().all(known));
         let setup = (S::MEASURE_ROW_WORK || measurable).then(|| Instructions::of(scope));
         let mut trace = watching(scope, table, unit.place.row, || system.expand(&unit));
-        trace.source = super::RuleSource::enabled()
-            .then(|| std::sync::Arc::new(super::RuleSource::trace(scope, declared)));
+        for function in &declared.functions {
+            trace.record(*function);
+        }
+        trace.source = super::RuleSource::enabled().then(|| {
+            std::sync::Arc::new(super::RuleSource::trace(scope, declared, &trace.functions))
+        });
         trace.row_ops = trace
             .row_ops
             .and(setup)
@@ -474,6 +510,10 @@ impl Trace {
             && declared.tables.iter().filter(|&&t| t == table).count() == 1;
         let stable = (aligned || partitioned)
             && self.row_ops.is_some()
+            && !self
+                .functions
+                .iter()
+                .any(super::FunctionInfo::requires_turn)
             && inputs.iter().all(known)
             && self.faults.is_empty()
             && declared.faults.is_empty()
@@ -554,6 +594,7 @@ impl Trace {
             })
             .collect();
         SystemSpec {
+            functions: self.functions.clone(),
             aligned_rows,
             deferred_rows,
             lanes,

@@ -73,27 +73,6 @@ SELECT run_id, count(*) AS operations, count(groups) AS counted_dispatches,
     sum(groups) AS known_workgroups
 FROM gpu_launches GROUP BY run_id;
 
-CREATE TABLE IF NOT EXISTS compiler_folds (run_id BIGINT, optimization VARCHAR, rewrites UBIGINT);
-INSERT INTO compiler_folds
-SELECT run_id,fold.key,fold.value::UBIGINT FROM incoming,json_each(payload->'compiler_counts') fold;
-
-CREATE TABLE IF NOT EXISTS source_lines (
-    run_id BIGINT, variant BIGINT, system VARCHAR, definition VARCHAR, location VARCHAR,
-    operations UBIGINT, global_loads UBIGINT, global_stores UBIGINT, blocks UBIGINT
-);
-INSERT INTO source_lines
-WITH parsed AS (
-    SELECT run_id,json_transform_strict(payload->'sources',
-        '[{"name":"VARCHAR","definition":"VARCHAR","lines":"JSON"}]') AS items FROM incoming
-), variants AS (
-    SELECT run_id,generate_subscripts(items,1) AS variant,unnest(items,recursive:=true) FROM parsed
-), sites AS (
-    SELECT run_id,variant,name,definition,unnest(map_entries(lines::MAP(VARCHAR,
-        STRUCT(operations UBIGINT,global_loads UBIGINT,global_stores UBIGINT,blocks UBIGINT)))) AS site
-    FROM variants
-)
-SELECT run_id,variant,name,definition,site.key,site.value.operations,site.value.global_loads,site.value.global_stores,site.value.blocks FROM sites;
-
 CREATE OR REPLACE VIEW gpu_time AS
 WITH boundaries AS (
     SELECT run_id, offset_ns AS t, 1 AS delta, (launch_count > 1)::INTEGER AS shared FROM gpu_passes

@@ -456,7 +456,7 @@ A named rule can traverse `items.related(|item| item.owner)` when `owner` holds 
 
 The engine follows current-row reads and unambiguous paths through scalar required references. Other inputs, including arbitrary neighbor lookups, can invalidate the entire result. Changing a link, replacing an output or restoring a checkpoint can require a full refresh. A writer can update up to two change lists per launch. Readers without a complete list refresh in full.
 
-Use `world.execution_plan()?` for a scheduled rule or `world.explain_rule(&world.instance(refresh_display))` for a direct call. The report lists dependencies and counts full refreshes, sparse refreshes and skipped launches. A direct call returns `None` when the engine cannot establish reuse.
+Use `world.execution_plan()?` for a scheduled rule or `world.explain_rule(&world.instance(refresh_display))` for a direct call. The report lists dependencies and counts full refreshes, sparse refreshes and skipped launches. For model code the report also includes the [compiler analysis](engine.md#rule-and-calculation-analysis) for the rule and any calculations it expanded, including helpers from other crates. Check the `conservative` entries for calls the source analysis could not resolve. A direct call can have a compiler report even if the rule runs every turn. It returns `None` when neither reuse information nor a compiler summary is available.
 
 ## Resource accounting
 
