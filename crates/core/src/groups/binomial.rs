@@ -1,14 +1,14 @@
+use crate::model::prelude::*;
 use bad_econ_compute::gpu::random::mix;
-use cubecl::prelude::*;
 
 const STRIDE: u32 = 0x9e37_79b9;
 
-#[cube]
+#[calculation]
 fn uniform(word: u32) -> f32 {
-    (f32::cast_from(word >> 9u32) + 0.5f32) / 8_388_608.0f32
+    (((word >> 9u32) as f32) + 0.5f32) / 8_388_608.0f32
 }
 
-#[cube]
+#[calculation]
 fn sparse(n: u32, p: f32, seed: u32) -> u32 {
     let log_failure = select(
         p < 0.001f32,
@@ -20,26 +20,23 @@ fn sparse(n: u32, p: f32, seed: u32) -> u32 {
     let mut successes = 0u32;
     while remaining > 0 {
         let gap = uniform(draw).ln() / log_failure;
-        let missed = min(
-            remaining,
-            u32::cast_from(min(gap, f32::cast_from(remaining))),
-        );
-        let hit = u32::cast_from(missed < remaining);
+        let missed = min(remaining, min(gap, remaining as f32) as u32);
+        let hit = (missed < remaining) as u32;
         successes += hit;
         remaining -= missed + hit;
-        draw = mix(draw + comptime!(STRIDE));
+        draw = mix(draw + const { STRIDE });
     }
     successes
 }
 
-#[cube]
+#[calculation]
 fn correction(value: f32) -> f32 {
     let x = value + 1.0f32;
     let square = x * x;
     (1.0f32 / 12.0f32 - (1.0f32 / 360.0f32 - 1.0f32 / (1260.0f32 * square)) / square) / x
 }
 
-#[cube]
+#[calculation]
 fn log_change(delta: f32) -> f32 {
     let term = delta / (2.0f32 + delta);
     let square = term * term;
@@ -47,7 +44,7 @@ fn log_change(delta: f32) -> f32 {
     select(delta.abs() < 0.1f32, series, (1.0f32 + delta).ln())
 }
 
-#[cube]
+#[calculation]
 fn log_ratio(n: f32, p: f32, k: f32, mode: f32) -> f32 {
     let r = p / (1.0f32 - p);
     let to = n - k + 1.0f32;
@@ -61,9 +58,9 @@ fn log_ratio(n: f32, p: f32, k: f32, mode: f32) -> f32 {
         - correction(n - k)
 }
 
-#[cube]
+#[calculation]
 fn transformed_rejection(n: u32, p: f32, seed: u32) -> u32 {
-    let size = f32::cast_from(n);
+    let size = n as f32;
     let mean = size * p;
     let deviation = (mean * (1.0f32 - p)).sqrt();
     let b = 1.15f32 + 2.53f32 * deviation;
@@ -75,30 +72,30 @@ fn transformed_rejection(n: u32, p: f32, seed: u32) -> u32 {
     let mut chosen = 0u32;
     let mut searching = true;
     while searching {
-        let draw = mix(seed + attempt * comptime!(STRIDE));
+        let draw = mix(seed + attempt * const { STRIDE });
         let u = uniform(draw) - 0.5f32;
-        let v = uniform(mix(draw + comptime!(STRIDE)));
+        let v = uniform(mix(draw + const { STRIDE }));
         let span = 0.5f32 - u.abs();
         let k = ((2.0f32 * a / span + b) * u + mean + 0.5f32).floor();
         if k >= 0.0f32 && k <= size {
             let easy = span >= 0.07f32 && v <= squeeze;
             let bound = (v * alpha / (a / (span * span) + b)).ln();
             searching = !easy && bound > log_ratio(size, p, k, mode);
-            chosen = min(n, u32::cast_from(k));
+            chosen = min(n, k as u32);
         }
         attempt += 1;
     }
     chosen
 }
 
-#[cube]
+#[calculation]
 pub fn sample(n: u32, odds: u64, scale: u64, seed: u32) -> u32 {
     let chance = min(odds, scale);
     let rare = min(chance, scale - chance);
     let mut events = 0u32;
     if rare > 0 && n > 0 {
-        let p = f32::cast_from(rare) / f32::cast_from(scale);
-        if f32::cast_from(n) * p < 10.0f32 {
+        let p = (rare as f32) / (scale as f32);
+        if (n as f32) * p < 10.0f32 {
             events = sparse(n, p, seed);
         } else {
             events = transformed_rejection(n, p, seed);
@@ -112,7 +109,7 @@ mod tests {
     use super::*;
     use anyhow::Result;
     use bad_econ_compute::testing::device;
-    use bad_econ_core::{system, table, testing::run_cases};
+    use bad_econ_core::{model, table, testing::run_cases};
 
     const DRAWS: u32 = 32_768;
 
@@ -127,15 +124,15 @@ mod tests {
         impossible: u32,
     }
 
-    #[system(over = Population)]
-    fn migrate(mut population: PopulationRow) {
-        let seed = mix(population.seed());
-        population.set_rare(sample(10_000, 1, 10_000, seed));
-        population.set_crowded(sample(1_000_000_000, 1, 10_000, seed));
-        population.set_migrants(sample(10_000, 2, 100, seed));
-        population.set_staying(sample(10_000, 98, 100, seed));
-        population.set_certain(sample(10_000, 100, 100, seed));
-        population.set_impossible(sample(10_000, 0, 100, seed));
+    #[model]
+    fn migrate(population: &mut Population) {
+        let seed = mix(population.seed);
+        population.rare = sample(10_000, 1, 10_000, seed);
+        population.crowded = sample(1_000_000_000, 1, 10_000, seed);
+        population.migrants = sample(10_000, 2, 100, seed);
+        population.staying = sample(10_000, 98, 100, seed);
+        population.certain = sample(10_000, 100, 100, seed);
+        population.impossible = sample(10_000, 0, 100, seed);
     }
 
     #[test]

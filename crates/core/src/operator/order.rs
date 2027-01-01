@@ -1,4 +1,5 @@
 use super::rows::{Records, RecordsLaunch, RowCount, RowCountLaunch};
+use crate::model::prelude::*;
 use crate::stream::{Counts, FieldSpan, Record, StreamStore};
 use crate::system;
 use anyhow::Result;
@@ -14,7 +15,6 @@ use bad_econ_compute::{
     system::{AsBufferArg, Chain, Config, Instance, Members, Rows, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
-use cubecl::prelude::*;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -36,24 +36,26 @@ pub enum OrderKey {
     },
 }
 
-#[derive(CubeType, CubeLaunch, FrameArg)]
+#[value(settings)]
+#[derive(FrameArg)]
 struct KeySource {
     flags: Words,
     rows: Records,
     count: RowCount,
     areas: Words,
     limit: u32,
-    #[cube(comptime)]
+    #[fixed]
     key: OrderKey,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct KeyInput {
     source: KeySource,
     keys: Words,
 }
 
-#[derive(CubeType, CubeLaunch, FrameArg)]
+#[value(settings)]
+#[derive(FrameArg)]
 struct KeyedSortInput {
     source: KeySource,
     buffer: Words,
@@ -61,14 +63,14 @@ struct KeyedSortInput {
     passes: u32,
 }
 
-#[cube]
+#[calculation]
 impl KeySource {
     fn stored(&self, row: u32, value: u32) -> u32 {
         select(row < self.count.get(), min(value, self.limit) + 1, 0u32)
     }
 
     fn key(&self, row: u32) -> u32 {
-        match comptime!(self.key) {
+        match const { self.key } {
             OrderKey::Emitted => self.flags.get(row),
             OrderKey::Field(field) => self.stored(row, self.rows.word(row, field)),
             OrderKey::Listed(field) => select(
@@ -87,13 +89,13 @@ impl KeySource {
                 self.stored(row, area)
             }
             OrderKey::Lot { home, shift } => {
-                self.stored(row, self.rows.word(row, home) >> comptime!(shift))
+                self.stored(row, self.rows.word(row, home) >> const { shift })
             }
         }
     }
 }
 
-#[cube]
+#[calculation]
 impl CrewKeys for KeySource {
     fn settle(&mut self, words: &mut Words, item: u32) -> u32 {
         let mut stored = words.get(item);
@@ -127,7 +129,8 @@ fn fill_and_sort_keys(input: Config<KeyedSortInput>, members: Members) {
     );
 }
 
-#[derive(CubeType, CubeLaunch, FrameArg)]
+#[value(settings)]
+#[derive(FrameArg)]
 struct GatherInput {
     order: Words,
     source: Records,
@@ -136,7 +139,7 @@ struct GatherInput {
     items: u32,
     region: u32,
     span: u32,
-    #[cube(comptime)]
+    #[fixed]
     fields: Arc<[FieldSpan]>,
 }
 
@@ -148,12 +151,9 @@ fn gather_rows(input: Config<GatherInput>, members: Members) {
     let position = members.item;
     if position < count {
         let row = order.item(&input.order, position);
-        input.target.copy(
-            position,
-            &input.source,
-            row,
-            comptime!(input.fields.clone()),
-        );
+        input
+            .target
+            .copy(position, &input.source, row, const { input.fields.clone() });
     }
     if position == 0 {
         input.count.publish(count, input.span);
@@ -424,12 +424,12 @@ impl Arranging<'_> {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct ListingInput {
     flags: Words,
     places: Words,
     rows: u32,
-    #[cube(comptime)]
+    #[fixed]
     mode: ScanMode,
 }
 
@@ -439,9 +439,9 @@ fn rank_listings(input: Config<ListingInput>, members: Members) {
     let row = members.item;
     let mut listed = 0u32;
     if row < input.rows {
-        listed = u32::cast_from(input.flags.get(row) != 0);
+        listed = (input.flags.get(row) != 0) as u32;
     }
-    let prefix = scan_prefix(listed, comptime!(input.mode), &members);
+    let prefix = scan_prefix(listed, const { input.mode }, &members);
     if row < input.rows {
         input.places.set(row, listed * prefix.inclusive);
     }
@@ -450,7 +450,7 @@ fn rank_listings(input: Config<ListingInput>, members: Members) {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct PackingInput {
     places: Words,
     source: Records,
@@ -458,7 +458,7 @@ struct PackingInput {
     count: RowCount,
     total: u32,
     span: u32,
-    #[cube(comptime)]
+    #[fixed]
     fields: Arc<[FieldSpan]>,
 }
 
@@ -471,13 +471,13 @@ fn pack_listings(input: Config<PackingInput>, members: Members) {
     if row < rows {
         rank = input.places.get(row);
     }
-    let block = min(row, rows - 1) / comptime!(CREW);
+    let block = min(row, rows - 1) / const { CREW };
     let before = select(block == 0, 0u32, input.places.get(rows + block - 1));
     let place = before + max(rank, 1) - 1;
     if rank > 0 && place < input.target.capacity() {
         input
             .target
-            .copy(place, &input.source, row, comptime!(input.fields.clone()));
+            .copy(place, &input.source, row, const { input.fields.clone() });
     }
     if row == 0 {
         let total = min(input.places.get(input.total), input.target.capacity());

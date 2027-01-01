@@ -1,4 +1,5 @@
 use super::rows::{Records, RecordsLaunch};
+use crate::model::prelude::*;
 use crate::{
     stream::{FieldSpan, Placed, Record, StreamStore},
     system,
@@ -11,7 +12,6 @@ use bad_econ_compute::{
     storage::tiles::Words,
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
-use cubecl::prelude::*;
 use std::sync::Arc;
 
 const EXPECTED_MIN_ROWS: usize = 4096;
@@ -24,35 +24,33 @@ enum HarvestPass {
     Pack,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct HarvestInput {
     flags: Words,
     records: Records,
     places: Words,
     packed: Words,
     rows: u32,
-    #[cube(comptime)]
+    #[fixed]
     fields: Arc<[FieldSpan]>,
-    #[cube(comptime)]
+    #[fixed]
     width: u32,
-    #[cube(comptime)]
+    #[fixed]
     pass: HarvestPass,
 }
 
-#[cube]
+#[calculation]
 impl HarvestInput {
     fn pack(&mut self, row: u32) {
         let place = self.places.get(row) - 1;
-        let first = 1 + place * comptime!(self.width);
+        let first = 1 + place * const { self.width };
         self.packed.set(first, row);
-        #[unroll]
-        for at in 0..comptime!(self.fields.len()) {
-            let field = comptime!(self.fields[at]);
-            #[unroll]
-            for word in 0..comptime!(field.words) {
+        for at in const { 0..const { self.fields.len() } } {
+            let field = const { self.fields[at] };
+            for word in const { 0..const { field.words } } {
                 let value = self.records.word_at(row, field, word);
                 self.packed
-                    .set(first + 1 + comptime!(field.start) + word, value);
+                    .set(first + 1 + const { field.start } + word, value);
             }
         }
     }
@@ -64,8 +62,8 @@ fn pack_listed(input: Config<HarvestInput>, members: Members) {
     let row = members.item;
     if row < input.rows {
         let listed = input.flags.get(row) != 0;
-        match comptime!(input.pass) {
-            HarvestPass::Mark => input.places.set(row, u32::cast_from(listed)),
+        match const { input.pass } {
+            HarvestPass::Mark => input.places.set(row, listed as u32),
             HarvestPass::Pack => {
                 if row == 0 {
                     input.packed.set(0u32, input.places.get(input.rows - 1));

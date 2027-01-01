@@ -399,6 +399,7 @@ impl<'p, 'a> Plays<'p, 'a> {
 #[cfg(test)]
 mod tests {
     use super::Play;
+    use crate::model::prelude::*;
     use crate::{
         list::{List, Listed, Listing, Packed},
         operator::harvest,
@@ -422,7 +423,6 @@ mod tests {
         system::{AccessScope, ConfigId, Footing, Reach, SystemSpec, Touch, Tracing},
         testing::device,
     };
-    use cubecl::prelude::*;
     use std::sync::Arc;
 
     const COOKS: usize = 7;
@@ -477,13 +477,13 @@ mod tests {
         mut bills: Post<Bills>,
         mut spending: Fill<Spending>,
     ) {
-        let price = menu.price + id.row + u32::cast_from(menu.tip);
+        let price = menu.price + id.row + menu.tip as u32;
         if !id.row.is_multiple_of(3) {
             dishes.list(Dish {
                 guest: id.row,
                 price,
             });
-            bills.post(id.row % comptime!(COOKS as u32), price, 1u32);
+            bills.post(id.row % const { COOKS as u32 }, price, 1u32);
         }
         spending.fill(0u32, ticks(price, 0));
         spending.fill(1u32, ticks(1u32, 0u32));
@@ -502,7 +502,7 @@ mod tests {
     fn bill_again(id: RowId, menu: Menu, dishes: Listed<Dishes>, mut bills: Post<Bills>) {
         if dishes.holds(id.row) {
             let dish = dishes.at(id.row);
-            let cook = dish.guest % comptime!(COOKS as u32);
+            let cook = dish.guest % const { COOKS as u32 };
             bills.post(cook, dish.price * menu.price, 1u32);
         }
     }
@@ -745,14 +745,14 @@ mod tests {
 
     #[parameters]
     struct Helping {
-        #[cube(comptime)]
+        #[fixed]
         serving: Serving,
         course: u32,
     }
 
     #[system(over = Plate)]
     fn serve(mut plate: PlateRow, helping: Helping) {
-        let portion = match comptime!(helping.serving) {
+        let portion = match const { helping.serving } {
             Serving::Single => 1u32,
             Serving::Double => 2u32,
         };
@@ -842,7 +842,7 @@ mod tests {
 
     #[parameters]
     struct Fitting {
-        #[cube(comptime)]
+        #[fixed]
         hand: Hand,
         size: u32,
     }
@@ -850,7 +850,7 @@ mod tests {
     #[system(over = Glove)]
     fn fit(mut glove: GloveRow, fitting: Fitting) {
         let row = glove.id().row();
-        match comptime!(fitting.hand) {
+        match const { fitting.hand } {
             Hand::Left => glove.set_left(row + fitting.size),
             Hand::Right => glove.set_right(row * fitting.size),
         }
@@ -862,14 +862,13 @@ mod tests {
     }
 
     #[system(over = Glove)]
-    fn mend(mut glove: GloveRow, drawers: ComptimeOption<Drawers>) {
-        #[comptime]
+    fn mend(mut glove: GloveRow, drawers: Option<Drawers>) {
         match &drawers {
-            ComptimeOption::Some(drawers) => {
+            Some(drawers) => {
                 let spare = drawers.at(Ref::<Drawer>::new(0u32)).spare();
                 glove.set_left(spare);
             }
-            ComptimeOption::None => glove.set_right(7u32),
+            None => glove.set_right(7u32),
         }
     }
 

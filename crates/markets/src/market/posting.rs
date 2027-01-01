@@ -41,6 +41,11 @@ use bad_econ_world::{
 };
 use eligibility::Trader;
 
+#[cfg(feature = "distributed-wallets")]
+use bad_econ_core::groups::Ranks;
+#[cfg(feature = "distributed-wallets")]
+use bad_econ_world::{purses::SavingsPurchase, tables::Band};
+
 pub struct Trades;
 pub struct Deals;
 
@@ -187,14 +192,21 @@ impl<'t, 'w, 'd> Till<'t, 'w, 'd> {
             Company::Alone => tally.then(take_home()).also(wallets).boxed(),
             Company::Crowds => {
                 let deliver = |booth: &'t Booth<'w>| {
-                    let savings = match Delivery::of(&booth.parameters) {
+                    let delivery = Delivery::of(&booth.parameters);
+                    let savings = match delivery {
                         Delivery::Savings => Some(check_savings().then(share_savings())),
                         _ => None,
                     };
-                    (
-                        booth.day(),
-                        divide_hauls().optionally(savings).then(deliver_baskets()),
-                    )
+                    let parcels = divide_hauls().optionally(savings);
+                    #[cfg(feature = "distributed-wallets")]
+                    let parcels = {
+                        let wallets = match delivery {
+                            Delivery::Savings => Some(deliver_wallets()),
+                            _ => None,
+                        };
+                        parcels.optionally(wallets)
+                    };
+                    (booth.day(), parcels.then(deliver_baskets()))
                 };
                 let others = group
                     .rest
@@ -689,6 +701,38 @@ fn check_savings(parcel: &mut Parcel, homes: Homes) {
         basket.set_payable(min(whole(units), parcel.units));
         parcel.units = 0;
     }
+}
+
+#[cfg(feature = "distributed-wallets")]
+#[bad_econ_core::filter(over = Parcel)]
+fn pending_delivery(parcel: ParcelRow) -> bool {
+    parcel.units() > 0
+}
+
+#[cfg(feature = "distributed-wallets")]
+#[model]
+#[filter(pending_delivery)]
+#[transition(Parceled -> Parceled)]
+fn deliver_wallets(parcel: &mut Parcel, homes: Homes, errands: Errands, bands: Ranks<Band>) {
+    let row = parcel.id().row();
+    let basket = homes.baskets.at(parcel.basket.target());
+    let errand = errands.at(Ref::<Errand>::new(homes.crew.stall.errand));
+    let member = homes.actors.at(Ref::<Actor>::new(row));
+    let purchase = SavingsPurchase {
+        plan: consumption::savings_plan(&homes.config, &member, basket.goal()),
+        good: errand.good(),
+        units: parcel.units,
+        price: native(parcel.unit_price),
+        draw: parcel.savings_draw,
+    };
+    let delivered = homes.wallets.try_spend_together(row, &purchase, &bands);
+    query(|| {
+        once(|| {
+            if delivered {
+                parcel.units = 0;
+            }
+        });
+    });
 }
 
 #[model]

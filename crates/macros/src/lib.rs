@@ -96,7 +96,20 @@ pub fn filter(arguments: TokenStream, item: TokenStream) -> TokenStream {
 
 #[proc_macro_attribute]
 pub fn system(arguments: TokenStream, item: TokenStream) -> TokenStream {
-    expanded(system::expand(arguments.into(), item.into()))
+    expanded(system::expand(
+        arguments.into(),
+        item.into(),
+        system::Source::Rule,
+    ))
+}
+
+#[proc_macro_attribute]
+pub fn device_system(arguments: TokenStream, item: TokenStream) -> TokenStream {
+    expanded(system::expand(
+        arguments.into(),
+        item.into(),
+        system::Source::Device,
+    ))
 }
 
 #[proc_macro_derive(FrameArg, attributes(cube))]

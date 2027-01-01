@@ -9,6 +9,7 @@ use crate::{
         prefix_sum, reduce,
         reduction::Folded,
         search::{Candidates, CandidatesExpand},
+        workgroup::WorkgroupTree,
     },
     storage::{
         flags::{FaultFlags, KernelFaults},
@@ -102,6 +103,38 @@ impl Group {
 
     pub fn leader(&self) -> bool {
         self.lane() == 0
+    }
+
+    pub fn read_lane<T: Numeric>(&self, value: T, lane: u32) -> T {
+        let index = min(lane, self.width() - 1u32);
+        match comptime!(self.mode) {
+            LaneMode::Single => value,
+            LaneMode::Tile(_) | LaneMode::Plane => {
+                plane_shuffle(value, UNIT_POS_PLANE - self.lane() + index)
+            }
+            LaneMode::Shared => {
+                let values = WorkgroupTree::lanes::<T>(value, &self.members);
+                sync_cube();
+                let result = values[index as usize];
+                sync_cube();
+                result
+            }
+        }
+    }
+
+    pub fn read_wide(&self, value: u64, lane: u32) -> u64 {
+        let low = self.read_lane::<u32>(value as u32, lane);
+        let high = self.read_lane::<u32>((value >> 32u64) as u32, lane);
+        native(ticks(low, high))
+    }
+
+    pub fn min_loss(&self, loss: f32, rank: u32) -> u32 {
+        let key = select(
+            loss >= 0.0f32 && loss < f32::MAX,
+            u32::reinterpret(loss),
+            u32::MAX,
+        );
+        self.min_by(key, rank).id
     }
 
     pub fn sum(&self, value: u32) -> u32 {

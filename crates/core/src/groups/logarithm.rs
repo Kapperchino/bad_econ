@@ -1,8 +1,8 @@
+use crate::model::prelude::*;
 use bad_econ_compute::storage::{
     layout::{HIGH_WORD, LOW_WORD},
     words::narrowed,
 };
-use cubecl::prelude::*;
 
 pub(super) const UNIT: i32 = 1 << DIGITS;
 pub(super) const ONE: u32 = 1 << SHARE_BITS;
@@ -28,63 +28,58 @@ const POWER_TERMS: [u32; 6] = [
     1_488_522_031,
 ];
 
-#[cube]
+#[calculation]
 pub(super) fn log2(value: u64) -> i32 {
     let blank = u64::leading_zeros(value);
-    let fraction = u32::cast_from((value << u64::cast_from(blank)) >> 31u64);
-    logarithm(comptime!(u64::BITS - 1).runtime() - blank, fraction)
+    let fraction = ((value << (blank as u64)) >> 31u64) as u32;
+    logarithm(const { u64::BITS - 1 } - blank, fraction)
 }
 
-#[cube]
+#[calculation]
 pub(super) fn log_of(value: u32) -> i32 {
     let word = max(value, 1);
     let blank = word.leading_zeros();
-    logarithm(
-        comptime!(u32::BITS - 1).runtime() - blank,
-        (word << blank) << 1,
-    )
+    logarithm(const { u32::BITS - 1 } - blank, (word << blank) << 1)
 }
 
-#[cube]
+#[calculation]
 fn logarithm(exponent: u32, fraction: u32) -> i32 {
     let mut digits = 0u32;
-    #[unroll]
-    for term in LOG_TERMS {
-        digits = comptime!(term).runtime() - u32::mul_hi(fraction, digits);
+    for term in const { LOG_TERMS } {
+        digits = const { term } - u32::mul_hi(fraction, digits);
     }
-    let digits = u32::mul_hi(fraction, digits) >> comptime!(SHARE_BITS - DIGITS);
-    i32::cast_from((exponent << comptime!(DIGITS)) + digits)
+    let digits = u32::mul_hi(fraction, digits) >> const { SHARE_BITS - DIGITS };
+    ((exponent << const { DIGITS }) + digits) as i32
 }
 
-#[cube]
+#[calculation]
 pub(super) fn half_power(halvings: i32) -> u32 {
-    let halvings = u32::cast_from(max(halvings, 0i32));
-    let whole = halvings >> comptime!(DIGITS);
-    let fraction = halvings << comptime!(u32::BITS - DIGITS);
+    let halvings = max(halvings, 0i32) as u32;
+    let whole = halvings >> const { DIGITS };
+    let fraction = halvings << const { u32::BITS - DIGITS };
     let mut lost = 0u32;
-    #[unroll]
-    for term in POWER_TERMS {
-        lost = comptime!(term).runtime() - u32::mul_hi(fraction, lost);
+    for term in const { POWER_TERMS } {
+        lost = const { term } - u32::mul_hi(fraction, lost);
     }
-    let left = comptime!(ONE).runtime() - u32::mul_hi(fraction, lost);
+    let left = const { ONE } - u32::mul_hi(fraction, lost);
     select(
-        whole > comptime!(SHARE_BITS).runtime(),
+        whole > const { SHARE_BITS },
         0u32,
-        left >> min(whole, comptime!(SHARE_BITS).runtime()),
+        left >> min(whole, const { SHARE_BITS }),
     )
 }
 
-#[cube]
+#[calculation]
 pub(super) fn power(doublings: i32) -> u64 {
-    let whole = (max(doublings, 0i32) >> comptime!(DIGITS as i32)) + 1i32;
-    let part = half_power((whole << comptime!(DIGITS as i32)) - doublings);
-    (u64::cast_from(part) << u64::cast_from(u32::cast_from(whole))) >> comptime!(SHARE_BITS as u64)
+    let whole = (max(doublings, 0i32) >> const { DIGITS as i32 }) + 1i32;
+    let part = half_power((whole << const { DIGITS as i32 }) - doublings);
+    ((part as u64) << ((whole as u32) as u64)) >> const { SHARE_BITS as u64 }
 }
 
-#[cube]
+#[calculation]
 pub(super) fn scaled(amount: u64, share: u32) -> u64 {
     let words = narrowed(amount);
-    let low = u64::cast_from(words.extract(LOW_WORD)) * u64::cast_from(share);
-    let high = u64::cast_from(words.extract(HIGH_WORD)) * u64::cast_from(share);
-    (high << 1u64) + (low >> comptime!(SHARE_BITS as u64))
+    let low = ((words.extract(LOW_WORD)) as u64) * (share as u64);
+    let high = ((words.extract(HIGH_WORD)) as u64) * (share as u64);
+    (high << 1u64) + (low >> const { SHARE_BITS as u64 })
 }

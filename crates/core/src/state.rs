@@ -1,3 +1,4 @@
+use crate::model::prelude::*;
 use crate::{
     overall::{Level, ROWS_EACH, Source},
     system,
@@ -12,79 +13,72 @@ use bad_econ_compute::{
     system::{AsBufferArg, BoundArgument, Config, Members, Survey, SurveyKind, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
-use cubecl::prelude::*;
 use std::marker::PhantomData;
 
 pub trait States: State {
     const COUNT: u32;
 }
 
-#[cube]
+#[calculation]
 pub trait State: ColumnLoad {
     fn index(&self) -> u32;
 }
 
-#[cube]
+#[calculation]
 pub fn take_word(words: &Words, at: u32) -> u32 {
     words.get(at)
 }
 
-#[cube]
+#[calculation]
 pub fn put_word(words: &mut Words, at: u32, word: u32) {
     words.set(at, word);
 }
 
-#[cube]
+#[calculation]
 pub fn state_code(word: u32) -> i32 {
-    i32::cast_from(word)
+    word as i32
 }
 
-#[cube]
+#[calculation]
 pub fn state_index(code: i32) -> u32 {
-    u32::cast_from(code)
+    code as u32
 }
 
-#[cube]
+#[calculation]
 pub fn state_vacant(code: i32) -> bool {
     code == 0
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct CountInput {
     source: Words,
     target: Words,
     base: u32,
     stride: u32,
     count: u32,
-    #[cube(comptime)]
+    #[fixed]
     states: u32,
-    #[cube(comptime)]
+    #[fixed]
     from: Source,
 }
 
 #[system(threads)]
 fn count_states(input: Config<CountInput>, members: Members) {
     let mut input = input.value;
-    let states = comptime!(input.states);
-    let mut counts = Array::<u32>::new(states as usize);
-    #[unroll]
-    for state in 0..states {
-        counts[state as usize] = 0u32;
-    }
+    let states = const { input.states };
+    let mut counts = filled::<u32>(0u32, const { states as usize });
     for step in 0..ROWS_EACH {
         let item = (members.group * ROWS_EACH + step) * members.width + members.unit;
         if item < input.count {
-            match comptime!(input.from) {
+            match const { input.from } {
                 Source::Column(span) => {
                     let state = input
                         .source
-                        .get(input.base + comptime!(span.start) * input.stride + item);
+                        .get(input.base + const { span.start } * input.stride + item);
                     counts[min(state, states - 1) as usize] += 1;
                 }
-                Source::Reduced =>
-                {
-                    #[unroll]
-                    for state in 0..states {
+                Source::Reduced => {
+                    for state in const { 0..states } {
                         counts[state as usize] += input.source.get(item * states + state);
                     }
                 }
@@ -92,8 +86,7 @@ fn count_states(input: Config<CountInput>, members: Members) {
         }
     }
     let mut tally = Tally::<u32>::idle();
-    #[unroll]
-    for state in 0..states {
+    for state in const { 0..states } {
         let total = tally.prefix(counts[state as usize], &members).total;
         if members.unit == 0 {
             input.target.set(members.group * states + state, total);
@@ -139,19 +132,19 @@ impl CensusStore {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct CensusInput {
     counts: Words,
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct Census<C: 'static> {
     counts: Words,
-    #[cube(comptime)]
+    #[fixed]
     column: PhantomData<C>,
 }
 
-#[cube]
+#[calculation]
 impl<C: ColumnMarker> Census<C>
 where
     C::Value: State,
@@ -160,7 +153,7 @@ where
     fn over(input: &CensusInput) -> Census<C> {
         Census::<C> {
             counts: input.counts.clone(),
-            column: comptime!(PhantomData),
+            column: const { PhantomData },
         }
     }
 

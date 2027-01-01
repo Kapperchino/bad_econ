@@ -1,4 +1,5 @@
 mod resident;
+use crate::model::prelude::*;
 use crate::{
     Buffer,
     gift::AtomicWords,
@@ -11,7 +12,6 @@ use bad_econ_compute::{
     storage::tiles::Words,
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
-use cubecl::prelude::*;
 use std::{collections::VecDeque, marker::PhantomData};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -29,7 +29,7 @@ impl Path {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct Destinations {
     tree: Words,
     ends: Words,
@@ -70,7 +70,7 @@ pub struct Network<From, To, Cost> {
     previous: Option<Buffer>,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct Search {
     edges: Words,
     paths: Words,
@@ -82,7 +82,7 @@ struct Search {
     cost: u32,
 }
 
-#[cube]
+#[calculation]
 impl Search {
     fn build(&mut self) {
         for node in 0u32..self.nodes {
@@ -142,7 +142,7 @@ enum Pass {
     Hop,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct Relax {
     edges: Words,
     paths: AtomicWords,
@@ -154,7 +154,7 @@ struct Relax {
     to: u32,
     cost: u32,
     round: u32,
-    #[cube(comptime)]
+    #[fixed]
     pass: Pass,
 }
 
@@ -162,11 +162,11 @@ struct Relax {
 fn relax(input: Config<Relax>, members: Members) {
     let net = input.value;
     let i = members.item;
-    match comptime!(net.pass) {
+    match const { net.pass } {
         Pass::Initialize | Pass::Repair => {
             if i < net.nodes {
-                #[comptime]
-                if comptime!(net.pass == Pass::Initialize) {
+                #[fixed]
+                if const { net.pass == Pass::Initialize } {
                     net.paths[(2 * i) as usize].store(select(i == net.origin, 0u32, u32::MAX));
                 }
                 net.paths[(2 * i + 1) as usize].store(select(i == net.origin, i, u32::MAX));
@@ -183,8 +183,8 @@ fn relax(input: Config<Relax>, members: Members) {
                     let distance = first + net.edges.get(net.cost + i);
                     if distance >= first && distance < u32::MAX {
                         let mut improved = false;
-                        #[comptime]
-                        if comptime!(net.pass == Pass::Distance) {
+                        #[fixed]
+                        if const { net.pass == Pass::Distance } {
                             let old = net.paths[(2 * to) as usize].fetch_min(distance);
                             improved = distance < old;
                         } else if distance == net.paths[(2 * to) as usize].load() {
@@ -206,7 +206,7 @@ fn relax(input: Config<Relax>, members: Members) {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct Update {
     edges: Words,
     previous: Words,

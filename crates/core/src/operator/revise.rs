@@ -171,7 +171,7 @@ mod tests {
     use super::*;
     use crate::{
         index::{Index, Partition, SortedBy},
-        system, table,
+        model, table,
         table::{ColumnMarker, Ref},
         world::World,
     };
@@ -232,18 +232,18 @@ mod tests {
             .for_each(|(at, &row)| stays[row as usize].write(lodgers, at));
     }
 
-    #[system(over = Lodger)]
+    #[model]
     fn rank_rents(
-        mut lodger: LodgerRow,
+        lodger: &mut Lodger,
         rented: SortedBy<lodger::rent>,
         lodged: Partition<lodger::floor>,
     ) {
         let row = lodger.id();
-        let floor = lodger.floor().row();
+        let floor = lodger.floor.row();
         let earlier = lodged.before(floor, row);
-        let found = u32::cast_from(lodged.nth(floor, earlier).row() == row.row());
-        let counted = u32::cast_from(rented.count() == lodged.total());
-        lodger.set_place(rented.nth(row.row()).row() * 4 + found * 2 + counted);
+        let found = (lodged.nth(floor, earlier).row() == row.row()) as u32;
+        let counted = (rented.count() == lodged.total()) as u32;
+        lodger.place = rented.nth(row.row()).row() * 4 + found * 2 + counted;
     }
 
     fn world(device: &Device, lodgers: &TableStore) -> World {

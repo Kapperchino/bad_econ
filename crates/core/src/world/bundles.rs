@@ -1,4 +1,5 @@
 use super::{Store, TableStore, World, WorldBuilder};
+use crate::model::prelude::*;
 use crate::{
     Ticks, bundle,
     index::{Index, Partition},
@@ -16,7 +17,6 @@ use bad_econ_compute::{
     system::{AccessScope, Grasp, View},
     testing::device,
 };
-use cubecl::prelude::*;
 use std::sync::Arc;
 
 const BAKERS: usize = 5;
@@ -63,7 +63,7 @@ impl Numbers for Debts {
 fn settle_debts(mut baker: BakerRow, prices: Res<Lookup<Prices>>, debts: Res<Lookup<Debts>>) {
     let row = baker.id().row();
     let owed = debts.get().at(row).extract(1usize);
-    baker.set_loaves(u32::cast_from(prices.get().at(row) * 4.0) + owed);
+    baker.set_loaves((prices.get().at(row) * 4.0) as u32 + owed);
 }
 
 #[bundle]
@@ -73,13 +73,12 @@ struct Kitchen {
     recipe: Recipe,
 }
 
-#[cube]
+#[calculation]
 impl Kitchen {
     fn output(&self, baker: u32) -> u32 {
-        let mut heat = 0u32;
-        for at in 0..self.owned.count(baker) {
-            heat += self.ovens.at(self.owned.nth(baker, at)).heat();
-        }
+        let heat = (0u32..self.owned.count(baker)).fold(0u32, |total, at| {
+            total + self.ovens.at(self.owned.nth(baker, at)).heat()
+        });
         heat * self.recipe.loaves
     }
 }
@@ -99,22 +98,21 @@ struct Fair {
 #[bundle]
 struct Town {
     kitchen: Kitchen,
-    fair: ComptimeOption<Fair>,
+    fair: Option<Fair>,
 }
 
-#[cube]
+#[calculation]
 impl Town {
     fn baked(&self, baker: u32) -> u32 {
         let mut crowd = 0u32;
-        #[comptime]
         match &self.fair {
-            ComptimeOption::Some(fair) => {
+            Some(fair) => {
                 for at in 0..fair.hosted.count(baker) {
                     crowd += fair.stalls.at(fair.hosted.nth(baker, at)).crowd();
                 }
                 crowd *= fair.weather.visitors;
             }
-            ComptimeOption::None => (),
+            None => (),
         }
         self.kitchen.output(baker) + crowd
     }
@@ -127,28 +125,26 @@ fn bake(mut baker: BakerRow, town: Town) {
 }
 
 #[system(over = Baker)]
-fn close_shop(mut baker: BakerRow, fair: ComptimeOption<Fair>) {
+fn close_shop(mut baker: BakerRow, fair: Option<Fair>) {
     let mut visitors = 1u32;
-    #[comptime]
     match fair {
-        ComptimeOption::Some(fair) => visitors = fair.weather.visitors,
-        ComptimeOption::None => (),
+        Some(fair) => visitors = fair.weather.visitors,
+        None => (),
     }
     baker.set_loaves(visitors);
 }
 
 #[system(over = Baker)]
-fn count_stalls(mut baker: BakerRow, hosted: ComptimeOption<Partition<stall::host>>) {
+fn count_stalls(mut baker: BakerRow, hosted: Option<Partition<stall::host>>) {
     let row = baker.id().row();
-    let count = #[comptime]
-    match &hosted {
-        ComptimeOption::Some(hosted) => hosted.count(row),
-        ComptimeOption::None => 100,
+    let count = match &hosted {
+        Some(hosted) => hosted.count(row),
+        None => 100,
     };
     baker.set_loaves(count);
 }
 
-#[derive(CubeType)]
+#[value]
 struct Shelves {
     words: Words,
 }

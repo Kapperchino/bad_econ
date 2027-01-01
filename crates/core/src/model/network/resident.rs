@@ -13,22 +13,20 @@ pub(super) fn fits(world: &World, nodes: u32, rows: usize) -> bool {
 #[system(threads)]
 pub(super) fn explore(input: Config<Search>, members: Members) {
     let mut net = input.value;
-    let mut edges = Shared::<[u32]>::new_slice(3 * CAPACITY);
-    let distances = Shared::<[Atomic<u32>]>::new_slice(CAPACITY);
-    let hops = Shared::<[Atomic<u32>]>::new_slice(CAPACITY);
-    let status = Shared::<[Atomic<u32>]>::new_slice(2usize);
-    if members.unit == 0 {
+    let crew = members.workgroup();
+    let mut edges = members.shared_words(const { 3 * CAPACITY });
+    let distances = members.shared_counters(const { CAPACITY });
+    let hops = members.shared_counters(const { CAPACITY });
+    let status = members.shared_counters(2usize);
+    if crew.leader() {
         status[0].store(0);
     }
-    let mut node = members.unit;
-    while node < net.nodes {
+    for node in crew.split(0u32, net.nodes) {
         distances[node as usize].store(select(node == net.origin, 0u32, u32::MAX));
         hops[node as usize].store(select(node == net.origin, node, u32::MAX));
-        node += members.width;
     }
-    sync_cube();
-    let mut edge = members.unit;
-    while edge < net.rows {
+    members.barrier();
+    for edge in crew.split(0u32, net.rows) {
         let from = net.edges.get(net.from + edge);
         let to = net.edges.get(net.to + edge);
         let at = edge as usize;
@@ -37,31 +35,28 @@ pub(super) fn explore(input: Config<Search>, members: Members) {
             status[0].fetch_max(edge + 1);
         }
         edges[at] = select(valid, from, net.origin);
-        edges[comptime!(CAPACITY) + at] = select(valid, to, net.origin);
-        edges[comptime!(2 * CAPACITY) + at] = net.edges.get(net.cost + edge);
-        edge += members.width;
+        edges[const { CAPACITY } + at] = select(valid, to, net.origin);
+        edges[const { 2 * CAPACITY } + at] = net.edges.get(net.cost + edge);
     }
-    sync_cube();
-    #[unroll]
-    for phase in 0..2 {
+    members.barrier();
+    for phase in const { 0..2 } {
         let mut round = 0u32;
         let mut active = true;
         while active && round < net.nodes {
-            if members.unit == 0 {
+            if crew.leader() {
                 status[1].store(0);
             }
-            sync_cube();
-            let mut cursor = members.unit;
+            members.barrier();
             let mut changed = false;
-            while cursor < net.rows {
+            for cursor in crew.split(0u32, net.rows) {
                 let at = cursor as usize;
                 let from = edges[at];
-                let to = edges[comptime!(CAPACITY) + at];
-                let cost = edges[comptime!(2 * CAPACITY) + at];
+                let to = edges[const { CAPACITY } + at];
+                let cost = edges[const { 2 * CAPACITY } + at];
                 let first = distances[from as usize].load();
                 let distance = first + cost;
                 if from != to && to != net.origin && distance >= first && distance < u32::MAX {
-                    if comptime!(phase == 0) {
+                    if const { phase == 0 } {
                         let old = distances[to as usize].fetch_min(distance);
                         changed = changed || distance < old;
                     } else if distance == distances[to as usize].load() {
@@ -70,24 +65,21 @@ pub(super) fn explore(input: Config<Search>, members: Members) {
                         changed = changed || next < old;
                     }
                 }
-                cursor += members.width;
             }
             if changed {
                 status[1].store(1);
             }
-            sync_cube();
+            members.barrier();
             active = status[1].load() != 0;
             round += 1;
-            sync_cube();
+            members.barrier();
         }
     }
-    let mut at = members.unit;
-    while at < net.nodes {
+    for at in crew.split(0u32, net.nodes) {
         net.paths.set(2 * at, distances[at as usize].load());
         net.paths.set(2 * at + 1, hops[at as usize].load());
-        at += members.width;
     }
-    if members.unit == 0 {
+    if crew.leader() {
         net.paths.set(2 * net.nodes, status[0].load());
     }
 }

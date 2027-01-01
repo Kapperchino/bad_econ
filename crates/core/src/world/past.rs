@@ -1,4 +1,5 @@
 use super::{TableStore, store::PastSource};
+use crate::model::prelude::*;
 use crate::{
     system,
     table::{ColumnId, ColumnSpan, PastInput, PastInputLaunch, TableLayout, cell_word, span_word},
@@ -9,7 +10,6 @@ use bad_econ_compute::{
     system::{AsBufferArg, BoundArgument, Config, Echoing, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
-use cubecl::prelude::*;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -18,14 +18,14 @@ struct Kept {
     target: ColumnSpan,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct KeepInput {
     table: Words,
     past: Words,
     base: u32,
     stride: u32,
     rows: u32,
-    #[cube(comptime)]
+    #[fixed]
     columns: Arc<[Kept]>,
 }
 
@@ -34,14 +34,12 @@ fn keep_columns(input: Config<KeepInput>, members: Members) {
     let mut input = input.value;
     let row = members.item;
     if row < input.rows {
-        #[unroll]
-        for at in 0..comptime!(input.columns.len()) {
-            let kept = comptime!(input.columns[at]);
-            for key in 0..comptime!(kept.source.keys()) {
+        for at in const { 0..const { input.columns.len() } } {
+            let kept = const { input.columns[at] };
+            for key in 0..const { kept.source.keys() } {
                 let source = cell_word(kept.source, input.base, input.stride, row, key);
                 let target = span_word(kept.target, input.rows, row, key);
-                #[unroll]
-                for word in 0..comptime!(kept.source.words) {
+                for word in const { 0..const { kept.source.words } } {
                     input
                         .past
                         .set(target + word, input.table.get(source + word));

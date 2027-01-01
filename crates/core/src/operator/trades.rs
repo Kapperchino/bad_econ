@@ -2,6 +2,7 @@ use super::{
     order::{Arranging, OrderKey},
     terms::{Trade, TradeHost, trade},
 };
+use crate::model::prelude::*;
 use crate::stream::{Counts, FieldSpan, Record, RecordLoad, StreamStore};
 use anyhow::Result;
 use bad_econ_compute::{
@@ -13,34 +14,33 @@ use bad_econ_compute::{
     },
     storage::tiles::Words,
 };
-use cubecl::prelude::*;
 use std::sync::Arc;
 
 const GATHERED: usize = 0;
 const SORTED: usize = 1;
 const SLOTS: usize = 2;
 
-#[derive(CubeType)]
+#[value]
 struct ClaimProbe {
     trades: Words,
     claims: u32,
     claim: u32,
 }
 
-#[cube]
+#[calculation]
 impl SortedProbe for ClaimProbe {
     fn precedes(&self, index: u32) -> bool {
         self.trades.get(self.claims + index) < self.claim
     }
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct TradeRows {
     trades: Words,
     count: u32,
 }
 
-#[cube]
+#[calculation]
 impl TradeRows {
     pub fn new(trades: &Words, count: u32) -> TradeRows {
         TradeRows {
@@ -52,7 +52,7 @@ impl TradeRows {
     pub fn first(&self, claim: u32) -> u32 {
         let probe = ClaimProbe {
             trades: self.trades.clone(),
-            claims: comptime!(FieldSpan::of::<trade::claim>().start) * self.count,
+            claims: const { FieldSpan::of::<trade::claim>().start } * self.count,
             claim,
         };
         partition_point::<ClaimProbe>(&probe, 0u32, self.count)

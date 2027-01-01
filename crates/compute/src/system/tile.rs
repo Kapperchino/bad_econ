@@ -10,6 +10,16 @@ pub enum Tile {
 }
 
 impl Tile {
+    pub const fn covering(items: usize) -> Option<Self> {
+        match items {
+            2 => Some(Self::Pair),
+            3..=4 => Some(Self::Quad),
+            5..=8 => Some(Self::Eight),
+            9..=16 => Some(Self::Sixteen),
+            _ => None,
+        }
+    }
+
     pub const fn width(self) -> u32 {
         2 << self as u32
     }

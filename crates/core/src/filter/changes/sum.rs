@@ -6,9 +6,9 @@ use crate::{
 
 pub(super) const TOTALS: &str = "changes/totals";
 
-#[derive(CubeType)]
+#[value]
 pub struct RunningSum {
-    pub words: ComptimeOption<Words>,
+    pub words: Option<Words>,
 }
 
 impl SystemParam for RunningSum {
@@ -33,7 +33,7 @@ impl SystemParam for RunningSum {
     }
 }
 
-#[cube]
+#[calculation]
 impl RunningSum {
     pub fn count(words: &Words, row: u32) -> u32 {
         words.get(row)
@@ -42,39 +42,39 @@ impl RunningSum {
     pub fn total(words: &Words, row: u32, faults: &mut Faults) -> u64 {
         let at = row * 3;
         faults.raise(
-            comptime!(FaultId::of::<ArithmeticOverflow>()),
+            const { FaultId::of::<ArithmeticOverflow>() },
             words.get(at + 2) != 0,
         );
-        u64::cast_from(words.get(at)) | (u64::cast_from(words.get(at + 1)) << 32)
+        words.get(at) as u64 | ((words.get(at + 1) as u64) << 32)
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 pub(super) struct Contributions {
     cache: AtomicWords,
     first: u32,
     predicate: u32,
     previous: u32,
     owner: u32,
-    #[cube(comptime)]
+    #[fixed]
     width: u32,
 }
 
-#[derive(CubeType)]
+#[value]
 pub(super) struct GroupChanges {
     pub previous: u32,
     pub removed: bool,
     pub changed: bool,
 }
 
-#[cube]
+#[calculation]
 impl Contributions {
     fn value(&self, table: &Words, row: u32) -> u64 {
         let mut amount = 0u64;
         if self.predicate == u32::MAX || table.get(self.predicate + row) != 0 {
-            amount = match comptime!(self.width) {
+            amount = match const { self.width } {
                 0 => 1u64,
-                1 => u64::cast_from(table.get(self.first + row)),
+                1 => table.get(self.first + row) as u64,
                 _ => table.wide(self.first + 2 * row),
             };
         }
@@ -82,45 +82,45 @@ impl Contributions {
     }
 
     fn remember(&self, row: u32, owner: u32, amount: u64) {
-        let at = self.previous + row * comptime!(self.width + 1);
+        let at = self.previous + row * const { self.width + 1 };
         let group = select(amount == 0, u32::MAX, owner);
         self.cache[at as usize].store(group);
-        if comptime!(self.width > 0) {
-            self.cache[(at + 1) as usize].store(u32::cast_from(amount));
+        if const { self.width > 0 } {
+            self.cache[(at + 1) as usize].store(amount as u32);
         }
-        if comptime!(self.width == 2) {
-            self.cache[(at + 2) as usize].store(u32::cast_from(amount >> 32));
+        if const { self.width == 2 } {
+            self.cache[(at + 2) as usize].store((amount >> 32) as u32);
         }
     }
 
     fn remembered(&self, at: u32, owner: u32) -> u64 {
-        match comptime!(self.width) {
+        match const { self.width } {
             0 => select(owner == u32::MAX, 0u64, 1u64),
-            1 => u64::cast_from(self.cache[(at + 1) as usize].load()),
+            1 => self.cache[(at + 1) as usize].load() as u64,
             _ => {
-                u64::cast_from(self.cache[(at + 1) as usize].load())
-                    | (u64::cast_from(self.cache[(at + 2) as usize].load()) << 32)
+                self.cache[(at + 1) as usize].load() as u64
+                    | ((self.cache[(at + 2) as usize].load() as u64) << 32)
             }
         }
     }
 
     fn apply(&self, owner: u32, before: u64, after: u64) {
-        if comptime!(self.width == 0) {
-            self.cache[owner as usize].fetch_add(u32::cast_from(after) - u32::cast_from(before));
+        if const { self.width == 0 } {
+            self.cache[owner as usize].fetch_add(after as u32 - before as u32);
         } else {
             let difference = after - before;
             add_limbs(
                 &self.cache,
                 owner * 3,
-                u32::cast_from(difference),
-                u32::cast_from(difference >> 32),
+                difference as u32,
+                (difference >> 32) as u32,
                 select(after < before, u32::MAX, 0u32),
             );
         }
     }
 
     pub(super) fn update(&self, table: &Words, row: u32, owner: u32, owners: u32) -> GroupChanges {
-        let at = self.previous + row * comptime!(self.width + 1);
+        let at = self.previous + row * const { self.width + 1 };
         let prior = self.cache[at as usize].load();
         let old = self.remembered(at, prior);
         let amount = self.value(table, row);
@@ -144,7 +144,7 @@ impl Contributions {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct Opening {
     contributions: Contributions,
     source: Words,
@@ -164,12 +164,12 @@ fn remember_totals(input: Config<Opening>, members: Members) {
         data.contributions.remember(row, owner, amount);
     }
     if row < data.owners {
-        if comptime!(data.contributions.width == 0) {
+        if const { data.contributions.width == 0 } {
             data.contributions.cache[row as usize].store(data.output.get(data.start + row));
         } else {
             let total = data.output.wide(data.start + row * 2);
-            data.contributions.cache[(row * 3) as usize].store(u32::cast_from(total));
-            data.contributions.cache[(row * 3 + 1) as usize].store(u32::cast_from(total >> 32));
+            data.contributions.cache[(row * 3) as usize].store(total as u32);
+            data.contributions.cache[(row * 3 + 1) as usize].store((total >> 32) as u32);
             data.contributions.cache[(row * 3 + 2) as usize].store(0u32);
         }
     }

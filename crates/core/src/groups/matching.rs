@@ -1,20 +1,20 @@
 use super::{Attribute, Tie};
+use crate::model::prelude::*;
 use crate::{
     list::{List, Listed, Listing, Packed},
+    model,
     operator::line_up,
     parameters,
     parameters::Parameters,
     play::Play,
     record,
     stream::FieldSpan,
-    system,
     system::{Clock, RowId, SystemParam},
     table::TableName,
     tally::{Post, Tally},
 };
 use bad_econ_compute::{gpu::random::mix, parallel::group::key_bits, storage::codes::Code};
 use bad_econ_words::codes::word_codes;
-use cubecl::prelude::*;
 use std::marker::PhantomData;
 
 const FAMILY_ROWS: u32 = 16;
@@ -33,7 +33,7 @@ word_codes! {
     }
 }
 
-#[cube]
+#[calculation]
 pub trait Grouping: SystemParam + 'static {
     type Row: TableName;
     type Attribute: Attribute;
@@ -43,14 +43,14 @@ pub trait Grouping: SystemParam + 'static {
     fn compatible(groups: &Self, row: u32, other: u32) -> bool;
     fn place(groups: &Self, row: u32, turn: u32) -> f32;
     fn lot(_groups: &Self) -> u32 {
-        0u32.runtime()
+        0u32
     }
     fn loss_floor(_groups: &Self, _row: u32, _other: u32) -> f32 {
-        0.0f32.runtime()
+        0.0f32
     }
     fn loss(groups: &Self, row: u32, other: u32, lot: u32) -> f32;
     fn strain(groups: &Self, row: u32) -> f32;
-    fn value(groups: &Self, row: u32, #[comptime] attribute: Self::Attribute) -> u32;
+    fn value(groups: &Self, row: u32, #[fixed] attribute: Self::Attribute) -> u32;
 }
 
 fn tied<A: Attribute>(tie: Tie) -> Vec<A> {
@@ -61,29 +61,29 @@ fn tied<A: Attribute>(tie: Tie) -> Vec<A> {
         .collect()
 }
 
-#[cube]
-pub fn alike<G: Grouping>(groups: &G, row: u32, other: u32, #[comptime] tie: Tie) -> bool {
+#[calculation]
+pub fn alike<G: Grouping>(groups: &G, row: u32, other: u32, #[fixed] tie: Tie) -> bool {
     let mut alike = true;
-    for attribute in comptime!(tied::<G::Attribute>(tie)) {
+    for attribute in const { tied::<G::Attribute>(tie) } {
         alike = alike && G::value(groups, row, attribute) == G::value(groups, other, attribute);
     }
     alike
 }
 
-#[cube]
+#[calculation]
 fn neighbourhood<G: Grouping>(groups: &G, row: u32, families: u32, turn: u32) -> u32 {
     let mut family = 0u32;
-    for attribute in comptime!(tied::<G::Attribute>(Tie::Strict)) {
+    for attribute in const { tied::<G::Attribute>(Tie::Strict) } {
         family = mix(G::value(groups, row, attribute) ^ family);
     }
-    let places = f32::cast_from(comptime!((1u32 << PLACE_BITS) - 1).runtime());
-    let place = u32::cast_from(clamp(G::place(groups, row, turn), 0.0f32, 1.0f32) * places);
-    ((family % families) << comptime!(PLACE_BITS)) | place
+    let places = const { ((1u32 << PLACE_BITS) - 1) as f32 };
+    let place = (clamp(G::place(groups, row, turn), 0.0f32, 1.0f32) * places) as u32;
+    ((family % families) << const { PLACE_BITS }) | place
 }
 
-#[cube]
+#[calculation]
 fn rank(amount: f32) -> u32 {
-    u32::reinterpret(max(amount, 0.0f32)) >> comptime!(u32::BITS - 1 - RANK_BITS)
+    u32::reinterpret(max(amount, 0.0f32)) >> const { u32::BITS - 1 - RANK_BITS }
 }
 
 const ENTRANTS_SHARE: u32 = 2;
@@ -235,7 +235,7 @@ impl<G: Grouping> Tally for Engagements<G> {
     type By = G::Row;
 }
 
-#[system(over = G::Row)]
+#[model(G::Row)]
 fn sort_groups<G: Grouping>(
     id: RowId,
     groups: G,
@@ -262,7 +262,7 @@ fn sort_groups<G: Grouping>(
         if strain > 0 {
             strains.list(Strained {
                 row: id.row,
-                ease: comptime!(HIGHEST_RANK) - strain,
+                ease: const { HIGHEST_RANK } - strain,
             });
         }
     }
@@ -278,7 +278,7 @@ word_codes! {
     }
 }
 
-#[cube]
+#[calculation]
 fn suited(one: &Relative, other: &Relative) -> Code<Match> {
     let whole = Code::<Role>::load(one.role).is(Role::Whole);
     let parting = Code::<Role>::load(one.role).is(Role::Parting);
@@ -293,7 +293,7 @@ fn suited(one: &Relative, other: &Relative) -> Code<Match> {
     Code::<Match>::select(parting && stays, Code::<Match>::of(Match::Adoption), met)
 }
 
-#[system(over = G::Row)]
+#[model(G::Row)]
 fn match_relatives<G: Grouping>(
     id: RowId,
     groups: G,
@@ -347,7 +347,7 @@ fn match_relatives<G: Grouping>(
     }
 }
 
-#[derive(CubeType)]
+#[value]
 struct TransferPlan {
     seated: u32,
     merging: u32,
@@ -355,7 +355,7 @@ struct TransferPlan {
     unused: u32,
 }
 
-#[cube]
+#[calculation]
 impl TransferPlan {
     fn new(
         room: &Room,
@@ -366,7 +366,7 @@ impl TransferPlan {
         strains: u32,
     ) -> TransferPlan {
         let used = max(room.rows, vacant) - vacant;
-        let ceiling = room.most - min(room.most, room.reserve / comptime!(ENTRANTS_SHARE));
+        let ceiling = room.most - min(room.most, room.reserve / const { ENTRANTS_SHARE });
         let headroom = ceiling - min(ceiling, used);
         let seated = min(min(vacant, waiting), headroom);
         let left = vacant - seated;
@@ -395,12 +395,12 @@ impl TransferPlan {
     }
 
     fn preview(&self, pairs: u32) -> u32 {
-        let target = u64::cast_from(self.required()) * 5u64 / 2u64;
-        u32::cast_from(min(target, u64::cast_from(pairs)))
+        let target = (self.required() as u64) * 5u64 / 2u64;
+        min(target, pairs as u64) as u32
     }
 }
 
-#[cube]
+#[calculation]
 fn score<G: Grouping>(groups: &G, pair: &Pair) -> Merger {
     Merger {
         host: pair.host,
@@ -409,7 +409,7 @@ fn score<G: Grouping>(groups: &G, pair: &Pair) -> Merger {
     }
 }
 
-#[system(over = G::Row)]
+#[model(G::Row)]
 fn estimate_mergers<G: Grouping>(
     id: RowId,
     groups: G,
@@ -424,7 +424,7 @@ fn estimate_mergers<G: Grouping>(
     }
 }
 
-#[system(over = G::Row)]
+#[model(G::Row)]
 fn shortlist<G: Grouping>(
     id: RowId,
     estimates: Listed<Estimates<G>>,
@@ -453,7 +453,7 @@ fn shortlist<G: Grouping>(
     }
 }
 
-#[system(over = G::Row)]
+#[model(G::Row)]
 fn rank_mergers<G: Grouping>(
     id: RowId,
     groups: G,
@@ -471,7 +471,7 @@ fn rank_mergers<G: Grouping>(
     }
 }
 
-#[system(over = G::Row)]
+#[model(G::Row)]
 fn choose_mergers<G: Grouping>(
     id: RowId,
     groups: G,
@@ -512,7 +512,7 @@ word_codes! {
     }
 }
 
-#[system(over = G::Row)]
+#[model(G::Row)]
 fn arrange_transfers<G: Grouping>(
     id: RowId,
     room: Room,
@@ -543,7 +543,7 @@ fn arrange_transfers<G: Grouping>(
     let mut worthwhile = place < min(dividing, unused);
     let purchase = place - min(place, unused);
     if place >= unused && place < dividing && purchase < mergers.count() {
-        let gain = comptime!(HIGHEST_RANK) - strains.at(place).ease;
+        let gain = const { HIGHEST_RANK } - strains.at(place).ease;
         worthwhile = gain > mergers.at(purchase).loss;
     }
     let divide = Code::<Errand>::select(

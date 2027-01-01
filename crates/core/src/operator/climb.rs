@@ -1,6 +1,7 @@
 use super::ladder::{supply, want};
-use super::square::{Plot, SquareView};
+use super::square::{Plot, SquareBuffers};
 use super::terms::{Fare, PriceOrder, Sharing, Trade, Welcome, gap, trade};
+use crate::model::prelude::*;
 use crate::{Ticks, stream::FieldSpan, system};
 use bad_econ_compute::{
     Device,
@@ -24,7 +25,6 @@ use bad_econ_compute::{
     system::{CallInput, Config, Members},
 };
 use burn_wgpu::CubeTensor;
-use cubecl::prelude::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u32)]
@@ -170,27 +170,30 @@ impl Seeking {
     }
 }
 
-#[derive(CubeType, CubeLaunch, Clone, Copy)]
+#[value(settings)]
+#[derive(Clone, Copy)]
 pub(super) struct ShelfRules {
-    #[cube(comptime)]
+    #[fixed]
     pub place: PlaceRule,
-    #[cube(comptime)]
+    #[fixed]
     pub prices: PriceOrder,
 }
 
-#[derive(CubeType, CubeLaunch, Clone, Copy)]
+#[value(settings)]
+#[derive(Clone, Copy)]
 pub(super) struct SearchRules {
-    #[cube(comptime)]
+    #[fixed]
     pub place: PlaceRule,
-    #[cube(comptime)]
+    #[fixed]
     pub search: StallSearch,
 }
 
-#[derive(CubeType, CubeLaunch, Clone, Copy)]
+#[value(settings)]
+#[derive(Clone, Copy)]
 pub(super) struct SharingRules {
-    #[cube(comptime)]
+    #[fixed]
     pub wants: Sharing,
-    #[cube(comptime)]
+    #[fixed]
     pub supplies: Sharing,
 }
 
@@ -206,34 +209,34 @@ enum TierEnd {
     Past,
 }
 
-#[derive(CubeType)]
+#[value]
 struct PlaceProbe {
     board: Words,
     first: u32,
     place: u32,
 }
 
-#[cube]
+#[calculation]
 impl SortedProbe for PlaceProbe {
     fn precedes(&self, index: u32) -> bool {
         self.board.get(self.first + index) < self.place
     }
 }
 
-#[derive(CubeType)]
+#[value]
 struct CutProbe {
     board: Words,
     cuts: u32,
     first: u32,
     point: Ticks,
-    #[cube(comptime)]
+    #[fixed]
     end: CutEnd,
 }
 
-#[cube]
+#[calculation]
 impl SortedProbe for CutProbe {
     fn precedes(&self, index: u32) -> bool {
-        match comptime!(self.end) {
+        match const { self.end } {
             CutEnd::Start => lt(
                 cut_before(&self.board, self.cuts, self.first, index),
                 self.point,
@@ -243,12 +246,12 @@ impl SortedProbe for CutProbe {
     }
 }
 
-#[cube]
+#[calculation]
 fn cut(board: &Words, cuts: u32, at: u32) -> Ticks {
-    board.amount(cuts + at * comptime!(TICK_WORDS as u32))
+    board.amount(cuts + at * const { TICK_WORDS as u32 })
 }
 
-#[cube]
+#[calculation]
 fn cut_before(board: &Words, cuts: u32, first: u32, at: u32) -> Ticks {
     let mut before = zero();
     if at > first {
@@ -257,7 +260,7 @@ fn cut_before(board: &Words, cuts: u32, first: u32, at: u32) -> Ticks {
     before
 }
 
-#[cube]
+#[calculation]
 fn share(part: Ticks, served: Ticks, offered: Ticks) -> Ticks {
     let mut shared = part;
     if !equal(served, offered) {
@@ -270,30 +273,30 @@ fn share(part: Ticks, served: Ticks, offered: Ticks) -> Ticks {
     shared
 }
 
-#[derive(CubeType)]
+#[value]
 struct TierProbe {
     input: ClimbView,
     price: u32,
-    #[cube(comptime)]
+    #[fixed]
     end: TierEnd,
 }
 
-#[cube]
+#[calculation]
 impl SortedProbe for TierProbe {
     fn precedes(&self, index: u32) -> bool {
         let price = self.input.supply(
             self.input.listed(index),
-            comptime!(FieldSpan::of::<supply::price>()),
+            const { FieldSpan::of::<supply::price>() },
         );
-        match comptime!(self.end) {
+        match const { self.end } {
             TierEnd::First => price < self.price,
             TierEnd::Past => price <= self.price,
         }
     }
 }
 
-#[derive(CubeType, Clone, Copy)]
-#[expand(derive(Clone))]
+#[value]
+#[derive(Clone, Copy)]
 struct Bases {
     wants: u32,
     supplies: u32,
@@ -301,8 +304,8 @@ struct Bases {
     state: u32,
 }
 
-#[derive(CubeType, Clone, Copy)]
-#[expand(derive(Clone))]
+#[value]
+#[derive(Clone, Copy)]
 struct Strides {
     wants: u32,
     supplies: u32,
@@ -310,19 +313,21 @@ struct Strides {
     line: u32,
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[value]
+#[derive(Clone, Copy)]
 pub(super) struct Stretch {
     first: u32,
     past: u32,
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[value]
+#[derive(Clone, Copy)]
 pub(super) struct Part {
     pub start: u32,
     pub count: u32,
 }
 
-#[cube]
+#[calculation]
 impl Part {
     pub fn of(rows: u32, crews: u32, crew: u32) -> Part {
         let span = ceildiv(rows, crews);
@@ -334,7 +339,8 @@ impl Part {
     }
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[value]
+#[derive(Clone, Copy)]
 pub(super) struct Edges {
     pub listed: u32,
     pub stands: u32,
@@ -342,7 +348,7 @@ pub(super) struct Edges {
     pub closes: bool,
 }
 
-#[cube]
+#[calculation]
 impl Edges {
     fn whole() -> Edges {
         Edges {
@@ -354,27 +360,28 @@ impl Edges {
     }
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[value]
+#[derive(Clone, Copy)]
 pub(super) struct Joined {
     pub count: u32,
     pub keenest: u32,
     pub resigned: u32,
 }
 
-#[derive(CubeType)]
+#[value]
 pub(super) struct Dealt {
     pub trades: u32,
     pub served: u64,
     pub spent: u64,
 }
 
-#[cube]
+#[calculation]
 impl Dealt {
     fn nothing() -> Dealt {
         Dealt {
             trades: 0u32,
-            served: u64::from_int(0),
-            spent: u64::from_int(0),
+            served: 0u64,
+            spent: 0u64,
         }
     }
 }
@@ -385,8 +392,8 @@ pub(super) enum Listing {
     Ranked,
 }
 
-#[derive(CubeType, Clone)]
-#[expand(derive(Clone))]
+#[value]
+#[derive(Clone)]
 pub(super) struct ClimbView {
     wants: Words,
     supplies: Words,
@@ -401,65 +408,65 @@ pub(super) struct ClimbView {
     fare: Fare,
 }
 
-#[cube]
+#[calculation]
 impl ClimbView {
-    pub(super) fn tracked(&self, #[comptime] word: Tracked) -> u32 {
-        self.state.get(self.bases.state + comptime!(word as u32))
+    pub(super) fn tracked(&self, #[fixed] word: Tracked) -> u32 {
+        self.state.get(self.bases.state + const { word as u32 })
     }
 
-    pub(super) fn track(&mut self, #[comptime] word: Tracked, value: u32) {
+    pub(super) fn track(&mut self, #[fixed] word: Tracked, value: u32) {
         self.state
-            .set(self.bases.state + comptime!(word as u32), value);
+            .set(self.bases.state + const { word as u32 }, value);
     }
 
     fn mark(&mut self, mark: u32, trades: u32) {
         self.state.set(
-            self.bases.state + comptime!(Tracked::Marks as u32) + mark,
+            self.bases.state + const { Tracked::Marks as u32 } + mark,
             trades,
         );
     }
 
-    fn want(&self, row: u32, #[comptime] field: FieldSpan) -> u32 {
+    fn want(&self, row: u32, #[fixed] field: FieldSpan) -> u32 {
         self.wants
-            .get(self.bases.wants + comptime!(field.start) * self.strides.wants + row)
+            .get(self.bases.wants + const { field.start } * self.strides.wants + row)
     }
 
-    fn supply(&self, row: u32, #[comptime] field: FieldSpan) -> u32 {
+    fn supply(&self, row: u32, #[fixed] field: FieldSpan) -> u32 {
         self.supplies
-            .get(self.bases.supplies + comptime!(field.start) * self.strides.supplies + row)
+            .get(self.bases.supplies + const { field.start } * self.strides.supplies + row)
     }
 
-    fn want_at(&self, row: u32, #[comptime] field: FieldSpan) -> u32 {
+    fn want_at(&self, row: u32, #[fixed] field: FieldSpan) -> u32 {
         self.bases.wants
-            + comptime!(field.start) * self.strides.wants
-            + row * comptime!(TICK_WORDS as u32)
+            + const { field.start } * self.strides.wants
+            + row * const { TICK_WORDS as u32 }
     }
 
     fn stock_at(&self, row: u32) -> u32 {
         self.bases.supplies
-            + comptime!(FieldSpan::of::<supply::amount>().start) * self.strides.supplies
-            + row * comptime!(TICK_WORDS as u32)
+            + const { FieldSpan::of::<supply::amount>().start } * self.strides.supplies
+            + row * const { TICK_WORDS as u32 }
     }
 
-    pub(super) fn shelf(&self, #[comptime] column: Shelf) -> u32 {
-        self.bases.board + comptime!(column as u32) * self.strides.shelf
+    pub(super) fn shelf(&self, #[fixed] column: Shelf) -> u32 {
+        self.bases.board + const { column as u32 } * self.strides.shelf
     }
 
-    pub(super) fn line(&self, #[comptime] column: Line) -> u32 {
-        self.shelf(comptime!(Shelf::End)) + comptime!(column as u32) * self.strides.line
+    pub(super) fn line(&self, #[fixed] column: Line) -> u32 {
+        self.shelf(const { Shelf::End }) + const { column as u32 } * self.strides.line
     }
 
-    fn meeting(&self, #[comptime] column: Meeting) -> u32 {
-        self.line(comptime!(Line::End))
-            + comptime!(column as u32) * (self.strides.shelf + self.strides.line)
+    fn meeting(&self, #[fixed] column: Meeting) -> u32 {
+        self.line(const { Line::End })
+            + const { column as u32 } * (self.strides.shelf + self.strides.line)
     }
 
     pub(super) fn listing(&self, side: u32) -> u32 {
-        self.shelf(comptime!(Shelf::Listed)) + (side % 2) * self.strides.shelf
+        self.shelf(const { Shelf::Listed }) + (side % 2) * self.strides.shelf
     }
 
     pub(super) fn queue(&self, side: u32) -> u32 {
-        self.line(comptime!(Line::Queued)) + (side % 2) * self.strides.line
+        self.line(const { Line::Queued }) + (side % 2) * self.strides.line
     }
 
     fn listed(&self, at: u32) -> u32 {
@@ -468,19 +475,19 @@ impl ClimbView {
 
     fn queued(&self, at: u32) -> u32 {
         self.board
-            .get(self.queue(self.tracked(comptime!(Tracked::Line))) + at)
+            .get(self.queue(self.tracked(const { Tracked::Line })) + at)
     }
 
     fn stand_of_offer(&self, at: u32) -> u32 {
-        self.board.get(self.shelf(comptime!(Shelf::Stand)) + at)
+        self.board.get(self.shelf(const { Shelf::Stand }) + at)
     }
 
     pub(super) fn stand_of_want(&self, row: u32) -> u32 {
-        self.board.get(self.line(comptime!(Line::Stand)) + row)
+        self.board.get(self.line(const { Line::Stand }) + row)
     }
 
     fn stall(&self, stand: u32) -> Stretch {
-        let first = self.shelf(comptime!(Shelf::First)) + stand;
+        let first = self.shelf(const { Shelf::First }) + stand;
         Stretch {
             first: self.board.get(first),
             past: self.board.get(first + 1),
@@ -491,34 +498,34 @@ impl ClimbView {
         Stretch {
             first: self
                 .board
-                .get(self.shelf(comptime!(Shelf::LineFirst)) + stand),
+                .get(self.shelf(const { Shelf::LineFirst }) + stand),
             past: self
                 .board
-                .get(self.shelf(comptime!(Shelf::LinePast)) + stand),
+                .get(self.shelf(const { Shelf::LinePast }) + stand),
         }
     }
 
     fn welcome(&self, row: u32) -> Welcome {
         Welcome {
-            access: self.want(row, comptime!(FieldSpan::of::<want::access>())),
-            limit: self.want(row, comptime!(FieldSpan::of::<want::limit>())),
+            access: self.want(row, const { FieldSpan::of::<want::access>() }),
+            limit: self.want(row, const { FieldSpan::of::<want::limit>() }),
         }
     }
 
     fn distance(&self, row: u32, x: u32, y: u32) -> u32 {
-        gap(self.want(row, comptime!(FieldSpan::of::<want::x>())), x)
-            + gap(self.want(row, comptime!(FieldSpan::of::<want::y>())), y)
+        gap(self.want(row, const { FieldSpan::of::<want::x>() }), x)
+            + gap(self.want(row, const { FieldSpan::of::<want::y>() }), y)
     }
 
-    fn cost(&self, row: u32, x: u32, y: u32, price: u32, #[comptime] place: PlaceRule) -> u32 {
-        let trips = match comptime!(place) {
+    fn cost(&self, row: u32, x: u32, y: u32, price: u32, #[fixed] place: PlaceRule) -> u32 {
+        let trips = match const { place } {
             PlaceRule::Stalls => self.fare.trips(self.distance(row, x, y)),
             _ => self.shortest_trip,
         };
-        price + trips * self.want(row, comptime!(FieldSpan::of::<want::rate>()))
+        price + trips * self.want(row, const { FieldSpan::of::<want::rate>() })
     }
 
-    fn tier(&self, stall: &Stretch, price: u32, #[comptime] end: TierEnd) -> u32 {
+    fn tier(&self, stall: &Stretch, price: u32, #[fixed] end: TierEnd) -> u32 {
         let probe = TierProbe {
             input: self.clone(),
             price,
@@ -527,10 +534,10 @@ impl ClimbView {
         partition_point::<TierProbe>(&probe, stall.first, stall.past)
     }
 
-    fn offer_point(&self, stall: &Stretch, point: Ticks, #[comptime] end: CutEnd) -> u32 {
+    fn offer_point(&self, stall: &Stretch, point: Ticks, #[fixed] end: CutEnd) -> u32 {
         let probe = CutProbe {
             board: self.board.clone(),
-            cuts: self.shelf(comptime!(Shelf::Cut)),
+            cuts: self.shelf(const { Shelf::Cut }),
             first: stall.first,
             point,
             end,
@@ -538,10 +545,10 @@ impl ClimbView {
         partition_point::<CutProbe>(&probe, stall.first, stall.past)
     }
 
-    fn claim_point(&self, crowd: &Stretch, point: Ticks, #[comptime] end: CutEnd) -> u32 {
+    fn claim_point(&self, crowd: &Stretch, point: Ticks, #[fixed] end: CutEnd) -> u32 {
         let probe = CutProbe {
             board: self.board.clone(),
-            cuts: self.line(comptime!(Line::Cut)),
+            cuts: self.line(const { Line::Cut }),
             first: crowd.first,
             point,
             end,
@@ -550,7 +557,7 @@ impl ClimbView {
     }
 }
 
-#[derive(CubeType)]
+#[value]
 pub(super) struct ClimbInput {
     pub view: ClimbView,
     book: Words,
@@ -566,15 +573,15 @@ pub(super) struct ClimbInput {
     mark: u32,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 pub(super) struct SquareInput {
-    pub square: SquareView,
+    pub square: SquareBuffers,
     pub tallies: Words,
 }
 
-#[cube]
+#[calculation]
 impl ClimbInput {
-    pub(super) fn at(square: &SquareView, stand: u32) -> ClimbInput {
+    pub(super) fn at(square: &SquareBuffers, stand: u32) -> ClimbInput {
         ClimbInput {
             view: ClimbView {
                 wants: square.wants.clone(),
@@ -582,50 +589,50 @@ impl ClimbInput {
                 board: square.board.clone(),
                 state: square.state.clone(),
                 bases: Bases {
-                    wants: square.plot(stand, comptime!(Plot::Wants)),
-                    supplies: square.plot(stand, comptime!(Plot::Supplies)),
-                    board: square.plot(stand, comptime!(Plot::Board)),
-                    state: square.plot(stand, comptime!(Plot::State)),
+                    wants: square.plot(stand, const { Plot::Wants }),
+                    supplies: square.plot(stand, const { Plot::Supplies }),
+                    board: square.plot(stand, const { Plot::Board }),
+                    state: square.plot(stand, const { Plot::State }),
                 },
                 strides: Strides {
-                    wants: square.plot(stand, comptime!(Plot::WantRows)),
-                    supplies: square.plot(stand, comptime!(Plot::SupplyRows)),
-                    shelf: square.plot(stand, comptime!(Plot::Shelf)),
-                    line: square.plot(stand, comptime!(Plot::Line)),
+                    wants: square.plot(stand, const { Plot::WantRows }),
+                    supplies: square.plot(stand, const { Plot::SupplyRows }),
+                    shelf: square.plot(stand, const { Plot::Shelf }),
+                    line: square.plot(stand, const { Plot::Line }),
                 },
-                buyers: square.plot(stand, comptime!(Plot::Buyers)),
-                sellers: square.plot(stand, comptime!(Plot::Sellers)),
-                passes: square.plot(stand, comptime!(Plot::Passes)),
+                buyers: square.plot(stand, const { Plot::Buyers }),
+                sellers: square.plot(stand, const { Plot::Sellers }),
+                passes: square.plot(stand, const { Plot::Passes }),
                 shortest_trip: square.shortest_trip,
                 fare: square.fare,
             },
             book: square.book.clone(),
-            first_booked: square.plot(stand, comptime!(Plot::Book)),
+            first_booked: square.plot(stand, const { Plot::Book }),
             node_of: square.node_of.clone(),
             arranged: square.arranged.clone(),
-            first_arranged: square.plot(stand, comptime!(Plot::Arranged)),
-            room: square.plot(stand, comptime!(Plot::Room)),
-            scale: square.plot(stand, comptime!(Plot::Scale)),
+            first_arranged: square.plot(stand, const { Plot::Arranged }),
+            room: square.plot(stand, const { Plot::Room }),
+            scale: square.plot(stand, const { Plot::Scale }),
             class: square.class,
             round: square.round,
             audience: square.audience,
-            mark: square.rung * square.plot(stand, comptime!(Plot::Classes)) + square.class,
+            mark: square.rung * square.plot(stand, const { Plot::Classes }) + square.class,
         }
     }
 
     pub(super) fn opening(&self) -> u32 {
-        let mut open = self.view.tracked(comptime!(Tracked::Open));
-        let traded = self.view.tracked(comptime!(Tracked::RoundTrades));
+        let mut open = self.view.tracked(const { Tracked::Open });
+        let traded = self.view.tracked(const { Tracked::RoundTrades });
         if self.class == 0 {
-            open = u32::cast_from(self.round == 0 || (open == 1 && traded > 0));
+            open = (self.round == 0 || (open == 1 && traded > 0)) as u32;
         }
         open
     }
 
     pub(super) fn track_opening(&mut self, open: u32) {
         if self.class == 0 {
-            self.view.track(comptime!(Tracked::Open), open);
-            self.view.track(comptime!(Tracked::RoundTrades), 0);
+            self.view.track(const { Tracked::Open }, open);
+            self.view.track(const { Tracked::RoundTrades }, 0);
         }
     }
 
@@ -638,39 +645,39 @@ impl ClimbInput {
         select(open == 1, self.view.sellers, 0)
     }
 
-    fn candidate(&self, at: u32, #[comptime] listing: Listing) -> u32 {
-        match comptime!(listing) {
+    fn candidate(&self, at: u32, #[fixed] listing: Listing) -> u32 {
+        match const { listing } {
             Listing::Arranged => self.arranged.get(self.first_arranged + at),
             Listing::Ranked => at,
         }
     }
 
-    fn place(&self, x: u32, y: u32, home: u32, #[comptime] place: PlaceRule) -> u32 {
-        match comptime!(place) {
+    fn place(&self, x: u32, y: u32, home: u32, #[fixed] place: PlaceRule) -> u32 {
+        match const { place } {
             PlaceRule::Spots | PlaceRule::Stalls => x * self.scale + y,
             PlaceRule::Areas => self.node_of.get(home),
             PlaceRule::Lots => home >> self.scale,
         }
     }
 
-    fn supply_place(&self, row: u32, #[comptime] place: PlaceRule) -> u32 {
+    fn supply_place(&self, row: u32, #[fixed] place: PlaceRule) -> u32 {
         self.place(
             self.view
-                .supply(row, comptime!(FieldSpan::of::<supply::x>())),
+                .supply(row, const { FieldSpan::of::<supply::x>() }),
             self.view
-                .supply(row, comptime!(FieldSpan::of::<supply::y>())),
+                .supply(row, const { FieldSpan::of::<supply::y>() }),
             self.view
-                .supply(row, comptime!(FieldSpan::of::<supply::home>())),
+                .supply(row, const { FieldSpan::of::<supply::home>() }),
             place,
         )
     }
 
-    pub(super) fn parted(&self, left: u32, right: u32, #[comptime] place: PlaceRule) -> bool {
-        let places = self.view.shelf(comptime!(Shelf::Place));
+    pub(super) fn parted(&self, left: u32, right: u32, #[fixed] place: PlaceRule) -> bool {
+        let places = self.view.shelf(const { Shelf::Place });
         let mut parted = self.view.board.get(places + left) != self.view.board.get(places + right);
-        if comptime!(place == PlaceRule::Stalls) {
-            let price = comptime!(FieldSpan::of::<supply::price>());
-            let kind = comptime!(FieldSpan::of::<supply::kind>());
+        if const { place == PlaceRule::Stalls } {
+            let price = const { FieldSpan::of::<supply::price>() };
+            let kind = const { FieldSpan::of::<supply::kind>() };
             parted = parted
                 || self.view.supply(left, price) != self.view.supply(right, price)
                 || self.view.supply(left, kind) != self.view.supply(right, kind);
@@ -678,7 +685,7 @@ impl ClimbInput {
         parted
     }
 
-    fn opens(&self, rows: u32, at: u32, edges: &Edges, #[comptime] place: PlaceRule) -> bool {
+    fn opens(&self, rows: u32, at: u32, edges: &Edges, #[fixed] place: PlaceRule) -> bool {
         let mut opens = edges.opens;
         if at > 0 {
             opens = self.parted(
@@ -694,24 +701,24 @@ impl ClimbInput {
         let place = self
             .view
             .board
-            .get(self.view.shelf(comptime!(Shelf::Place)) + row);
+            .get(self.view.shelf(const { Shelf::Place }) + row);
         let x = self
             .view
-            .supply(row, comptime!(FieldSpan::of::<supply::x>()));
+            .supply(row, const { FieldSpan::of::<supply::x>() });
         let y = self
             .view
-            .supply(row, comptime!(FieldSpan::of::<supply::y>()));
+            .supply(row, const { FieldSpan::of::<supply::y>() });
         let price = self
             .view
-            .supply(row, comptime!(FieldSpan::of::<supply::price>()));
+            .supply(row, const { FieldSpan::of::<supply::price>() });
         let kind = self
             .view
-            .supply(row, comptime!(FieldSpan::of::<supply::kind>()));
-        let lead_place = self.view.shelf(comptime!(Shelf::LeadPlace)) + stand;
-        let lead_x = self.view.shelf(comptime!(Shelf::LeadX)) + stand;
-        let lead_y = self.view.shelf(comptime!(Shelf::LeadY)) + stand;
-        let lead_price = self.view.shelf(comptime!(Shelf::LeadPrice)) + stand;
-        let lead_kind = self.view.shelf(comptime!(Shelf::LeadKind)) + stand;
+            .supply(row, const { FieldSpan::of::<supply::kind>() });
+        let lead_place = self.view.shelf(const { Shelf::LeadPlace }) + stand;
+        let lead_x = self.view.shelf(const { Shelf::LeadX }) + stand;
+        let lead_y = self.view.shelf(const { Shelf::LeadY }) + stand;
+        let lead_price = self.view.shelf(const { Shelf::LeadPrice }) + stand;
+        let lead_kind = self.view.shelf(const { Shelf::LeadKind }) + stand;
         self.view.board.set(lead_place, place);
         self.view.board.set(lead_x, x);
         self.view.board.set(lead_y, y);
@@ -724,7 +731,7 @@ impl ClimbInput {
         if interests {
             interests = self
                 .view
-                .supply(row, comptime!(FieldSpan::of::<supply::price>()))
+                .supply(row, const { FieldSpan::of::<supply::price>() })
                 <= keenest;
         }
         interests
@@ -736,23 +743,22 @@ impl ClimbInput {
         part: &Part,
         target: u32,
         members: &Members,
-        #[comptime] place: PlaceRule,
-        #[comptime] listing: Listing,
+        #[fixed] place: PlaceRule,
+        #[fixed] listing: Listing,
     ) -> u32 {
         let candidates = Chunk::of(part.count, members);
-        let keenest = self.view.tracked(comptime!(Tracked::Keenest));
-        let mut stocked = 0u32;
-        for at in candidates.start..candidates.end {
+        let keenest = self.view.tracked(const { Tracked::Keenest });
+        let stocked = (candidates.start..candidates.end).fold(0u32, |count, at| {
             let row = self.candidate(part.start + at, listing);
-            stocked += u32::cast_from(self.interests(row, keenest));
-        }
+            count + self.interests(row, keenest) as u32
+        });
         let listed = tally.prefix(stocked, members);
         let mut next = target + listed.inclusive - stocked;
         for at in candidates.start..candidates.end {
             let row = self.candidate(part.start + at, listing);
             if self.interests(row, keenest) {
                 let node = self.supply_place(row, place);
-                let key = self.view.shelf(comptime!(Shelf::Place)) + row;
+                let key = self.view.shelf(const { Shelf::Place }) + row;
                 self.view.board.set(next, row);
                 self.view.board.set(key, node);
                 next += 1;
@@ -768,32 +774,31 @@ impl ClimbInput {
         rows: &Part,
         edges: &Edges,
         members: &Members,
-        #[comptime] place: PlaceRule,
-        #[comptime] prices: PriceOrder,
+        #[fixed] place: PlaceRule,
+        #[fixed] prices: PriceOrder,
     ) -> u32 {
         let chunk = Chunk::of(rows.count, members);
-        let mut opened = 0u32;
-        for at in chunk.start..chunk.end {
-            opened += u32::cast_from(self.opens(rows.start, at, edges, place));
-        }
+        let opened = (chunk.start..chunk.end).fold(0u32, |count, at| {
+            count + self.opens(rows.start, at, edges, place) as u32
+        });
         let stands = tally.prefix(opened, members);
         let mut past = edges.stands + stands.inclusive - opened;
         for at in chunk.start..chunk.end {
             let opens = self.opens(rows.start, at, edges, place);
-            past += u32::cast_from(opens);
+            past += opens as u32;
             let stand = past - 1;
             let row = self.view.board.get(rows.start + at);
-            let stand_of = self.view.shelf(comptime!(Shelf::Stand)) + edges.listed + at;
+            let stand_of = self.view.shelf(const { Shelf::Stand }) + edges.listed + at;
             self.view.board.set(stand_of, stand);
             if opens {
-                let first = self.view.shelf(comptime!(Shelf::First)) + stand;
-                let line_first = self.view.shelf(comptime!(Shelf::LineFirst)) + stand;
-                let line_past = self.view.shelf(comptime!(Shelf::LinePast)) + stand;
+                let first = self.view.shelf(const { Shelf::First }) + stand;
+                let line_first = self.view.shelf(const { Shelf::LineFirst }) + stand;
+                let line_past = self.view.shelf(const { Shelf::LinePast }) + stand;
                 self.view.board.set(first, edges.listed + at);
                 self.view.board.set(line_first, 0);
                 self.view.board.set(line_past, 0);
             }
-            let leads = match comptime!(prices) {
+            let leads = match const { prices } {
                 PriceOrder::CheapestFirst => opens,
                 PriceOrder::DearestFirst => {
                     let mut last = edges.closes;
@@ -811,32 +816,32 @@ impl ClimbInput {
     }
 
     pub(super) fn close_shelf(&mut self, listed: u32, stands: u32) -> u32 {
-        let end = self.view.shelf(comptime!(Shelf::First)) + stands;
+        let end = self.view.shelf(const { Shelf::First }) + stands;
         let mut seekers = 0u32;
         if listed > 0 {
             seekers = select(
                 self.everyone_seeks(),
                 self.view.buyers,
-                self.view.tracked(comptime!(Tracked::Queued)),
+                self.view.tracked(const { Tracked::Queued }),
             );
         }
         self.view.board.set(end, listed);
-        self.view.track(comptime!(Tracked::Shown), listed);
-        self.view.track(comptime!(Tracked::Stands), stands);
-        self.view.track(comptime!(Tracked::Seekers), seekers);
+        self.view.track(const { Tracked::Shown }, listed);
+        self.view.track(const { Tracked::Stands }, stands);
+        self.view.track(const { Tracked::Seekers }, seekers);
         seekers
     }
 
     fn everyone_seeks(&self) -> bool {
-        self.audience == comptime!(Audience::Everyone as u32)
+        self.audience == const { Audience::Everyone as u32 }
     }
 
     pub(super) fn seekers(&self) -> u32 {
-        self.view.tracked(comptime!(Tracked::Seekers))
+        self.view.tracked(const { Tracked::Seekers })
     }
 
     pub(super) fn seeking(&self, round: u32) -> u32 {
-        self.view.line(comptime!(Line::Seeking)) + (round % 2) * self.view.strides.line
+        self.view.line(const { Line::Seeking }) + (round % 2) * self.view.strides.line
     }
 
     fn seeker(&self, at: u32) -> u32 {
@@ -851,8 +856,8 @@ impl ClimbInput {
         &mut self,
         calls: &CallInput,
         members: &Members,
-        #[comptime] place: PlaceRule,
-        #[comptime] prices: PriceOrder,
+        #[fixed] place: PlaceRule,
+        #[fixed] prices: PriceOrder,
     ) {
         let mut sorter = RowSorter::idle();
         let everyone = Part {
@@ -865,10 +870,12 @@ impl ClimbInput {
             self.view.listing(0),
             members,
             place,
-            comptime!(match place {
-                PlaceRule::Spots | PlaceRule::Stalls => Listing::Arranged,
-                PlaceRule::Areas | PlaceRule::Lots => Listing::Ranked,
-            }),
+            const {
+                match place {
+                    PlaceRule::Spots | PlaceRule::Stalls => Listing::Arranged,
+                    PlaceRule::Areas | PlaceRule::Lots => Listing::Ranked,
+                }
+            },
         );
         for pass in 0..self.view.passes {
             let row_pass = RowPass {
@@ -877,11 +884,11 @@ impl ClimbInput {
                 count: listed,
                 shift: pass * DIGIT_BITS,
             };
-            let keys = self.view.shelf(comptime!(Shelf::Place));
+            let keys = self.view.shelf(const { Shelf::Place });
             sorter.pass(
                 &mut self.view.board,
                 keys,
-                comptime!(0u32),
+                const { 0u32 },
                 row_pass,
                 members,
             );
@@ -900,20 +907,19 @@ impl ClimbInput {
         );
         if members.unit == 0 {
             let seekers = self.close_shelf(listed, stands);
-            calls.call(members.part, seekers, comptime!(Call::Seek as usize));
+            calls.call(members.part, seekers, const { Call::Seek as usize });
         }
     }
 
-    fn stand_at(&self, row: u32, #[comptime] place: PlaceRule) -> u32 {
+    fn stand_at(&self, row: u32, #[fixed] place: PlaceRule) -> u32 {
         let node = self.place(
-            self.view.want(row, comptime!(FieldSpan::of::<want::x>())),
-            self.view.want(row, comptime!(FieldSpan::of::<want::y>())),
-            self.view
-                .want(row, comptime!(FieldSpan::of::<want::home>())),
+            self.view.want(row, const { FieldSpan::of::<want::x>() }),
+            self.view.want(row, const { FieldSpan::of::<want::y>() }),
+            self.view.want(row, const { FieldSpan::of::<want::home>() }),
             place,
         );
-        let first = self.view.shelf(comptime!(Shelf::LeadPlace));
-        let stands = self.view.tracked(comptime!(Tracked::Stands));
+        let first = self.view.shelf(const { Shelf::LeadPlace });
+        let stands = self.view.tracked(const { Tracked::Stands });
         let probe = PlaceProbe {
             board: self.view.board.clone(),
             first,
@@ -928,16 +934,16 @@ impl ClimbInput {
     }
 
     fn consider(&self, seeker: &Seeker, best: &mut Found, stall: u32) {
-        let distance = gap(seeker.x, self.led(stall, comptime!(Shelf::LeadX)))
-            + gap(seeker.y, self.led(stall, comptime!(Shelf::LeadY)));
+        let distance = gap(seeker.x, self.led(stall, const { Shelf::LeadX }))
+            + gap(seeker.y, self.led(stall, const { Shelf::LeadY }));
         if distance <= best.bound {
             let trips = self.view.fare.trips(distance);
             let lot = mix(seeker.owner ^ mix(stall ^ self.round));
             if trips < best.trips || lot < best.lot {
-                let cost = self.led(stall, comptime!(Shelf::LeadPrice)) + trips * seeker.rate;
+                let cost = self.led(stall, const { Shelf::LeadPrice }) + trips * seeker.rate;
                 if seeker
                     .welcome
-                    .accepts(self.led(stall, comptime!(Shelf::LeadKind)), cost)
+                    .accepts(self.led(stall, const { Shelf::LeadKind }), cost)
                     && !lt(seeker.budget, ticks(cost, 0))
                 {
                     best.stall = stall;
@@ -950,37 +956,37 @@ impl ClimbInput {
     }
 
     fn price_aisle(&mut self, aisle: u32) {
-        let stalls = self.view.tracked(comptime!(Tracked::Stands));
-        let first = aisle * comptime!(AISLE_STALLS);
+        let stalls = self.view.tracked(const { Tracked::Stands });
+        let first = aisle * const { AISLE_STALLS };
         if first < stalls {
             let mut cheapest = max_word();
-            for stall in first..min(first + comptime!(AISLE_STALLS), stalls) {
-                cheapest = min(cheapest, self.led(stall, comptime!(Shelf::LeadPrice)));
+            for stall in first..min(first + const { AISLE_STALLS }, stalls) {
+                cheapest = min(cheapest, self.led(stall, const { Shelf::LeadPrice }));
             }
-            let priced = self.view.shelf(comptime!(Shelf::Aisle)) + aisle;
+            let priced = self.view.shelf(const { Shelf::Aisle }) + aisle;
             self.view.board.set(priced, cheapest);
         }
     }
 
     fn beckons(&self, seeker: &Seeker, bound: u32, aisle: u32, stalls: u32) -> bool {
-        let first = aisle * comptime!(AISLE_STALLS);
-        let last = min(first + comptime!(AISLE_STALLS), stalls) - 1;
-        let west = self.led(first, comptime!(Shelf::LeadX));
-        let east = self.led(last, comptime!(Shelf::LeadX));
+        let first = aisle * const { AISLE_STALLS };
+        let last = min(first + const { AISLE_STALLS }, stalls) - 1;
+        let west = self.led(first, const { Shelf::LeadX });
+        let east = self.led(last, const { Shelf::LeadX });
         let distance = (max(seeker.x, west) - seeker.x) + (seeker.x - min(seeker.x, east));
-        let least = self.led(aisle, comptime!(Shelf::Aisle));
+        let least = self.led(aisle, const { Shelf::Aisle });
         distance <= bound && least + self.view.fare.trips(distance) * seeker.rate <= seeker.means
     }
 
     fn walk(&self, seeker: &Seeker, best: &mut Found, nearby: &Stretch, first: u32, step: u32) {
-        let stalls = self.view.tracked(comptime!(Tracked::Stands));
-        let mut aisle = nearby.first / comptime!(AISLE_STALLS) + first;
-        let past = ceildiv(nearby.past, comptime!(AISLE_STALLS));
+        let stalls = self.view.tracked(const { Tracked::Stands });
+        let mut aisle = nearby.first / const { AISLE_STALLS } + first;
+        let past = ceildiv(nearby.past, const { AISLE_STALLS });
         while aisle < past {
             if self.beckons(seeker, best.bound, aisle, stalls) {
-                let opens = aisle * comptime!(AISLE_STALLS);
+                let opens = aisle * const { AISLE_STALLS };
                 let from = max(opens, nearby.first);
-                let to = min(opens + comptime!(AISLE_STALLS), nearby.past);
+                let to = min(opens + const { AISLE_STALLS }, nearby.past);
                 for stall in from..to {
                     self.consider(seeker, best, stall);
                 }
@@ -995,9 +1001,9 @@ impl ClimbInput {
         best: &mut Found,
         nearby: &Stretch,
         members: &Members,
-        #[comptime] search: StallSearch,
+        #[fixed] search: StallSearch,
     ) {
-        match comptime!(search) {
+        match const { search } {
             StallSearch::Scanning => {
                 for stall in nearby.first..nearby.past {
                     self.consider(seeker, best, stall);
@@ -1013,15 +1019,15 @@ impl ClimbInput {
     }
 
     fn bargain(&self, seeker: &Seeker, best: &mut Found, stall: u32) {
-        let distance = gap(seeker.x, self.led(stall, comptime!(Shelf::LeadX)))
-            + gap(seeker.y, self.led(stall, comptime!(Shelf::LeadY)));
-        let cost = self.led(stall, comptime!(Shelf::LeadPrice))
+        let distance = gap(seeker.x, self.led(stall, const { Shelf::LeadX }))
+            + gap(seeker.y, self.led(stall, const { Shelf::LeadY }));
+        let cost = self.led(stall, const { Shelf::LeadPrice })
             + self.view.fare.trips(distance) * seeker.rate;
         if distance <= self.view.fare.reach
             && cost < best.bound
             && seeker
                 .welcome
-                .accepts(self.led(stall, comptime!(Shelf::LeadKind)), cost)
+                .accepts(self.led(stall, const { Shelf::LeadKind }), cost)
             && !lt(seeker.budget, ticks(cost, 0))
         {
             best.stall = stall;
@@ -1032,7 +1038,7 @@ impl ClimbInput {
     fn stalls_west_of(&self, x: u32, stalls: u32) -> u32 {
         let probe = PlaceProbe {
             board: self.view.board.clone(),
-            first: self.view.shelf(comptime!(Shelf::LeadX)),
+            first: self.view.shelf(const { Shelf::LeadX }),
             place: x,
         };
         partition_point::<PlaceProbe>(&probe, 0u32, stalls)
@@ -1047,7 +1053,7 @@ impl ClimbInput {
 
     fn first_radius(&self, stalls: u32) -> u32 {
         select(
-            stalls <= comptime!(SCANNED_STALLS),
+            stalls <= const { SCANNED_STALLS },
             self.view.fare.reach,
             min(self.view.fare.speed, self.view.fare.reach),
         )
@@ -1060,11 +1066,11 @@ impl ClimbInput {
         )
     }
 
-    fn nearest_stall(&self, row: u32, members: &Members, #[comptime] search: StallSearch) -> u32 {
+    fn nearest_stall(&self, row: u32, members: &Members, #[fixed] search: StallSearch) -> u32 {
         let welcome = self.view.welcome(row);
         let budget = self.view.wants.amount(
             self.view
-                .want_at(row, comptime!(FieldSpan::of::<want::budget>())),
+                .want_at(row, const { FieldSpan::of::<want::budget>() }),
         );
         let cash = select(
             budget.extract(HIGH_WORD) == 0,
@@ -1075,12 +1081,10 @@ impl ClimbInput {
             means: min(cash, welcome.dearest()),
             owner: self
                 .view
-                .want(row, comptime!(FieldSpan::of::<want::owner>())),
-            x: self.view.want(row, comptime!(FieldSpan::of::<want::x>())),
-            y: self.view.want(row, comptime!(FieldSpan::of::<want::y>())),
-            rate: self
-                .view
-                .want(row, comptime!(FieldSpan::of::<want::rate>())),
+                .want(row, const { FieldSpan::of::<want::owner>() }),
+            x: self.view.want(row, const { FieldSpan::of::<want::x>() }),
+            y: self.view.want(row, const { FieldSpan::of::<want::y>() }),
+            rate: self.view.want(row, const { FieldSpan::of::<want::rate>() }),
             welcome,
             budget,
         };
@@ -1090,12 +1094,12 @@ impl ClimbInput {
             lot: max_word(),
             bound: self.view.fare.reach,
         };
-        let stalls = self.view.tracked(comptime!(Tracked::Stands));
-        match comptime!(search) {
+        let stalls = self.view.tracked(const { Tracked::Stands });
+        match const { search } {
             StallSearch::Browsing => {
                 let start = mix(seeker.owner ^ mix(self.round + 1)) % max(stalls, 1);
                 best.bound = max_word();
-                for step in 0..min(stalls, comptime!(BROWSED_STALLS)) {
+                for step in 0..min(stalls, const { BROWSED_STALLS }) {
                     let stall = start + step;
                     self.bargain(
                         &seeker,
@@ -1123,9 +1127,9 @@ impl ClimbInput {
         &mut self,
         row: u32,
         members: &Members,
-        #[comptime] search: StallSearch,
+        #[fixed] search: StallSearch,
     ) -> u32 {
-        let record = self.view.line(comptime!(Line::GivenUp)) + row;
+        let record = self.view.line(const { Line::GivenUp }) + row;
         let class = 1u32 << self.class;
         let given_up = self.view.board.get(record);
         let mut chosen = max_word();
@@ -1141,14 +1145,14 @@ impl ClimbInput {
         chosen
     }
 
-    fn speaks(&self, members: &Members, #[comptime] search: StallSearch) -> bool {
-        match comptime!(search) {
+    fn speaks(&self, members: &Members, #[fixed] search: StallSearch) -> bool {
+        match const { search } {
             StallSearch::Together(_) => members.unit == 0,
             _ => true,
         }
     }
 
-    fn led(&self, stand: u32, #[comptime] column: Shelf) -> u32 {
+    fn led(&self, stand: u32, #[fixed] column: Shelf) -> u32 {
         self.view.board.get(self.view.shelf(column) + stand)
     }
 
@@ -1156,8 +1160,8 @@ impl ClimbInput {
         &mut self,
         at: u32,
         members: &Members,
-        #[comptime] place: PlaceRule,
-        #[comptime] search: StallSearch,
+        #[fixed] place: PlaceRule,
+        #[fixed] search: StallSearch,
     ) {
         if at < self.seekers() {
             self.seek(self.seeker(at), members, place, search);
@@ -1168,49 +1172,48 @@ impl ClimbInput {
         &mut self,
         row: u32,
         members: &Members,
-        #[comptime] place: PlaceRule,
-        #[comptime] search: StallSearch,
+        #[fixed] place: PlaceRule,
+        #[fixed] search: StallSearch,
     ) {
         let wanted = self.view.wants.amount(
             self.view
-                .want_at(row, comptime!(FieldSpan::of::<want::amount>())),
+                .want_at(row, const { FieldSpan::of::<want::amount>() }),
         );
         let mut stand = max_word();
         let mut admitted = zero();
         if !equal(wanted, zero()) {
-            stand = match comptime!(place) {
+            stand = match const { place } {
                 PlaceRule::Stalls => self.reachable_stall(row, members, search),
                 _ => self.stand_at(row, place),
             };
             if stand != max_word() {
-                let x = self.led(stand, comptime!(Shelf::LeadX));
-                let y = self.led(stand, comptime!(Shelf::LeadY));
-                let price = self.led(stand, comptime!(Shelf::LeadPrice));
-                let kind = self.led(stand, comptime!(Shelf::LeadKind));
+                let x = self.led(stand, const { Shelf::LeadX });
+                let y = self.led(stand, const { Shelf::LeadY });
+                let price = self.led(stand, const { Shelf::LeadPrice });
+                let kind = self.led(stand, const { Shelf::LeadKind });
                 let cost = self.view.cost(row, x, y, price, place);
                 if self.view.welcome(row).accepts(kind, cost) {
                     let budget = self.view.wants.amount(
                         self.view
-                            .want_at(row, comptime!(FieldSpan::of::<want::budget>())),
+                            .want_at(row, const { FieldSpan::of::<want::budget>() }),
                     );
                     admitted = minimum(wanted, divide(budget, max(cost, 1)));
                 }
             }
         }
-        let chosen = self.view.line(comptime!(Line::Stand)) + row;
-        let allowed =
-            self.view.line(comptime!(Line::Admitted)) + row * comptime!(TICK_WORDS as u32);
+        let chosen = self.view.line(const { Line::Stand }) + row;
+        let allowed = self.view.line(const { Line::Admitted }) + row * const { TICK_WORDS as u32 };
         if self.speaks(members, search) {
             self.view.board.set(chosen, stand);
             self.view.board.set_amount(allowed, admitted);
         }
     }
 
-    fn keenest(&self, stand: u32, #[comptime] prices: PriceOrder, line: u32) -> u32 {
+    fn keenest(&self, stand: u32, #[fixed] prices: PriceOrder, line: u32) -> u32 {
         let crowd = self.view.crowd(stand);
         let mut keenest = max_word();
         if crowd.past > 0 {
-            let at = match comptime!(prices) {
+            let at = match const { prices } {
                 PriceOrder::CheapestFirst => crowd.past - 1,
                 PriceOrder::DearestFirst => crowd.first,
             };
@@ -1223,8 +1226,8 @@ impl ClimbInput {
         &self,
         at: u32,
         line: u32,
-        #[comptime] place: PlaceRule,
-        #[comptime] prices: PriceOrder,
+        #[fixed] place: PlaceRule,
+        #[fixed] prices: PriceOrder,
     ) -> Ticks {
         let row = self.view.listed(at);
         let keenest = self.keenest(self.view.stand_of_offer(at), prices, line);
@@ -1233,16 +1236,16 @@ impl ClimbInput {
             let cost = self.view.cost(
                 keenest,
                 self.view
-                    .supply(row, comptime!(FieldSpan::of::<supply::x>())),
+                    .supply(row, const { FieldSpan::of::<supply::x>() }),
                 self.view
-                    .supply(row, comptime!(FieldSpan::of::<supply::y>())),
+                    .supply(row, const { FieldSpan::of::<supply::y>() }),
                 self.view
-                    .supply(row, comptime!(FieldSpan::of::<supply::price>())),
+                    .supply(row, const { FieldSpan::of::<supply::price>() }),
                 place,
             );
             let kind = self
                 .view
-                .supply(row, comptime!(FieldSpan::of::<supply::kind>()));
+                .supply(row, const { FieldSpan::of::<supply::kind>() });
             if self.view.welcome(keenest).tolerates(kind, cost) {
                 offered = self.view.supplies.amount(self.view.stock_at(row));
             }
@@ -1253,7 +1256,7 @@ impl ClimbInput {
     fn keenness(&self, row: u32) -> u32 {
         let wanted = self.view.wants.amount(
             self.view
-                .want_at(row, comptime!(FieldSpan::of::<want::amount>())),
+                .want_at(row, const { FieldSpan::of::<want::amount>() }),
         );
         let mut keenness = 0u32;
         if !equal(wanted, zero()) {
@@ -1305,7 +1308,7 @@ impl ClimbInput {
     }
 
     pub(super) fn line_passes(&self) -> u32 {
-        let stands = self.view.tracked(comptime!(Tracked::Stands));
+        let stands = self.view.tracked(const { Tracked::Stands });
         ceildiv(32 - (max(stands, 1) - 1).leading_zeros(), DIGIT_BITS)
     }
 
@@ -1323,11 +1326,11 @@ impl ClimbInput {
                 count: line.count,
                 shift: pass * DIGIT_BITS,
             };
-            let keys = self.view.line(comptime!(Line::Stand));
+            let keys = self.view.line(const { Line::Stand });
             sorter.pass(
                 &mut self.view.board,
                 keys,
-                comptime!(0u32),
+                const { 0u32 },
                 row_pass,
                 members,
             );
@@ -1335,20 +1338,20 @@ impl ClimbInput {
     }
 
     pub(super) fn close_line(&mut self, joined: &Joined, side: u32, calls: &CallInput, stand: u32) {
-        if self.view.tracked(comptime!(Tracked::Shown)) > 0 {
+        if self.view.tracked(const { Tracked::Shown }) > 0 {
             let before = select(
                 self.everyone_seeks(),
                 0,
-                self.view.tracked(comptime!(Tracked::Resigned)),
+                self.view.tracked(const { Tracked::Resigned }),
             );
             let resigned = max(before, joined.resigned);
-            self.view.track(comptime!(Tracked::Resigned), resigned);
+            self.view.track(const { Tracked::Resigned }, resigned);
             self.view
-                .track(comptime!(Tracked::Keenest), max(resigned, joined.keenest));
+                .track(const { Tracked::Keenest }, max(resigned, joined.keenest));
         }
-        self.view.track(comptime!(Tracked::Queued), joined.count);
-        self.view.track(comptime!(Tracked::Line), side % 2);
-        calls.call(stand, self.slots(), comptime!(Call::Trade as usize));
+        self.view.track(const { Tracked::Queued }, joined.count);
+        self.view.track(const { Tracked::Line }, side % 2);
+        calls.call(stand, self.slots(), const { Call::Trade as usize });
     }
 
     fn line_up(&mut self, calls: &CallInput, members: &Members) {
@@ -1373,16 +1376,16 @@ impl ClimbInput {
         self.sort_line(&mut sorter, &line, passes, members);
         let queue = self.view.queue(passes);
         let crowd = Chunk::of(joined.count, members);
-        let mut claimed = u64::from_int(0);
+        let mut claimed = 0u64;
         for at in crowd.start..crowd.end {
             let row = self.view.board.get(queue + at);
             let stand = self.view.stand_of_want(row);
             if self.leads_line(queue, at) {
-                let first = self.view.shelf(comptime!(Shelf::LineFirst)) + stand;
+                let first = self.view.shelf(const { Shelf::LineFirst }) + stand;
                 self.view.board.set(first, at);
             }
             if self.ends_line(queue, at, joined.count) {
-                let past = self.view.shelf(comptime!(Shelf::LinePast)) + stand;
+                let past = self.view.shelf(const { Shelf::LinePast }) + stand;
                 self.view.board.set(past, at + 1);
             }
             claimed += self.admitted(row);
@@ -1390,8 +1393,7 @@ impl ClimbInput {
         let mut through = totals.prefix(claimed, members).inclusive - claimed;
         for at in crowd.start..crowd.end {
             through += self.admitted(self.view.board.get(queue + at));
-            let claims =
-                self.view.line(comptime!(Line::Claimed)) + at * comptime!(TICK_WORDS as u32);
+            let claims = self.view.line(const { Line::Claimed }) + at * const { TICK_WORDS as u32 };
             self.view.board.set_amount(claims, wide(through));
         }
         hand_over();
@@ -1422,16 +1424,16 @@ impl ClimbInput {
         &mut self,
         part: &Part,
         members: &Members,
-        #[comptime] place: PlaceRule,
-        #[comptime] prices: PriceOrder,
+        #[fixed] place: PlaceRule,
+        #[fixed] prices: PriceOrder,
     ) -> u64 {
-        let line = self.view.tracked(comptime!(Tracked::Line));
+        let line = self.view.tracked(const { Tracked::Line });
         let shelf = Chunk::of(part.count, members);
-        let mut offered = u64::from_int(0);
+        let mut offered = 0u64;
         for at in part.start + shelf.start..part.start + shelf.end {
             let stock = self.on_offer(at, line, place, prices);
             let offers =
-                self.view.shelf(comptime!(Shelf::Offered)) + at * comptime!(TICK_WORDS as u32);
+                self.view.shelf(const { Shelf::Offered }) + at * const { TICK_WORDS as u32 };
             self.view.board.set_amount(offers, stock);
             offered += native(stock);
         }
@@ -1439,16 +1441,15 @@ impl ClimbInput {
     }
 
     pub(super) fn offered(&self, part: &Part, members: &Members) -> u64 {
-        let offers = self.view.shelf(comptime!(Shelf::Offered));
+        let offers = self.view.shelf(const { Shelf::Offered });
         let shelf = Chunk::of(part.count, members);
-        let mut offered = u64::from_int(0);
-        for at in part.start + shelf.start..part.start + shelf.end {
-            offered += self
-                .view
-                .board
-                .wide(offers + at * comptime!(TICK_WORDS as u32));
-        }
-        offered
+        (shelf.start..shelf.end).fold(0u64, |total, at| {
+            total
+                + self
+                    .view
+                    .board
+                    .wide(offers + (part.start + at) * const { TICK_WORDS as u32 })
+        })
     }
 
     pub(super) fn total_shelf(&mut self, part: &Part, before: u64, members: &Members) {
@@ -1456,18 +1457,13 @@ impl ClimbInput {
         let mut through = before;
         for at in part.start + shelf.start..part.start + shelf.end {
             let offers =
-                self.view.shelf(comptime!(Shelf::Offered)) + at * comptime!(TICK_WORDS as u32);
+                self.view.shelf(const { Shelf::Offered }) + at * const { TICK_WORDS as u32 };
             through += self.view.board.wide(offers);
             self.view.board.set_amount(offers, wide(through));
         }
     }
 
-    fn offer(
-        &mut self,
-        members: &Members,
-        #[comptime] place: PlaceRule,
-        #[comptime] prices: PriceOrder,
-    ) {
+    fn offer(&mut self, members: &Members, #[fixed] place: PlaceRule, #[fixed] prices: PriceOrder) {
         let mut totals = Tally::<u64>::idle();
         let shelf = Part {
             start: 0,
@@ -1481,13 +1477,13 @@ impl ClimbInput {
     pub(super) fn admitted(&self, row: u32) -> u64 {
         self.view
             .board
-            .wide(self.view.line(comptime!(Line::Admitted)) + row * comptime!(TICK_WORDS as u32))
+            .wide(self.view.line(const { Line::Admitted }) + row * const { TICK_WORDS as u32 })
     }
 
     fn claimed_before(&self, at: u32) -> Ticks {
         cut_before(
             &self.view.board,
-            self.view.line(comptime!(Line::Claimed)),
+            self.view.line(const { Line::Claimed }),
             0u32,
             at,
         )
@@ -1496,18 +1492,18 @@ impl ClimbInput {
     fn offered_before(&self, at: u32) -> Ticks {
         cut_before(
             &self.view.board,
-            self.view.shelf(comptime!(Shelf::Offered)),
+            self.view.shelf(const { Shelf::Offered }),
             0u32,
             at,
         )
     }
 
-    fn ration_claim(&mut self, at: u32, #[comptime] wants: Sharing) {
+    fn ration_claim(&mut self, at: u32, #[fixed] wants: Sharing) {
         let stand = self.view.stand_of_want(self.view.queued(at));
         let crowd = self.view.crowd(stand);
         let before = self.claimed_before(crowd.first);
         let mut through = minus(self.claimed_before(at + 1), before);
-        match comptime!(wants) {
+        match const { wants } {
             Sharing::InTurn => (),
             Sharing::ProRata | Sharing::CheapestFirst => {
                 let stall = self.view.stall(stand);
@@ -1519,41 +1515,41 @@ impl ClimbInput {
                 through = share(through, minimum(offered, wanted), wanted);
             }
         }
-        let cuts = self.view.line(comptime!(Line::Cut)) + at * comptime!(TICK_WORDS as u32);
+        let cuts = self.view.line(const { Line::Cut }) + at * const { TICK_WORDS as u32 };
         self.view.board.set_amount(cuts, through);
     }
 
-    fn demand(&self, stand: u32, offered: Ticks, #[comptime] wants: Sharing) -> Ticks {
+    fn demand(&self, stand: u32, offered: Ticks, #[fixed] wants: Sharing) -> Ticks {
         let crowd = self.view.crowd(stand);
         let wanted = minus(
             self.claimed_before(crowd.past),
             self.claimed_before(crowd.first),
         );
-        match comptime!(wants) {
+        match const { wants } {
             Sharing::InTurn => wanted,
             Sharing::ProRata | Sharing::CheapestFirst => minimum(offered, wanted),
         }
     }
 
-    fn ration_offer(&mut self, at: u32, #[comptime] wants: Sharing, #[comptime] supplies: Sharing) {
+    fn ration_offer(&mut self, at: u32, #[fixed] wants: Sharing, #[fixed] supplies: Sharing) {
         let stand = self.view.stand_of_offer(at);
         let stall = self.view.stall(stand);
         let opening = self.offered_before(stall.first);
         let mut through = minus(self.offered_before(at + 1), opening);
-        match comptime!(supplies) {
+        match const { supplies } {
             Sharing::InTurn => (),
             Sharing::ProRata | Sharing::CheapestFirst => {
                 let all = minus(self.offered_before(stall.past), opening);
                 let demand = self.demand(stand, all, wants);
                 let mut before = zero();
                 let mut offered = all;
-                if comptime!(supplies == Sharing::CheapestFirst) {
+                if const { supplies == Sharing::CheapestFirst } {
                     let price = self.view.supply(
                         self.view.listed(at),
-                        comptime!(FieldSpan::of::<supply::price>()),
+                        const { FieldSpan::of::<supply::price>() },
                     );
-                    let first = self.view.tier(&stall, price, comptime!(TierEnd::First));
-                    let past = self.view.tier(&stall, price, comptime!(TierEnd::Past));
+                    let first = self.view.tier(&stall, price, const { TierEnd::First });
+                    let past = self.view.tier(&stall, price, const { TierEnd::Past });
                     before = minus(self.offered_before(first), opening);
                     offered = minus(minus(self.offered_before(past), opening), before);
                 }
@@ -1565,7 +1561,7 @@ impl ClimbInput {
                 .value;
             }
         }
-        let cuts = self.view.shelf(comptime!(Shelf::Cut)) + at * comptime!(TICK_WORDS as u32);
+        let cuts = self.view.shelf(const { Shelf::Cut }) + at * const { TICK_WORDS as u32 };
         self.view.board.set_amount(cuts, through);
     }
 
@@ -1573,20 +1569,20 @@ impl ClimbInput {
         let distance = self.view.distance(
             want,
             self.view
-                .supply(offer, comptime!(FieldSpan::of::<supply::x>())),
+                .supply(offer, const { FieldSpan::of::<supply::x>() }),
             self.view
-                .supply(offer, comptime!(FieldSpan::of::<supply::y>())),
+                .supply(offer, const { FieldSpan::of::<supply::y>() }),
         );
         let delivered = self
             .view
-            .supply(offer, comptime!(FieldSpan::of::<supply::price>()))
+            .supply(offer, const { FieldSpan::of::<supply::price>() })
             + self.view.fare.trips(distance)
                 * self
                     .view
-                    .want(want, comptime!(FieldSpan::of::<want::rate>()));
+                    .want(want, const { FieldSpan::of::<want::rate>() });
         let kind = self
             .view
-            .supply(offer, comptime!(FieldSpan::of::<supply::kind>()));
+            .supply(offer, const { FieldSpan::of::<supply::kind>() });
         let agreed =
             distance <= self.view.fare.reach && self.view.welcome(want).accepts(kind, delivered);
         select(agreed, delivered, max_word())
@@ -1597,7 +1593,7 @@ impl ClimbInput {
         let share = divide(
             self.view.wants.amount(
                 self.view
-                    .want_at(want, comptime!(FieldSpan::of::<want::budget>())),
+                    .want_at(want, const { FieldSpan::of::<want::budget>() }),
             ),
             units.extract(LOW_WORD),
         );
@@ -1616,7 +1612,7 @@ impl ClimbInput {
             cost: zero(),
         };
         if price != max_word() {
-            let cuts = self.view.line(comptime!(Line::Cut));
+            let cuts = self.view.line(const { Line::Cut });
             let crowd = self.view.crowd(self.view.stand_of_want(want));
             let claimed = cut(&self.view.board, cuts, claim);
             let units = minus(
@@ -1625,7 +1621,7 @@ impl ClimbInput {
             );
             let stocked = cut(
                 &self.view.board,
-                self.view.shelf(comptime!(Shelf::Cut)),
+                self.view.shelf(const { Shelf::Cut }),
                 offer,
             );
             let until = minimum(claimed, stocked);
@@ -1637,16 +1633,15 @@ impl ClimbInput {
 
     fn fill_slot(&mut self, slot: u32, agreement: &Agreement) {
         let amounts =
-            self.view.meeting(comptime!(Meeting::Amount)) + slot * comptime!(TICK_WORDS as u32);
-        let costs =
-            self.view.meeting(comptime!(Meeting::Cost)) + slot * comptime!(TICK_WORDS as u32);
+            self.view.meeting(const { Meeting::Amount }) + slot * const { TICK_WORDS as u32 };
+        let costs = self.view.meeting(const { Meeting::Cost }) + slot * const { TICK_WORDS as u32 };
         self.view.board.set_amount(amounts, agreement.amount);
         self.view.board.set_amount(costs, agreement.cost);
     }
 
     fn meet(&mut self, slot: u32, claim: u32, offer: u32, from: Ticks) {
-        let claims = self.view.meeting(comptime!(Meeting::Claim)) + slot;
-        let offers = self.view.meeting(comptime!(Meeting::Offer)) + slot;
+        let claims = self.view.meeting(const { Meeting::Claim }) + slot;
+        let offers = self.view.meeting(const { Meeting::Offer }) + slot;
         self.view.board.set(claims, claim);
         self.view.board.set(offers, offer);
         let agreement = self.agreed(claim, offer, from);
@@ -1665,28 +1660,25 @@ impl ClimbInput {
         let stand = self.view.stand_of_want(self.view.queued(at));
         let crowd = self.view.crowd(stand);
         let stall = self.view.stall(stand);
-        let claims = self.view.line(comptime!(Line::Cut));
+        let claims = self.view.line(const { Line::Cut });
         let from = cut_before(&self.view.board, claims, crowd.first, at);
-        let slot = at
-            + self
-                .view
-                .offer_point(&stall, from, comptime!(CutEnd::Start));
+        let slot = at + self.view.offer_point(&stall, from, const { CutEnd::Start });
         let offer = self
             .view
-            .offer_point(&stall, from, comptime!(CutEnd::Finish));
+            .offer_point(&stall, from, const { CutEnd::Finish });
         let mut meets = !equal(from, cut(&self.view.board, claims, at)) && offer < stall.past;
         if meets {
             meets = lt(
                 cut_before(
                     &self.view.board,
-                    self.view.shelf(comptime!(Shelf::Cut)),
+                    self.view.shelf(const { Shelf::Cut }),
                     stall.first,
                     offer,
                 ),
                 from,
             );
         }
-        let slots = self.view.line(comptime!(Line::Slot)) + at;
+        let slots = self.view.line(const { Line::Slot }) + at;
         self.view.board.set(slots, slot);
         if meets {
             self.meet(slot, at, offer, from);
@@ -1700,7 +1692,7 @@ impl ClimbInput {
             self.view.claim_point(
                 crowd,
                 plus(point, ticks(1u32, 0u32)).value,
-                comptime!(CutEnd::Start),
+                const { CutEnd::Start },
             )
         } else {
             let probe = QueueProbe {
@@ -1710,7 +1702,7 @@ impl ClimbInput {
             partition_point::<QueueProbe>(
                 &probe,
                 0u32,
-                self.view.tracked(comptime!(Tracked::Queued)),
+                self.view.tracked(const { Tracked::Queued }),
             )
         }
     }
@@ -1719,14 +1711,14 @@ impl ClimbInput {
         let stand = self.view.stand_of_offer(at);
         let crowd = self.view.crowd(stand);
         let stall = self.view.stall(stand);
-        let offers = self.view.shelf(comptime!(Shelf::Cut));
+        let offers = self.view.shelf(const { Shelf::Cut });
         let from = cut_before(&self.view.board, offers, stall.first, at);
         let claim = self
             .view
-            .claim_point(&crowd, from, comptime!(CutEnd::Finish));
+            .claim_point(&crowd, from, const { CutEnd::Finish });
         let meets = !equal(from, cut(&self.view.board, offers, at)) && claim < crowd.past;
         let slot = at + self.claims_started(stand, &crowd, from);
-        let slots = self.view.shelf(comptime!(Shelf::Slot)) + at;
+        let slots = self.view.shelf(const { Shelf::Slot }) + at;
         self.view.board.set(slots, slot);
         if meets {
             self.meet(slot, claim, at, from);
@@ -1737,64 +1729,64 @@ impl ClimbInput {
 
     pub(super) fn facing(&self) -> u32 {
         select(
-            self.view.tracked(comptime!(Tracked::Queued)) > 0,
-            self.view.tracked(comptime!(Tracked::Shown)),
+            self.view.tracked(const { Tracked::Queued }) > 0,
+            self.view.tracked(const { Tracked::Shown }),
             0,
         )
     }
 
     pub(super) fn slots(&self) -> u32 {
-        self.view.tracked(comptime!(Tracked::Queued)) + self.facing()
+        self.view.tracked(const { Tracked::Queued }) + self.facing()
     }
 
     pub(super) fn count_trades(&self, part: &Part, members: &Members) -> Dealt {
-        let amounts = self.view.meeting(comptime!(Meeting::Amount));
-        let costs = self.view.meeting(comptime!(Meeting::Cost));
+        let amounts = self.view.meeting(const { Meeting::Amount });
+        let costs = self.view.meeting(const { Meeting::Cost });
         let chunk = Chunk::of(part.count, members);
         let mut dealt = Dealt::nothing();
         for slot in part.start + chunk.start..part.start + chunk.end {
             let amount = self
                 .view
                 .board
-                .amount(amounts + slot * comptime!(TICK_WORDS as u32));
+                .amount(amounts + slot * const { TICK_WORDS as u32 });
             dealt.served += native(amount);
             dealt.spent += self
                 .view
                 .board
-                .wide(costs + slot * comptime!(TICK_WORDS as u32));
-            dealt.trades += u32::cast_from(!equal(amount, zero()));
+                .wide(costs + slot * const { TICK_WORDS as u32 });
+            dealt.trades += (!equal(amount, zero())) as u32;
         }
         dealt
     }
 
     pub(super) fn book_trades(&mut self, part: &Part, before: &Dealt, members: &Members) {
-        let amounts = self.view.meeting(comptime!(Meeting::Amount));
-        let costs = self.view.meeting(comptime!(Meeting::Cost));
+        let amounts = self.view.meeting(const { Meeting::Amount });
+        let costs = self.view.meeting(const { Meeting::Cost });
         let chunk = Chunk::of(part.count, members);
         let mut served_through = before.served;
         let mut spent_through = before.spent;
         let mut next = before.trades;
         for slot in part.start + chunk.start..part.start + chunk.end {
-            let amount_at = amounts + slot * comptime!(TICK_WORDS as u32);
-            let cost_at = costs + slot * comptime!(TICK_WORDS as u32);
+            let amount_at = amounts + slot * const { TICK_WORDS as u32 };
+            let cost_at = costs + slot * const { TICK_WORDS as u32 };
             let amount = self.view.board.amount(amount_at);
             if !equal(amount, zero()) {
                 let claim = self
                     .view
                     .board
-                    .get(self.view.meeting(comptime!(Meeting::Claim)) + slot);
+                    .get(self.view.meeting(const { Meeting::Claim }) + slot);
                 let offer = self
                     .view
                     .board
-                    .get(self.view.meeting(comptime!(Meeting::Offer)) + slot);
+                    .get(self.view.meeting(const { Meeting::Offer }) + slot);
                 let trade = Trade {
                     claim: self.view.want(
                         self.view.queued(claim),
-                        comptime!(FieldSpan::of::<want::owner>()),
+                        const { FieldSpan::of::<want::owner>() },
                     ),
                     offer: self.view.supply(
                         self.view.listed(offer),
-                        comptime!(FieldSpan::of::<supply::owner>()),
+                        const { FieldSpan::of::<supply::owner>() },
                     ),
                     amount,
                 };
@@ -1809,32 +1801,30 @@ impl ClimbInput {
     }
 
     fn enter(&mut self, row: u32, trade: Trade) {
-        let claim =
-            self.first_booked + comptime!(FieldSpan::of::<trade::claim>().start) * self.room;
-        let offer =
-            self.first_booked + comptime!(FieldSpan::of::<trade::offer>().start) * self.room;
+        let claim = self.first_booked + const { FieldSpan::of::<trade::claim>().start } * self.room;
+        let offer = self.first_booked + const { FieldSpan::of::<trade::offer>().start } * self.room;
         let amount =
-            self.first_booked + comptime!(FieldSpan::of::<trade::amount>().start) * self.room;
+            self.first_booked + const { FieldSpan::of::<trade::amount>().start } * self.room;
         if row < self.room {
             self.book.set(claim + row, trade.claim);
             self.book.set(offer + row, trade.offer);
             self.book
-                .set_amount(amount + row * comptime!(TICK_WORDS as u32), trade.amount);
+                .set_amount(amount + row * const { TICK_WORDS as u32 }, trade.amount);
         }
     }
 
     pub(super) fn close_book(&mut self, booked: u32, trades: u32) {
-        let round = self.view.tracked(comptime!(Tracked::RoundTrades));
-        self.view.track(comptime!(Tracked::Trades), booked + trades);
+        let round = self.view.tracked(const { Tracked::RoundTrades });
+        self.view.track(const { Tracked::Trades }, booked + trades);
         self.view
-            .track(comptime!(Tracked::RoundTrades), round + trades);
+            .track(const { Tracked::RoundTrades }, round + trades);
         self.view.mark(self.mark, booked + trades);
     }
 
     fn record(&mut self, members: &Members) {
         let mut totals = Tally::<u64>::idle();
         let mut counts = Tally::<u32>::idle();
-        let booked = self.view.tracked(comptime!(Tracked::Trades));
+        let booked = self.view.tracked(const { Tracked::Trades });
         let slots = Part {
             start: 0,
             count: self.slots(),
@@ -1859,8 +1849,8 @@ impl ClimbInput {
     }
 
     fn between(&self, totals: u32, slots: u32, at: u32, rows: u32) -> Ticks {
-        let mut past = self.view.tracked(comptime!(Tracked::Queued))
-            + self.view.tracked(comptime!(Tracked::Shown));
+        let mut past = self.view.tracked(const { Tracked::Queued })
+            + self.view.tracked(const { Tracked::Shown });
         if at + 1 < rows {
             past = self.view.board.get(slots + at + 1);
         }
@@ -1873,21 +1863,21 @@ impl ClimbInput {
 
     fn settle_claim(&mut self, at: u32) {
         let row = self.view.queued(at);
-        let slots = self.view.line(comptime!(Line::Slot));
-        let rows = self.view.tracked(comptime!(Tracked::Queued));
+        let slots = self.view.line(const { Line::Slot });
+        let rows = self.view.tracked(const { Tracked::Queued });
         let served = self.between(
-            self.view.meeting(comptime!(Meeting::Amount)),
+            self.view.meeting(const { Meeting::Amount }),
             slots,
             at,
             rows,
         );
-        let spent = self.between(self.view.meeting(comptime!(Meeting::Cost)), slots, at, rows);
+        let spent = self.between(self.view.meeting(const { Meeting::Cost }), slots, at, rows);
         let wanted = self
             .view
-            .want_at(row, comptime!(FieldSpan::of::<want::amount>()));
+            .want_at(row, const { FieldSpan::of::<want::amount>() });
         let budget = self
             .view
-            .want_at(row, comptime!(FieldSpan::of::<want::budget>()));
+            .want_at(row, const { FieldSpan::of::<want::budget>() });
         let open = minus(self.view.wants.amount(wanted), served);
         let kept = minus(self.view.wants.amount(budget), spent);
         self.view.wants.set_amount(wanted, open);
@@ -1897,10 +1887,10 @@ impl ClimbInput {
     fn settle_offer(&mut self, at: u32) {
         let row = self.view.listed(at);
         let sold = self.between(
-            self.view.meeting(comptime!(Meeting::Amount)),
-            self.view.shelf(comptime!(Shelf::Slot)),
+            self.view.meeting(const { Meeting::Amount }),
+            self.view.shelf(const { Shelf::Slot }),
             at,
-            self.view.tracked(comptime!(Tracked::Shown)),
+            self.view.tracked(const { Tracked::Shown }),
         );
         let stock = self.view.stock_at(row);
         let left = minus(self.view.supplies.amount(stock), sold);
@@ -1908,13 +1898,13 @@ impl ClimbInput {
     }
 }
 
-#[derive(CubeType)]
+#[value]
 struct Agreement {
     amount: Ticks,
     cost: Ticks,
 }
 
-#[derive(CubeType)]
+#[value]
 struct Seeker {
     owner: u32,
     x: u32,
@@ -1925,7 +1915,7 @@ struct Seeker {
     means: u32,
 }
 
-#[derive(CubeType)]
+#[value]
 struct Found {
     stall: u32,
     trips: u32,
@@ -1933,9 +1923,9 @@ struct Found {
     bound: u32,
 }
 
-#[cube]
+#[calculation]
 impl Found {
-    fn agree(&mut self, members: &Members, #[comptime] mode: ScanMode) {
+    fn agree(&mut self, members: &Members, #[fixed] mode: ScanMode) {
         let trips = scan_minimum(self.trips, mode, members);
         let lot = scan_minimum(
             select(self.trips == trips, self.lot, max_word()),
@@ -1949,22 +1939,22 @@ impl Found {
     }
 }
 
-#[derive(CubeType)]
+#[value]
 struct QueueProbe {
     view: ClimbView,
     stand: u32,
 }
 
-#[cube]
+#[calculation]
 impl SortedProbe for QueueProbe {
     fn precedes(&self, index: u32) -> bool {
         self.view.stand_of_want(self.view.queued(index)) < self.stand
     }
 }
 
-#[cube]
+#[calculation]
 pub(super) fn wide(value: u64) -> Ticks {
-    ticks(u32::cast_from(value), u32::cast_from(value >> 32))
+    ticks(value as u32, (value >> 32) as u32)
 }
 
 #[system(threads)]
@@ -1978,8 +1968,8 @@ pub(super) fn raise_stalls(
     ClimbInput::at(&input.value.square, members.part).raise(
         &calls.value,
         &members,
-        comptime!(rules.place),
-        comptime!(rules.prices),
+        const { rules.place },
+        const { rules.prices },
     );
 }
 
@@ -1991,15 +1981,15 @@ pub(super) fn price_aisles(input: Config<SquareInput>, members: Members) {
 #[system(threads)]
 pub(super) fn seek_stall(input: Config<SquareInput>, rules: Config<SearchRules>, members: Members) {
     let rules = rules.value;
-    let at = match comptime!(rules.search) {
+    let at = match const { rules.search } {
         StallSearch::Together(_) => members.group,
         _ => members.item,
     };
     ClimbInput::at(&input.value.square, members.part).seek_at(
         at,
         &members,
-        comptime!(rules.place),
-        comptime!(rules.search),
+        const { rules.place },
+        const { rules.search },
     );
 }
 
@@ -2013,8 +2003,8 @@ pub(super) fn offer_stock(input: Config<SquareInput>, rules: Config<ShelfRules>,
     let rules = rules.value;
     ClimbInput::at(&input.value.square, members.part).offer(
         &members,
-        comptime!(rules.place),
-        comptime!(rules.prices),
+        const { rules.place },
+        const { rules.prices },
     );
 }
 
@@ -2022,16 +2012,16 @@ pub(super) fn offer_stock(input: Config<SquareInput>, rules: Config<ShelfRules>,
 pub(super) fn ration(input: Config<SquareInput>, rules: Config<SharingRules>, members: Members) {
     let rules = rules.value;
     let mut climb = ClimbInput::at(&input.value.square, members.part);
-    let queued = climb.view.tracked(comptime!(Tracked::Queued));
+    let queued = climb.view.tracked(const { Tracked::Queued });
     let shown = climb.facing();
     let row = members.item;
     if row < queued {
-        climb.ration_claim(row, comptime!(rules.wants));
+        climb.ration_claim(row, const { rules.wants });
     } else if row < queued + shown {
         climb.ration_offer(
             row - queued,
-            comptime!(rules.wants),
-            comptime!(rules.supplies),
+            const { rules.wants },
+            const { rules.supplies },
         );
     }
 }
@@ -2039,7 +2029,7 @@ pub(super) fn ration(input: Config<SquareInput>, rules: Config<SharingRules>, me
 #[system(threads)]
 pub(super) fn meet(input: Config<SquareInput>, members: Members) {
     let mut climb = ClimbInput::at(&input.value.square, members.part);
-    let queued = climb.view.tracked(comptime!(Tracked::Queued));
+    let queued = climb.view.tracked(const { Tracked::Queued });
     let shown = climb.facing();
     let row = members.item;
     if row < queued {
@@ -2057,7 +2047,7 @@ pub(super) fn record_trades(input: Config<SquareInput>, members: Members) {
 #[system(threads)]
 pub(super) fn settle(input: Config<SquareInput>, members: Members) {
     let mut climb = ClimbInput::at(&input.value.square, members.part);
-    let queued = climb.view.tracked(comptime!(Tracked::Queued));
+    let queued = climb.view.tracked(const { Tracked::Queued });
     let shown = climb.facing();
     let row = members.item;
     if row < queued {

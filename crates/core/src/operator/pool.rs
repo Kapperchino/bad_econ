@@ -3,6 +3,7 @@ use super::{
     ladder::{SLOTS, want},
     room::{Room, tier_end},
 };
+use crate::model::prelude::*;
 use crate::{
     record,
     stream::{Counts, FieldSpan, Part, Parts},
@@ -18,7 +19,6 @@ use bad_econ_compute::{
     system::{AsBufferArg, Binding, Config, Members, Program, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
-use cubecl::prelude::*;
 
 const PRECISE: u64 = 1 << 32;
 
@@ -63,13 +63,13 @@ pub(super) enum Service {
     Closed,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct CellInput {
     words: Words,
     stride: u32,
 }
 
-#[cube]
+#[calculation]
 impl CellInput {
     fn held(&self, stand: u32, buyer: u32) -> u32 {
         self.words.get(stand * self.stride + buyer)
@@ -80,7 +80,7 @@ impl CellInput {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct ChangeInput {
     cells: CellInput,
     wants: Words,
@@ -97,7 +97,7 @@ pub(super) struct Census<'a> {
     pub stocked: &'a CubeTensor,
 }
 
-#[cube]
+#[calculation]
 impl ChangeInput {
     fn contributes(&self, part: &Contribution, row: u32) -> bool {
         row < self.wanted.get(part.counted)
@@ -108,21 +108,21 @@ impl ChangeInput {
         for class in 0..part.classes {
             sellers += self
                 .stocked
-                .get(part.stocked + class * comptime!(Counts::width(SLOTS) as u32));
+                .get(part.stocked + class * const { Counts::width(SLOTS) as u32 });
         }
         part.seeks != 0 && sellers > 0
     }
 
     fn cell(&self, part: &Contribution, row: u32) -> u32 {
-        let owner = comptime!(FieldSpan::of::<want::owner>().start) * part.rows + row;
+        let owner = const { FieldSpan::of::<want::owner>().start } * part.rows + row;
         self.cells
             .at(part.stand, self.wants.get(part.wants + owner))
     }
 }
 
-#[cube]
-fn field_at(part: &Contribution, row: u32, #[comptime] field: FieldSpan) -> u32 {
-    part.wants + comptime!(field.start) * part.rows + row * comptime!(TICK_WORDS as u32)
+#[calculation]
+fn field_at(part: &Contribution, row: u32, #[fixed] field: FieldSpan) -> u32 {
+    part.wants + const { field.start } * part.rows + row * const { TICK_WORDS as u32 }
 }
 
 #[system(threads)]
@@ -135,22 +135,21 @@ fn return_change(input: Config<ChangeInput>, part: Part<Contribution>, members: 
         let budget = input.wants.amount(field_at(
             &part,
             row,
-            comptime!(FieldSpan::of::<want::budget>()),
+            const { FieldSpan::of::<want::budget>() },
         ));
         let wanted = input.wants.amount(field_at(
             &part,
             row,
-            comptime!(FieldSpan::of::<want::amount>()),
+            const { FieldSpan::of::<want::amount>() },
         ));
         let seeks = input.served(&part) && !equal(wanted, zero());
         input
             .change
-            .set_amount(at * comptime!(TICK_WORDS as u32), budget);
-        input.seeking.set(at, u32::cast_from(seeks));
-        input.left.set(
-            at,
-            u32::cast_from(min(native(wanted), comptime!(u64::from(u32::MAX)))),
-        );
+            .set_amount(at * const { TICK_WORDS as u32 }, budget);
+        input.seeking.set(at, seeks as u32);
+        input
+            .left
+            .set(at, min(native(wanted), const { u32::MAX as u64 }) as u32);
     }
 }
 
@@ -162,15 +161,15 @@ fn refill(input: Config<ChangeInput>, part: Part<Contribution>, members: Members
     if input.contributes(&part, row) {
         let budget = input
             .change
-            .amount(input.cell(&part, row) * comptime!(TICK_WORDS as u32));
+            .amount(input.cell(&part, row) * const { TICK_WORDS as u32 });
         input.wants.set_amount(
-            field_at(&part, row, comptime!(FieldSpan::of::<want::budget>())),
+            field_at(&part, row, const { FieldSpan::of::<want::budget>() }),
             budget,
         );
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct SplitInput {
     cells: CellInput,
     change: Words,
@@ -185,7 +184,7 @@ struct SplitInput {
     stands: u32,
 }
 
-#[derive(CubeType)]
+#[value]
 struct Holdings {
     cash: u64,
     shares: u64,
@@ -194,27 +193,27 @@ struct Holdings {
     short: bool,
 }
 
-#[cube]
+#[calculation]
 impl SplitInput {
     fn change(&self, at: u32) -> u64 {
-        native(self.change.amount(at * comptime!(TICK_WORDS as u32)))
+        native(self.change.amount(at * const { TICK_WORDS as u32 }))
     }
 
     fn set_change(&mut self, at: u32, amount: u64) {
         self.change
-            .set_amount(at * comptime!(TICK_WORDS as u32), wide(amount));
+            .set_amount(at * const { TICK_WORDS as u32 }, wide(amount));
     }
 
     fn share(&self, at: u32) -> u64 {
         select(
             self.seeking.get(at) != 0,
-            max(u64::cast_from(self.shares.get(at)), 1u64),
+            max(self.shares.get(at) as u64, 1u64),
             0u64,
         )
     }
 
     fn allowed(&self, at: u32, cash: u64) -> u64 {
-        let floor = native(self.floors.amount(at * comptime!(TICK_WORDS as u32)));
+        let floor = native(self.floors.amount(at * const { TICK_WORDS as u32 }));
         cash - min(cash, floor)
     }
 
@@ -226,10 +225,8 @@ impl SplitInput {
             keeper: past,
             short: false,
         };
-        for stand in first..past {
-            if self.cells.held(stand, buyer) != 0 {
-                self.count(&mut holdings, stand, self.cells.at(stand, buyer));
-            }
+        for stand in (first..past).filter(|stand| self.cells.held(stand, buyer) != 0) {
+            self.count(&mut holdings, stand, self.cells.at(stand, buyer));
         }
         holdings
     }
@@ -241,7 +238,7 @@ impl SplitInput {
         holdings.shares += share;
         holdings.reserve += select(
             share > 0u64,
-            native(self.reserves.amount(at * comptime!(TICK_WORDS as u32))),
+            native(self.reserves.amount(at * const { TICK_WORDS as u32 })),
             0u64,
         );
         holdings.short = holdings.short || self.left.get(at) > self.gates.get(at);
@@ -252,16 +249,14 @@ impl SplitInput {
 
     fn split(&mut self, buyer: u32, first: u32, past: u32, purse: u64, cash: u64) -> u64 {
         let shares = self.holdings(buyer, first, past).shares;
-        let shift = select(purse > comptime!(PRECISE), 20u64, 0u64);
+        let shift = select(purse > const { PRECISE }, 20u64, 0u64);
         let mut given = 0u64;
-        for stand in first..past {
-            if self.cells.held(stand, buyer) != 0 {
-                let at = self.cells.at(stand, buyer);
-                let part = quotient((purse >> shift) * self.share(at), max(shares, 1u64)) << shift;
-                let granted = min(part, self.allowed(at, cash));
-                self.set_change(at, granted);
-                given += granted;
-            }
+        for stand in (first..past).filter(|stand| self.cells.held(stand, buyer) != 0) {
+            let at = self.cells.at(stand, buyer);
+            let part = quotient((purse >> shift) * self.share(at), max(shares, 1u64)) << shift;
+            let granted = min(part, self.allowed(at, cash));
+            self.set_change(at, granted);
+            given += granted;
         }
         purse - given
     }

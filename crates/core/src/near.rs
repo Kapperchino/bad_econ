@@ -1,3 +1,4 @@
+use crate::model::prelude::*;
 use crate::{
     system,
     system::{StandIn, StandIns, SystemParam, Unit},
@@ -16,7 +17,6 @@ use bad_econ_compute::{
 use burn_wgpu::CubeTensor;
 use cubecl::{
     frontend::branch::{for_expand, if_expand},
-    prelude::*,
     unexpanded,
 };
 use std::marker::PhantomData;
@@ -25,28 +25,28 @@ const LEAST_BUCKETS: usize = 64;
 const ROW_STEP: u32 = 0x9e37_79b1;
 const LAYER_STEP: u32 = 0x85eb_ca77;
 
-#[derive(CubeType, Clone, Copy)]
-#[expand(derive(Clone, Copy))]
+#[value]
+#[derive(Clone, Copy)]
 pub struct Tile {
     x: i32,
     y: i32,
     z: i32,
 }
 
-#[cube]
+#[calculation]
 impl Tile {
     fn of(place: Vec3, scale: f32) -> Tile {
         Tile {
-            x: i32::cast_from((place.x * scale).floor()),
-            y: i32::cast_from((place.y * scale).floor()),
-            z: i32::cast_from((place.z * scale).floor()),
+            x: (place.x * scale).floor() as i32,
+            y: (place.y * scale).floor() as i32,
+            z: (place.z * scale).floor() as i32,
         }
     }
 
     fn bucket(self, buckets: u32) -> u32 {
         let mixed = u32::reinterpret(self.x)
-            + u32::reinterpret(self.y) * comptime!(ROW_STEP)
-            + u32::reinterpret(self.z) * comptime!(LAYER_STEP);
+            + u32::reinterpret(self.y) * const { ROW_STEP }
+            + u32::reinterpret(self.z) * const { LAYER_STEP };
         mixed & (buckets - 1)
     }
 
@@ -84,7 +84,7 @@ enum NearPass {
     Spots,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct SettleInput {
     table: Words,
     order: Words,
@@ -98,22 +98,22 @@ struct SettleInput {
     region: u32,
     buckets: u32,
     scale: f32,
-    #[cube(comptime)]
+    #[fixed]
     span: ColumnSpan,
-    #[cube(comptime)]
+    #[fixed]
     pass: NearPass,
 }
 
-#[cube]
+#[calculation]
 impl SettleInput {
-    fn word(&self, row: u32, #[comptime] axis: u32) -> u32 {
+    fn word(&self, row: u32, #[fixed] axis: u32) -> u32 {
         self.table
-            .get(cell_word(self.span, self.base, self.stride, row, 0u32) + comptime!(axis))
+            .get(cell_word(self.span, self.base, self.stride, row, 0u32) + const { axis })
     }
 
     fn place(&self, row: u32) -> Vec3 {
         let mut z = 0.0f32;
-        if comptime!(self.span.words == 3) {
+        if const { self.span.words == 3 } {
             z = f32::reinterpret(self.word(row, 2u32));
         }
         Vec3 {
@@ -140,10 +140,9 @@ impl SettleInput {
                 self.ranges.set(self.buckets + key, position + 1);
             }
             let row = grouped.item(&self.order, position);
-            #[unroll]
-            for axis in 0..comptime!(self.span.words) {
+            for axis in const { 0..const { self.span.words } } {
                 self.spots.set(
-                    position * comptime!(self.span.words) + axis,
+                    position * const { self.span.words } + axis,
                     self.word(row, axis),
                 );
             }
@@ -156,7 +155,7 @@ fn settle_spots(input: Config<SettleInput>, members: Members) {
     let mut input = input.value;
     let item = members.item;
     if item < input.items {
-        match comptime!(input.pass) {
+        match const { input.pass } {
             NearPass::Keys => input.fill_key(item),
             NearPass::Spots => input.fill_spot(item),
         }
@@ -239,8 +238,8 @@ impl NearStore {
     }
 }
 
-#[derive(CubeType, CubeLaunch, Clone)]
-#[expand(derive(Clone))]
+#[value(settings)]
+#[derive(Clone)]
 #[allow(dead_code)]
 pub struct NearInput {
     order: Words,
@@ -252,21 +251,21 @@ pub struct NearInput {
     scale: f32,
 }
 
-#[cube]
+#[calculation]
 impl NearInput {
     pub fn settled(&self, position: u32) -> u32 {
         Grouped::new(self.items, self.region).item(&self.order, position)
     }
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct Near<C: 'static> {
     input: NearInput,
-    #[cube(comptime)]
+    #[fixed]
     column: PhantomData<C>,
 }
 
-#[cube]
+#[calculation]
 impl<C: ColumnMarker> Near<C>
 where
     C::Value: Spot,
@@ -275,7 +274,7 @@ where
     fn over(input: &NearInput) -> Near<C> {
         Near::<C> {
             input: input.clone(),
-            column: comptime!(PhantomData),
+            column: const { PhantomData },
         }
     }
 
@@ -327,36 +326,36 @@ where
     }
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct Neighbour<C: ColumnMarker> {
     pub id: Ref<C::Table>,
     pub offset: C::Value,
     pub distance_squared: f32,
 }
 
-#[cube]
+#[calculation]
 impl<C: ColumnMarker> Neighbour<C> {
     pub fn distance(&self) -> f32 {
         self.distance_squared.sqrt()
     }
 }
 
-#[derive(CubeType)]
+#[value]
 #[allow(dead_code)]
 struct Candidate<C: ColumnMarker> {
     neighbour: Neighbour<C>,
     present: bool,
 }
 
-#[derive(CubeType, Clone, Copy)]
-#[expand(derive(Clone, Copy))]
+#[value]
+#[derive(Clone, Copy)]
 #[allow(dead_code)]
 struct Lot {
     start: u32,
     end: u32,
 }
 
-#[derive(CubeType)]
+#[value]
 #[allow(dead_code)]
 pub struct Around<C: ColumnMarker> {
     input: NearInput,
@@ -365,7 +364,7 @@ pub struct Around<C: ColumnMarker> {
     passed: u32,
 }
 
-#[cube]
+#[calculation]
 impl<C: ColumnMarker> Around<C>
 where
     C::Value: Spot,
@@ -415,7 +414,7 @@ where
     fn candidate(&self, tile: Tile, at: u32) -> Candidate<C> {
         let spot = C::Value::load(
             &self.input.spots,
-            at * comptime!(<C::Value as Column>::WORDS as u32),
+            at * const { <C::Value as Column>::WORDS as u32 },
         );
         let offset = C::Value::between(&self.here, &spot);
         let distance_squared = offset.lifted().length_squared();
@@ -444,7 +443,7 @@ impl<C: ColumnMarker> IntoIterator for Around<C> {
     }
 }
 
-#[cube]
+#[calculation]
 fn past_last(last: i32) -> i32 {
     last + 1
 }

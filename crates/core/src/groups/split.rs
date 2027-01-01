@@ -1,3 +1,4 @@
+use crate::model::prelude::*;
 use crate::{
     Ticks,
     proof::{advance, allocate},
@@ -6,9 +7,8 @@ use crate::{
 use bad_econ_compute::storage::words::{
     bounded_product_ratio, equal, maximum, minus, narrowed, native, portion, ticks, zero,
 };
-use cubecl::prelude::*;
 
-#[derive(CubeType)]
+#[value]
 pub struct Split {
     amount: Ticks,
     whole: Ticks,
@@ -16,7 +16,7 @@ pub struct Split {
     given: Ticks,
 }
 
-#[cube]
+#[calculation]
 impl Split {
     pub fn new(amount: Ticks, whole: Ticks) -> Split {
         Split {
@@ -38,11 +38,11 @@ impl Split {
         part
     }
 
-    pub(crate) fn count(&mut self, weight: u64, #[comptime] bits: u32) -> Ticks {
-        if comptime!(bits == 32) {
+    pub(crate) fn count(&mut self, weight: u64, #[fixed] bits: u32) -> Ticks {
+        if const { bits == 32 } {
             let total = native(self.whole) as u32;
             let before = native(self.counted) as u32;
-            let count = before + min(weight, u64::cast_from(total - before)) as u32;
+            let count = before + min(weight, (total - before) as u64) as u32;
             self.counted = ticks(count, 0);
         } else {
             self.counted = advance(self.counted, narrowed(weight), self.whole).through;
@@ -50,8 +50,8 @@ impl Split {
         self.counted
     }
 
-    pub(crate) fn give(&mut self, count: Ticks, #[comptime] bits: u32) -> u64 {
-        let through = if comptime!(bits == 32) {
+    pub(crate) fn give(&mut self, count: Ticks, #[fixed] bits: u32) -> u64 {
+        let through = if const { bits == 32 } {
             portion(
                 native(self.amount),
                 native(count) as u32,
@@ -103,13 +103,13 @@ impl Split {
     }
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct Adjustment {
     change: Split,
     adding: bool,
 }
 
-#[cube]
+#[calculation]
 impl Adjustment {
     pub fn new(before: u64, after: u64, weights: u32) -> Adjustment {
         let adding = after >= before;

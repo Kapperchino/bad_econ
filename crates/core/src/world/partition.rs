@@ -2,6 +2,7 @@ use super::{
     CellRun, Growth, Plot, Store, TableShape, TableStore, Tables, World,
     runs::{SeatWords, StoredRun},
 };
+use crate::model::prelude::*;
 use crate::{
     fault::{Faults, FaultsLaunch},
     gift::AtomicWords,
@@ -24,7 +25,6 @@ use bad_econ_compute::{
     system::{AsBufferArg, BoundArgument, Config, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
-use cubecl::prelude::*;
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
@@ -441,7 +441,7 @@ fn count_from(device: &Device, count: &TableStore, next: usize) {
     );
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct FindInput {
     rows: Words,
     found: Words,
@@ -458,7 +458,7 @@ fn find_seats(input: Config<FindInput>, members: Members) {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct SeatInput {
     rows: Words,
     seating: SeatingInput,
@@ -476,7 +476,7 @@ fn seat_rows(input: Config<SeatInput>, members: Members) {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct SeatPatchInput {
     patches: Words,
     cells: Words,
@@ -492,7 +492,7 @@ fn patch_seats(input: Config<SeatPatchInput>, members: Members) {
     if members.item < input.count {
         let patch = input
             .patches
-            .window(comptime!(PATCH_WORDS as u32) * members.item);
+            .window(const { PATCH_WORDS as u32 } * members.item);
         let seat = input.seating.seat(patch.get(0u32));
         let words = patch.get(2u32);
         let at = input.base + patch.get(1u32) * input.stride + seat * words;
@@ -505,7 +505,7 @@ fn patch_seats(input: Config<SeatPatchInput>, members: Members) {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct HeldInput {
     cells: Words,
     seats: Words,
@@ -514,7 +514,7 @@ struct HeldInput {
     stride: u32,
     seats_base: u32,
     rows: u32,
-    #[cube(comptime)]
+    #[fixed]
     spans: Arc<[ColumnSpan]>,
 }
 
@@ -525,23 +525,21 @@ fn mark_held(input: Config<HeldInput>, members: Members) {
         let seat = input.seats.get(input.seats_base + members.item);
         let mut held = 0u32;
         if seat > 0 {
-            #[unroll]
-            for at in 0..comptime!(input.spans.len()) {
-                let span = comptime!(input.spans[at]);
-                for key in 0..comptime!(span.keys()) {
+            for at in const { 0..const { input.spans.len() } } {
+                let span = const { input.spans[at] };
+                for key in 0..const { span.keys() } {
                     let cell = cell_word(span, input.base, input.stride, seat, key);
-                    #[unroll]
-                    for word in 0..comptime!(span.words) {
+                    for word in const { 0..const { span.words } } {
                         held |= input.cells.get(cell + word);
                     }
                 }
             }
         }
-        input.places.set(members.item, u32::cast_from(held != 0));
+        input.places.set(members.item, (held != 0) as u32);
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct ReseatInput {
     seats: Words,
     places: Words,

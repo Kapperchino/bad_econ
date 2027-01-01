@@ -1,4 +1,5 @@
 use super::rows::{RowCount, RowCountLaunch};
+use crate::model::prelude::*;
 use crate::{
     stream::{Counts, StreamStore},
     system,
@@ -10,20 +11,19 @@ use bad_econ_compute::{
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
-use cubecl::prelude::*;
 
 const CLASSES: u32 = 3;
 const BITS: u32 = 10;
 const MASK: u32 = (1 << BITS) - 1;
 const _: () = assert!(CREW <= MASK && BITS * CLASSES <= 32);
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct Classification {
     flags: Words,
     weights: Words,
     ranks: Words,
     rows: u32,
-    #[cube(comptime)]
+    #[fixed]
     mode: ScanMode,
 }
 
@@ -34,17 +34,17 @@ fn rank_workloads(input: Config<Classification>, members: Members) {
     let mut weight = 0u32;
     let mut listed = 0u32;
     if row < plan.rows {
-        listed = u32::cast_from(plan.flags.get(row) != 0);
+        listed = (plan.flags.get(row) != 0) as u32;
         weight = plan.weights.get(row);
     }
-    let class = u32::cast_from(weight > 1) + u32::cast_from(weight > 8);
-    let shift = class * comptime!(BITS);
-    let prefix = scan_prefix(listed << shift, comptime!(plan.mode), &members);
-    let first = prefix.total & comptime!(MASK);
-    let second = (prefix.total >> comptime!(BITS)) & comptime!(MASK);
-    let third = prefix.total >> comptime!(2 * BITS);
+    let class = (weight > 1) as u32 + (weight > 8) as u32;
+    let shift = class * const { BITS };
+    let prefix = scan_prefix(listed << shift, const { plan.mode }, &members);
+    let first = prefix.total & const { MASK };
+    let second = (prefix.total >> const { BITS }) & const { MASK };
+    let third = prefix.total >> const { 2 * BITS };
     if row < plan.rows {
-        let rank = (prefix.inclusive >> shift) & comptime!(MASK);
+        let rank = (prefix.inclusive >> shift) & const { MASK };
         let offset = select(class > 0, first, 0u32) + select(class > 1, second, 0u32);
         plan.ranks.set(row, listed * (rank + offset));
     }
@@ -54,7 +54,7 @@ fn rank_workloads(input: Config<Classification>, members: Members) {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct Partition {
     ranks: Words,
     source: Words,
@@ -72,7 +72,7 @@ fn pack_workloads(input: Config<Partition>, members: Members) {
     if row < plan.rows {
         let rank = plan.ranks.get(row);
         if rank > 0 {
-            let block = row / comptime!(CREW);
+            let block = row / const { CREW };
             let before = select(block == 0, 0u32, plan.ranks.get(plan.rows + block - 1));
             plan.target.set(before + rank - 1, plan.source.get(row));
         }

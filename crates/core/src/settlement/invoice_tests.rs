@@ -1,3 +1,4 @@
+use crate::model::prelude::*;
 use crate::{
     fault::{
         ArithmeticOverflow, DanglingReference, DoubleClaim, FaultId, FaultKinds,
@@ -25,7 +26,6 @@ use bad_econ_compute::{
     },
     testing::device,
 };
-use cubecl::prelude::*;
 
 #[table]
 pub struct Line {
@@ -472,7 +472,7 @@ fn total_bills(line: LineRow, group: crate::system::Group, mut control: Control)
         bad_econ_compute::storage::words::native(line.units()),
         0u64,
     );
-    let bill = first + u64::cast_from(group.lane() == 1);
+    let bill = first + (group.lane() == 1) as u64;
     let _total = group.checked_sum64(bill, &mut control.words);
 }
 

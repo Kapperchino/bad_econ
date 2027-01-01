@@ -1,4 +1,5 @@
 use super::{ownership::Dice, *};
+use crate::model::prelude::*;
 use crate::{
     Ticks,
     fault::{ArithmeticOverflow, FaultId, Faults},
@@ -15,7 +16,6 @@ use bad_econ_compute::{
     storage::words::{minimum, plus, ticks, zero},
     testing::device,
 };
-use cubecl::prelude::*;
 use std::collections::BTreeSet;
 
 const SAVERS: usize = 700;
@@ -85,9 +85,9 @@ pub struct Fortune {
     rows: u32,
 }
 
-#[cube]
+#[calculation]
 fn fortune(row: u32, fortune: Fortune) -> Ticks {
-    let whole = u64::cast_from(fortune.amount + row % 7) * u64::cast_from(fortune.times);
+    let whole = (fortune.amount + row % 7) as u64 * fortune.times as u64;
     crate::table::narrowed(whole)
 }
 
@@ -96,8 +96,8 @@ fn earn(mut saver: SaverRow, terms: Fortune) {
     let row = saver.id().row();
     if row.is_multiple_of(terms.every) {
         let amount = fortune(row, terms);
-        let jar = At::<Jar>::new(row / terms.every % comptime!(JARS as u32));
-        let coin = row / terms.every % comptime!(COINS as u32);
+        let jar = At::<Jar>::new(row / terms.every % const { JARS as u32 });
+        let coin = row / terms.every % const { COINS as u32 };
         saver.add_cash(amount);
         saver.add_plain_cash(amount);
         saver.add_jars(jar, crate::table::native(amount));
@@ -115,7 +115,7 @@ fn follow_others(mut saver: SaverRow, savers: Savers, terms: Fortune) {
     let seen = savers.at(next);
     saver.set_cash(seen.cash());
     saver.set_plain_cash(seen.plain_cash());
-    for at in 0..comptime!(JARS as u32) {
+    for at in 0..const { JARS as u32 } {
         let jar = At::<Jar>::new(at);
         saver.set_jars(jar, seen.jars(jar));
         saver.set_plain_jars(jar, seen.plain_jars(jar));
@@ -130,7 +130,7 @@ fn shuffle(mut saver: SaverRow, terms: Fortune) {
     if row.is_multiple_of(terms.every) {
         let amount = fortune(row, terms);
         let turned = (row / terms.every).is_multiple_of(2);
-        let jar = row % comptime!(JARS as u32);
+        let jar = row % const { JARS as u32 };
         let mut purse = saver
             .pick(saver::cash::ID, 0u32)
             .or(turned, &saver.pick(saver::vault::ID, 0u32));
@@ -162,7 +162,7 @@ fn spend(mut saver: SaverRow, terms: Fortune) {
     if saver.id().row() % terms.every != 0 {
         saver.take_cash();
         saver.take_plain_cash();
-        for at in 0..comptime!(JARS as u32) {
+        for at in 0..const { JARS as u32 } {
             let jar = At::<Jar>::new(at);
             saver.set_hoard(jar, zero());
             saver.set_plain_hoard(jar, zero());
@@ -198,7 +198,7 @@ fn look_up(mut check: CheckRow, savers: Savers) {
 #[system(over = Saver)]
 fn stumble(saver: SaverRow, mut faults: Faults) {
     faults.raise(
-        comptime!(FaultId::of::<ArithmeticOverflow>()),
+        const { FaultId::of::<ArithmeticOverflow>() },
         saver.id().row() == 0,
     );
 }

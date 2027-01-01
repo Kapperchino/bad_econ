@@ -31,7 +31,7 @@ pub struct Patch {
 fn live(mut patch: PatchRow, patches: Patchs) {
     let mut neighbours = 0u32;
     for other in patches.around(patch.id()) {
-        neighbours += u32::cast_from(patches.at(other).alive());
+        neighbours += patches.at(other).alive() as u32;
     }
     let alive = neighbours == 3 || (neighbours == 2 && patch.alive());
     patch.set_alive(alive);
@@ -310,7 +310,7 @@ pub struct Saver {
 
 #[system(over = Account)]
 fn spend(mut account: AccountRow, clock: Clock) {
-    let amount = 1u64 + u64::cast_from(clock.day() % 3);
+    let amount = 1u64 + (clock.day() % 3) as u64;
     account.sub_balance(amount);
     account.add_spent(amount);
 }
@@ -619,7 +619,7 @@ pub struct Dropping {
 fn fertilise(sheep: SheepRow, meadows: Meadows, mut droppings: Emit<Dropping>) {
     droppings.emit(Dropping {
         meadow: Ref::<Meadow>::new(sheep.id().row() % meadows.count()),
-        amount: u64::cast_from(sheep.id().row()),
+        amount: sheep.id().row() as u64,
     });
 }
 
@@ -703,9 +703,9 @@ fn hand_out(
     for at in 0..giver.spread() {
         let to = Ref::<Taker>::new((row * 31 + at * 7) % takers.count());
         count.give(to, at + 1);
-        most.raise(to, row * 13 % comptime!(LEVELS));
-        wide.give(to, 3_000_000_000u64 + u64::cast_from(row));
-        signed.give(to, i32::cast_from(row % 5) - 3);
+        most.raise(to, row * 13 % const { LEVELS });
+        wide.give(to, 3_000_000_000u64 + row as u64);
+        signed.give(to, (row % 5) as i32 - 3);
         touched.give(to, row.is_multiple_of(2));
         warmth.give(to, giver.amount());
         push.give(to, Vec2::new(giver.amount() * 0.001, -giver.amount()));

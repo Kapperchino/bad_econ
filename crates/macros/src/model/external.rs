@@ -20,6 +20,7 @@ pub(super) struct Domain {
     pub(super) entities: BTreeSet<Ident>,
     key: Option<Type>,
     group: Option<Ident>,
+    ranks: Option<Type>,
 }
 
 impl Domain {
@@ -66,6 +67,12 @@ impl Domain {
                 *ty = parse_quote!(#row);
             }
             _ if type_name(ty) == "Group" => {
+                self.group.get_or_insert_with(|| parse_quote!(Search));
+            }
+            _ if type_name(ty) == "Ranks" => {
+                if self.ranks.replace(ty.clone()).is_some() {
+                    Err(Error::new_spanned(ty, "a rule uses one ranked key"))?;
+                }
                 self.group.get_or_insert_with(|| parse_quote!(Search));
             }
             _ => {
@@ -134,6 +141,10 @@ impl Domain {
         }
         let inferred = super::rule::slices(&mut item, &model, table.as_ref())?;
         let analysis = inferred.annotate(analysis);
+        let requires_workgroup = inferred
+            .lanes
+            .as_ref()
+            .is_some_and(|mode| mode == "Workgroup");
         self.group = self.group.or(inferred.lanes);
         self.visit_block_mut(&mut item.block);
         super::calculation::Calculation.visit_signature_mut(&mut item.sig);
@@ -145,7 +156,35 @@ impl Domain {
             aggregate.bind(&mut item, &table, self.group.as_ref());
         }
         let per = self.key.map(|key| quote!(, per = #key));
-        let group = self.group.map(|group| quote!(, lanes = #group));
+        let filter = crate::syntax::attribute::<syn::Path>(&item.attrs, "filter")?
+            .map(|filter| quote!(, filter = #filter));
+        item.attrs.retain(|attr| !attr.path().is_ident("filter"));
+        let tile = crate::syntax::attribute::<Expr>(&item.attrs, "tile")?;
+        let tile = match (self.ranks, tile) {
+            (Some(ranks), None) => Some(parse_quote!(<#ranks>::TILE)),
+            (Some(_), Some(tile)) => Err(Error::new_spanned(
+                tile,
+                "the ranked key determines the launch size",
+            ))?,
+            (None, tile) => tile,
+        };
+        let group = match (tile, self.group) {
+            (Some(tile), Some(group))
+                if group == "Search"
+                    && per.is_none()
+                    && !requires_workgroup
+                    && !crate::syntax::marked(&item.attrs, "members") =>
+            {
+                item.attrs.retain(|attr| !attr.path().is_ident("tile"));
+                quote!(, lanes = Tile(#tile))
+            }
+            (Some(tile), _) => Err(Error::new_spanned(
+                tile,
+                "a tile needs a Group parameter or cooperative query without another launch mode",
+            ))?,
+            (None, Some(group)) => quote!(, lanes = #group),
+            (None, None) => quote!(),
+        };
         if let Some(members) = crate::syntax::attribute::<Type>(&item.attrs, "members")? {
             item.attrs.retain(|attr| !attr.path().is_ident("members"));
             item.attrs.push(
@@ -164,7 +203,11 @@ impl Domain {
         }
         item.attrs.push(parse_quote!(#[model_analysis(#analysis)]));
         item.attrs.push(parse_quote!(#[model_context(named)]));
-        let rule = system::expand(quote!(over = #source #per #group), quote!(#item))?;
+        let rule = system::expand(
+            quote!(over = #source #per #group #filter),
+            quote!(#item),
+            system::Source::Device,
+        )?;
         Ok(quote!(#checks #helpers #rule))
     }
 

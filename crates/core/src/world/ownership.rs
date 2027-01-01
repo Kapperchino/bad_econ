@@ -1,4 +1,5 @@
 use super::*;
+use crate::model::prelude::*;
 use crate::{
     Ticks,
     fault::{ArithmeticOverflow, FaultId, Faults},
@@ -27,7 +28,6 @@ use bad_econ_compute::{
     system::AsBufferArg,
     testing::device,
 };
-use cubecl::prelude::*;
 
 const BANK: &str = "bank";
 const SLOTS: usize = 12;
@@ -86,7 +86,7 @@ fn visit_office(mut saver: SaverRow, terms: Terms) {
 #[system(over = Saver)]
 fn fill_tray(mut saver: SaverRow, terms: Terms) {
     let row = saver.id().row();
-    let slot = At::<Slot>::new((row + terms.gift) % comptime!(SLOTS as u32));
+    let slot = At::<Slot>::new((row + terms.gift) % const { SLOTS as u32 });
     let filled = row.is_multiple_of(terms.every);
     saver.set_tray(slot, select(filled, ticks(terms.gift, row), zero()));
 }
@@ -107,7 +107,7 @@ fn count_deposits(mut office: OfficeRow, savers: Savers, held: Partition<saver::
 fn break_bank(mut office: OfficeRow, mut faults: Faults) {
     let row = office.id().row();
     office.set_cash(ticks(row, 7));
-    faults.raise(comptime!(FaultId::of::<ArithmeticOverflow>()), row == 0);
+    faults.raise(const { FaultId::of::<ArithmeticOverflow>() }, row == 0);
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -441,14 +441,16 @@ fn rules_look_at_the_audited_day_beside_the_live_one_on_gpu() -> Result<()> {
     Ok(())
 }
 
-#[derive(CubeType, CubeLaunch, FrameArg)]
+#[value(settings)]
+#[derive(FrameArg)]
 struct Rate {
     percent: u32,
 }
 
 impl Constant for Rate {}
 
-#[derive(CubeType, CubeLaunch, FrameArg)]
+#[value(settings)]
+#[derive(FrameArg)]
 struct Notice {
     words: Words,
 }
@@ -592,8 +594,8 @@ fn audit_savers(mut saver: SaverRow, clock: Clock, mut faults: Faults) {
     let visits = saver.visits();
     saver.set_visits(visits + 100);
     faults.raise(
-        comptime!(FaultId::of::<ArithmeticOverflow>()),
-        clock.day() == comptime!(CRASH) && saver.id().row() == 0,
+        const { FaultId::of::<ArithmeticOverflow>() },
+        clock.day() == const { CRASH } && saver.id().row() == 0,
     );
 }
 

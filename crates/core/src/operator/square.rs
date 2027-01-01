@@ -10,6 +10,7 @@ use super::crews::{
 };
 use super::forecast::Listed;
 use super::terms::{Fare, PriceOrder, Sharing, Trade};
+use crate::model::prelude::*;
 use crate::stream::{Record, StreamStore, starts};
 use crate::system;
 use bad_econ_compute::{
@@ -22,7 +23,6 @@ use bad_econ_compute::{
     },
 };
 use burn_wgpu::CubeTensor;
-use cubecl::prelude::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u32)]
@@ -50,8 +50,8 @@ pub(super) enum Plot {
     End = 20,
 }
 
-#[derive(CubeType, CubeLaunch)]
-pub(super) struct SquareView {
+#[value(settings)]
+pub(super) struct SquareBuffers {
     pub wants: Words,
     pub supplies: Words,
     pub board: Words,
@@ -69,11 +69,11 @@ pub(super) struct SquareView {
     pub rung: u32,
 }
 
-#[cube]
-impl SquareView {
-    pub fn plot(&self, stand: u32, #[comptime] plot: Plot) -> u32 {
+#[calculation]
+impl SquareBuffers {
+    pub fn plot(&self, stand: u32, #[fixed] plot: Plot) -> u32 {
         self.table
-            .get(self.plots + stand * comptime!(Plot::End as u32) + comptime!(plot as u32))
+            .get(self.plots + stand * const { Plot::End as u32 } + const { plot as u32 })
     }
 }
 
@@ -263,7 +263,7 @@ pub(super) struct Goods {
 
 const NOBODY: u32 = u32::MAX;
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct SeatInput {
     table: Words,
     wanted: Words,
@@ -271,10 +271,10 @@ struct SeatInput {
     plots: u32,
 }
 
-#[cube]
+#[calculation]
 fn counted(counts: &Words, at: u32) -> u32 {
     let mut count = 0u32;
-    if at != comptime!(NOBODY) {
+    if at != const { NOBODY } {
         count = counts.get(at);
     }
     count
@@ -285,8 +285,8 @@ fn seat_traders(input: Config<SeatInput>, members: Members) {
     let mut input = input.value;
     let plot = members.item;
     if plot < input.plots {
-        let buyers = plot * comptime!(Plot::End as u32) + comptime!(Plot::Buyers as u32);
-        let sellers = plot * comptime!(Plot::End as u32) + comptime!(Plot::Sellers as u32);
+        let buyers = plot * const { Plot::End as u32 } + const { Plot::Buyers as u32 };
+        let sellers = plot * const { Plot::End as u32 } + const { Plot::Sellers as u32 };
         let wanting = counted(&input.wanted, input.table.get(buyers));
         let stocking = counted(&input.stocked, input.table.get(sellers));
         input.table.set(buyers, wanting);
@@ -579,10 +579,10 @@ impl<'a> Square<'a> {
         self.books
     }
 
-    fn view(&self, grounds: &Grounds, standing: Standing) -> SquareViewLaunch {
+    fn view(&self, grounds: &Grounds, standing: Standing) -> SquareBuffersLaunch {
         let plots =
             (standing.class * self.levels + standing.level) * self.stands * Plot::End as usize;
-        SquareViewLaunch {
+        SquareBuffersLaunch {
             wants: self.goods.wants.buffer_arg(),
             supplies: self.goods.supplies.buffer_arg(),
             board: self.board.buffer_arg(),

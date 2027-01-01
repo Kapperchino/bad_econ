@@ -806,7 +806,7 @@ mod tests {
     #[system(threads)]
     #[access(writes(Seat::taken))]
     fn overlap_parts(seats: Seats, members: Members) {
-        let target = select(members.part == 0, comptime!(PART_OFFSET as u32), 0u32);
+        let target = select(members.part == 0, const { PART_OFFSET as u32 }, 0u32);
         if members.item == target {
             seats
                 .claim_at(Ref::<Seat>::new(0u32))

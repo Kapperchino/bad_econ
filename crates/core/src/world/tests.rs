@@ -1,8 +1,10 @@
 use super::*;
+use crate::model::prelude::*;
 use crate::{
     Ticks, extension,
     fault::{ArithmeticOverflow, Fault, FaultId, Faults},
     filter,
+    groups::Ranks,
     index::Partition,
     list::{List, ListMany, Listed, Listing, Packed},
     operator::{Clearing, Posting, Side, Terms, Trade, join},
@@ -35,9 +37,8 @@ use bad_econ_compute::{
         AccessScope, AsBufferArg, Members, RowId, SystemParam, Tiling, Unit, View, touch_read,
         touch_write,
     },
-    testing::device,
+    testing::{device, physical_lane},
 };
-use cubecl::prelude::*;
 use std::sync::Arc;
 
 pub struct Cash;
@@ -395,7 +396,7 @@ fn commits_change_rows(builder: WorldBuilder) -> Result<()> {
 fn starve(mut row: HouseholdRow, clock: Clock, mut faults: crate::fault::Faults) {
     row.set_staff(7);
     faults.raise(
-        comptime!(crate::fault::FaultId::of::<Famine>()),
+        const { crate::fault::FaultId::of::<Famine>() },
         clock.day() == 2 && row.id().row() == 5,
     );
 }
@@ -685,7 +686,7 @@ fn modules_meet_at_anchor_stages_inside_each_phase() -> Result<()> {
     Ok(())
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct Quota {
     staff: u32,
 }
@@ -703,7 +704,7 @@ const PROMOTED: u32 = 10;
 #[system(threads)]
 #[access(writes(Household::staff))]
 fn promote(households: Households, members: Members) {
-    if members.item < comptime!(PROMOTED) {
+    if members.item < const { PROMOTED } {
         let mut row = households.claim_at(Ref::<Household>::new(members.item));
         let staff = row.staff();
         row.set_staff(staff + 100);
@@ -757,7 +758,7 @@ fn the_compiler_refuses_systems_it_cannot_launch() {
     );
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct Roll {
     words: Words,
 }
@@ -941,6 +942,159 @@ fn in_stock(row: FirmRow) -> bool {
     !lt(row.stock(), ticks(1, 0))
 }
 
+#[crate::value(exchange)]
+struct StockSample {
+    row: u32,
+    amount: u64,
+    price: f32,
+    change: i32,
+}
+
+#[calculation]
+fn exchanged_sum(group: &Group, id: u32) -> u32 {
+    let sample = StockSample {
+        row: id,
+        amount: ((group.lane() + 1) as u64) << 32u64 | id as u64,
+        price: group.lane() as f32,
+        change: -(group.lane() as i32),
+    };
+    let partner = group.width() - group.lane() - 1;
+    let other = sample.read_lane(group, partner);
+    let same = other.row == id
+        && other.price == partner as f32
+        && other.change == -(partner as i32)
+        && other.amount == (((partner + 1) as u64) << 32u64 | id as u64);
+    group.sum(select(same, group.lane() + 1, 0))
+}
+
+#[crate::model(collective)]
+fn check_exchange(row: &mut Firm, group: Group) {
+    let sum = exchanged_sum(&group, row.id().row());
+    let loss = select(group.lane() % 4 == 2, 0.5f32, 1.0f32);
+    let first = group.min_loss(loss, group.lane());
+    if group.leader() {
+        row.output = sum;
+        row.price = first;
+    }
+}
+
+#[test]
+fn records_cross_planes_and_equal_losses_choose_the_first_rank_on_gpu() -> Result<()> {
+    let mut builder = WorldBuilder::default();
+    builder.table::<Firm>().rows::<Firm>(17);
+    let world = builder.build(device(64)?, 1)?;
+    world.play().run(check_exchange);
+    world.check()?;
+    let firms = world.read::<Firm>()?;
+    for row in 0..17 {
+        assert_eq!(firms.output(row), 64 * 65 / 2);
+        assert_eq!(firms.price(row), 2);
+    }
+    Ok(())
+}
+
+struct Tier;
+
+impl Key for Tier {
+    const COUNT: KeyCount = KeyCount::Fixed(3);
+}
+
+#[calculation]
+fn weighted_total(tiers: &Ranks<Tier>, amount: u32) -> u32 {
+    let weight = tiers.position() + 1;
+    let total = tiers.sum(weight);
+    let share = tiers.allocate(amount, weight, total);
+    tiers.sum(share * weight)
+}
+
+#[crate::model]
+#[filter(in_stock)]
+fn apportion(row: &mut Firm, tiers: Ranks<Tier>) {
+    let total = weighted_total(&tiers, row.price);
+    query(|| {
+        once(|| {
+            row.output = total;
+        });
+    });
+}
+
+#[system(over = Firm, lanes = Workgroup)]
+fn apportion_wide(mut row: FirmRow, tiers: Ranks<Tier>, group: Group) {
+    let total = weighted_total(&tiers, row.price());
+    if group.leader() {
+        row.set_price(total);
+    }
+}
+
+#[test]
+fn ranked_keys_split_the_same_amount_in_tiles_and_wider_groups_on_gpu() -> Result<()> {
+    let mut builder = WorldBuilder::default();
+    builder.table::<Firm>().rows::<Firm>(73);
+    let mut world = builder.build(device(64)?, 1)?;
+    world.fill::<Firm>(|firms, row| {
+        firms.set_price(row, row as u32);
+        firms.set_stock(row, (row % 2) as u64);
+    });
+    let spec = world.instance(apportion).spec;
+    assert_eq!(
+        spec.lanes,
+        crate::system::Lanes::Tile(crate::system::Tile::Quad)
+    );
+    assert!(spec.filter.is_some());
+    world.play().run(apportion).run(apportion_wide);
+    world.check()?;
+    let firms = world.read::<Firm>()?;
+    for row in 0..73 {
+        let amount = row as u32;
+        let expected = 3 * amount - amount / 6 - amount / 2;
+        assert_eq!(firms.price(row), expected);
+        assert_eq!(firms.output(row), expected * (amount % 2));
+    }
+    Ok(())
+}
+
+#[crate::model]
+#[tile(crate::system::Tile::Eight)]
+#[filter(in_stock)]
+fn count_stocked_lanes(row: &mut Firm, group: Group) {
+    let lanes = exchanged_sum(&group, row.id().row());
+    if group.leader() {
+        row.output = row.output + lanes;
+        row.stock = zero();
+    }
+}
+
+#[test]
+fn filtered_tiles_cover_each_active_row_once_on_gpu() -> Result<()> {
+    let mut builder = WorldBuilder::default();
+    builder.table::<Firm>().rows::<Firm>(HOUSEHOLDS + 3);
+    let mut world = builder.build(device(64)?, 1)?;
+    assert!(world.instance(count_stocked_lanes).spec.filter.is_some());
+    let tile = crate::system::Tile::Eight;
+    let width = match world.lane_mode(crate::system::Lanes::Tile(tile)) {
+        crate::system::LaneMode::Tile(tile) => tile.width(),
+        _ => bad_econ_compute::capabilities::SIMDGROUP_WIDTH,
+    };
+    for stride in [1, 3, 127, HOUSEHOLDS + 4] {
+        world.fill::<Firm>(|firms, row| {
+            firms.set_stock(row, u64::from((row + 1).is_multiple_of(stride)));
+        });
+        world.play().run(count_stocked_lanes);
+        world.play().run(count_stocked_lanes);
+        world.check()?;
+        let firms = world.read::<Firm>()?;
+        for row in 0..HOUSEHOLDS + 3 {
+            let active = u32::from((row + 1).is_multiple_of(stride));
+            assert_eq!(
+                firms.output(row),
+                active * width * (width + 1) / 2,
+                "row {row}, stride {stride}"
+            );
+        }
+    }
+    Ok(())
+}
+
 #[system(over = Firm, filter = in_stock)]
 #[access(writes(output))]
 fn count_stocked(mut row: FirmRow) {
@@ -1003,7 +1157,7 @@ fn filtered_systems_visit_only_admitted_rows_and_follow_their_columns_on_gpu() -
     Ok(())
 }
 
-#[cube]
+#[calculation]
 fn stock_value(row: &FirmRow) -> u32 {
     let mut total = row.output();
     for _ in 0..32u32 {
@@ -1028,7 +1182,7 @@ fn revise_quote(mut row: FirmRow, draw: Draw<Wander>) {
     row.set_price(old + 1);
     if old == 2 {
         let same = draw.word(1) == draw.for_subject(row.id().row(), 1);
-        let value = stock_value(&row) + old + u32::cast_from(native(units));
+        let value = stock_value(&row) + old + native(units) as u32;
         row.set_output(select(same, value, 0));
     }
 }
@@ -1121,7 +1275,7 @@ fn price_by_lane(mut row: FirmRow, members: Members) {
 
 #[system(over = Firm)]
 fn price_by_position(mut row: FirmRow) {
-    if row.price() > 0 && UNIT_POS == 7 {
+    if row.price() > 0 && physical_lane() == 7 {
         let value = stock_value(&row);
         row.set_price(value);
     }
@@ -1264,7 +1418,7 @@ pub struct Delivery {
 fn grow_hungry(row: HouseholdRow, mut hungry: Emit<Appetite>) {
     let household = row.id().row();
     hungry.emit(Appetite {
-        street: household % comptime!(STREETS),
+        street: household % const { STREETS },
         wanted: ticks(1 + household % 3, 0),
         buyer: row.id(),
     });
@@ -1274,7 +1428,7 @@ fn grow_hungry(row: HouseholdRow, mut hungry: Emit<Appetite>) {
 #[access(reads(stock))]
 fn stock_shelves(row: FirmRow, mut shelves: Emit<Shelf>) {
     shelves.emit(Shelf {
-        street: row.id().row() % comptime!(STREETS),
+        street: row.id().row() % const { STREETS },
         stock: row.stock(),
         seller: row.id(),
     });
@@ -1522,7 +1676,7 @@ struct Menu {
 
 #[system(over = Household)]
 fn sit_down(id: RowId, menu: Menu, mut diners: Listing<Diners>, mut bills: Post<Bills>) {
-    let firm = id.row % comptime!(FIRMS as u32);
+    let firm = id.row % const { FIRMS as u32 };
     if id.row.is_multiple_of(2) {
         diners.list(Seat {
             firm: Ref::<Firm>::new(firm),
@@ -1552,7 +1706,7 @@ fn eat_out(
     }
     household.set_staff(bill);
     takings.post(firm, bill, 0u32);
-    served.post(firm, 0u32, u32::cast_from(seated));
+    served.post(firm, 0u32, seated as u32);
 }
 
 #[system(over = Firm)]
@@ -1742,7 +1896,7 @@ const RECIPIENTS: u32 = 251;
 fn split_budget(mut firm: FirmRow) {
     let row = firm.id().row();
     let budget = ticks(u32::MAX, u32::MAX);
-    let entire = ticks(comptime!(RECIPIENTS), 0);
+    let entire = ticks(const { RECIPIENTS }, 0);
     let allocation = allocate(ticks(row, 0), ticks(row + 1, 0), budget, entire);
     let claim = select(row.is_multiple_of(2), allocation.share, budget);
     let payment = cover(allocation.share, claim);
@@ -1810,7 +1964,7 @@ pub struct Stretch {
 fn pull_stretch(mut stretch: StretchRow, menu: Menu, mut faults: Faults) {
     let high = stretch.low() + stretch.high() + menu.dish;
     stretch.set_high(high);
-    faults.raise(comptime!(FaultId::of::<ArithmeticOverflow>()), high > 1000);
+    faults.raise(const { FaultId::of::<ArithmeticOverflow>() }, high > 1000);
 }
 
 #[test]
@@ -1842,7 +1996,7 @@ impl List for Rounds {
 fn order_rounds(id: RowId, menu: Menu, mut rounds: ListMany<Rounds>) {
     for round in 0..id.row % menu.dish {
         rounds.list(Seat {
-            firm: Ref::<Firm>::new(id.row % comptime!(FIRMS as u32)),
+            firm: Ref::<Firm>::new(id.row % const { FIRMS as u32 }),
             bill: round + 1,
         });
     }
@@ -1977,7 +2131,7 @@ fn list_shifts(household: HouseholdRow, mut shifts: Listing<Shifts>) {
     let worker = household.own();
     let mut firm = Link::<Firm>::none();
     if !worker.row().is_multiple_of(7) {
-        firm = Link::<Firm>::some(Ref::<Firm>::new(worker.row() % comptime!(FIRMS as u32)));
+        firm = Link::<Firm>::some(Ref::<Firm>::new(worker.row() % const { FIRMS as u32 }));
     }
     shifts.list(WorkSlot { firm, worker });
 }
@@ -2066,14 +2220,14 @@ enum Serving {
 
 #[parameters]
 struct Helping {
-    #[cube(comptime)]
+    #[fixed]
     serving: Serving,
     course: u32,
 }
 
 #[system(over = Plate)]
 fn serve_course(mut plate: PlateRow, helping: Helping) {
-    let portion = match comptime!(helping.serving) {
+    let portion = match const { helping.serving } {
         Serving::Single => 1u32,
         Serving::Double => 2u32,
     };
@@ -2165,13 +2319,13 @@ fn pool_savings(mut firm: FirmRow, households: Households, group: Group, mut cro
     let mut held = zero();
     for row in group.split(firm.id().row(), households.count()) {
         let cash = households.at(Ref::<Household>::new(row)).cash();
-        saved += u64::cast_from(cash.extract(0usize));
+        saved += cash.extract(0usize) as u64;
         held = ticks(held.extract(0usize) + 1, 0);
     }
     let total = group.sum64(saved);
     let visited = group.total(held);
     if group.leader() {
-        firm.set_stock(ticks(u32::cast_from(total), 0));
+        firm.set_stock(ticks(total as u32, 0));
         firm.set_price(visited.value.extract(0usize));
         crowd.fill(0u32, visited.value);
     }
@@ -2270,7 +2424,7 @@ fn a_group_splits_a_walk_between_its_lanes_on_gpu() -> Result<()> {
 #[system(over = Firm, lanes = Workgroup)]
 #[access(writes(stock, price), reads(Household::cash))]
 fn weigh_savings(mut firm: FirmRow, households: Households, group: Group) {
-    let operations = comptime!(Reduction::ALL.len() as u32);
+    let operations = const { Reduction::ALL.len() as u32 };
     let mut weighed = Folded::none(Code::<Reduction>::load(firm.id().row() % operations));
     let mut overflowing = Folded::none(Code::<Reduction>::of(Reduction::Sum));
     for row in group.split(firm.id().row(), households.count()) {
@@ -2395,7 +2549,7 @@ fn records_post_the_exact_lowest_and_highest_amount_to_their_row_on_gpu() -> Res
     Ok(())
 }
 
-#[derive(CubeType)]
+#[value]
 struct Shelves {
     words: Words,
 }
@@ -2416,7 +2570,7 @@ impl SystemParam for Shelves {
 
 #[system(over = Firm)]
 fn glance(shelves: Shelves, id: RowId) {
-    comptime!(touch_read(firm::stock::ID));
+    const { touch_read(firm::stock::ID) };
     shelves.words.get(id.row);
 }
 
@@ -2427,13 +2581,13 @@ fn peer(shelves: Shelves, id: RowId) {
 
 #[system(over = Firm)]
 fn restock(mut shelves: Shelves, id: RowId) {
-    comptime!(touch_write(firm::stock::ID));
+    const { touch_write(firm::stock::ID) };
     shelves.words.set(id.row, 7u32);
 }
 
 #[system(over = Firm)]
 fn pilfer(shelves: Shelves, id: RowId) {
-    comptime!(touch_write(firm::stock::ID));
+    const { touch_write(firm::stock::ID) };
     shelves.words.get(id.row);
 }
 
@@ -2518,7 +2672,7 @@ fn call_in(
     mut register: Fill<Register>,
 ) {
     if !id.row.is_multiple_of(3) {
-        visits.post(id.row % comptime!(FIRMS as u32), id.row, 1u32);
+        visits.post(id.row % const { FIRMS as u32 }, id.row, 1u32);
     }
     queue.enter(ticks(id.row + 1, 0));
     register.fill(1u32, ticks(id.row, 0));

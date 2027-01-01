@@ -783,6 +783,54 @@ The [railway search](../freight/src/transport/railway/rail_network.rs) keeps rou
 
 The pipeline planner removes zero-width ordering passes and consecutive identical stable sorts. Scheduled pipelines share temporary buffers across launches. A pipeline whose output is returned to its caller keeps independent storage for that result.
 
+### Sharing work across ranked records
+
+A named rule can take `Ranks<K>` to process a fixed set of ranks belonging to one row. The key defines how many records the row has. The engine chooses the GPU execution width and excludes spare workers from totals and allocations.
+
+This example divides an order among three tiers with weights 1, 2 and 3. Each tier receives the difference between two rounded cumulative shares. The sum of the shares equals the order quantity.
+
+```rust
+use bad_econ_core::{
+    groups::Ranks, model, model::prelude::*, table,
+    table::{Key, KeyCount},
+};
+
+pub struct Tier;
+
+impl Key for Tier {
+    const COUNT: KeyCount = KeyCount::Fixed(3);
+}
+
+#[table]
+pub struct Order {
+    requested: u32,
+    allocated: u32,
+}
+
+#[bad_econ_core::filter(over = Order)]
+fn pending(row: OrderRow) -> bool {
+    row.requested() > 0
+}
+
+#[model]
+#[filter(pending)]
+fn apportion(row: &mut Order, tiers: Ranks<Tier>) {
+    let weight = tiers.position() + 1;
+    let total = tiers.sum(weight);
+    let share = tiers.allocate(row.requested, weight, total);
+    let allocated = tiers.sum(share);
+    query(|| {
+        once(|| {
+            row.allocated = allocated;
+        });
+    });
+}
+```
+
+A ranked key currently supports any fixed count from 2 through 16. `#[filter(pending)]` applies to whole rows. The same rank operations must run in the same order for every participant. Use `once` inside `query` for a write shared by the entire row.
+
+For ordered merges, implement `Portions` to describe the pieces each input supplies and `RankedItem` to give each piece its order, merge cost and combination rule. Declare the item and its nested records with `#[value(exchange)]`. The compiler handles the transfer of complete records, including both halves of a `u64`. The engine's `compact` operation reserves position zero for unranked items and merges the least costly neighbors when the other positions fill up. Equal costs favor the earlier position. See [savings settlement](../../examples/distributed-wallets.md) for a working example.
+
 ## What the engine compiles
 
 The [model compiler](../macros/src/model.rs) translates the methods into the same table and system operations used by the economy. Rule bodies support scalar and vector arithmetic, field access, branches, loops and model calculations. Keep file access, allocation, strings, rendering and arbitrary library calls in the surrounding Rust game loop. For custom sorted pipelines and specialized settlement protocols, combine named rules with the engine's table, list and transaction APIs. The engine provides the macros and the generated code's dependencies through `bad_econ_core` alone.

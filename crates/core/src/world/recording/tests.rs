@@ -67,14 +67,14 @@ fn judge(mut purse: PurseRow) {
 #[system(over = Purse)]
 fn leak(mut purse: PurseRow, drip: Leak, clock: Clock) {
     if clock.day() == drip.day && purse.id().row() == 5 {
-        purse.add_coins(u64::cast_from(drip.coins));
+        purse.add_coins(drip.coins as u64);
     }
 }
 
 #[system(over = Owner)]
 fn grow_old(mut owner: OwnerRow, mut faults: Faults) {
     owner.add_age(1);
-    faults.raise(comptime!(FaultId::of::<Overdrawn>()), owner.age() > 1000);
+    faults.raise(const { FaultId::of::<Overdrawn>() }, owner.age() > 1000);
 }
 
 const PURSES: usize = 300;

@@ -10,7 +10,7 @@ pub const COLD: u32 = 1;
 const FINENESS: u64 = 4;
 const PERSISTENCE: (u32, u32) = (7, 4);
 
-#[value(mutable)]
+#[value(mutable, exchange)]
 #[columns(OrdealColumns)]
 #[additive]
 #[derive(Clone, Copy)]

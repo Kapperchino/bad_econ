@@ -1,4 +1,5 @@
 use super::{TableStore, World};
+use crate::model::prelude::*;
 use crate::{
     system,
     table::{ColumnSpan, cell_word},
@@ -7,17 +8,16 @@ use bad_econ_compute::{
     storage::tiles::Words,
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
-use cubecl::prelude::*;
 use std::{ops::Range, sync::Arc};
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct ResetInput {
     words: Words,
     base: u32,
     stride: u32,
     first: u32,
     rows: u32,
-    #[cube(comptime)]
+    #[fixed]
     spans: Arc<[ColumnSpan]>,
 }
 
@@ -26,13 +26,11 @@ fn reset_columns(input: Config<ResetInput>, members: Members) {
     let mut input = input.value;
     if members.item < input.rows {
         let row = input.first + members.item;
-        #[unroll]
-        for at in 0..comptime!(input.spans.len()) {
-            let span = comptime!(input.spans[at]);
-            for key in 0..comptime!(span.keys()) {
+        for at in const { 0..const { input.spans.len() } } {
+            let span = const { input.spans[at] };
+            for key in 0..const { span.keys() } {
                 let cell = cell_word(span, input.base, input.stride, row, key);
-                #[unroll]
-                for word in 0..comptime!(span.words) {
+                for word in const { 0..const { span.words } } {
                     input.words.set(cell + word, 0);
                 }
             }

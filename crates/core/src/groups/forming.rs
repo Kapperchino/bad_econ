@@ -1,4 +1,5 @@
 use super::{Attribute, Tie};
+use crate::model::prelude::*;
 use crate::{
     bundle,
     gift::AtomicWords,
@@ -18,7 +19,6 @@ use bad_econ_compute::{
     storage::tiles::Words,
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
-use cubecl::prelude::*;
 use std::marker::PhantomData;
 
 pub struct Each<A>(PhantomData<A>);
@@ -115,32 +115,29 @@ impl Groups {
 
 #[bundle]
 pub struct GroupMembers<M: Member> {
-    seats: ComptimeOption<Partition<M::Group>>,
+    seats: Option<Partition<M::Group>>,
 }
 
-#[cube]
+#[calculation]
 impl<M: Member> GroupMembers<M> {
     pub fn first(&self, group: u32) -> u32 {
-        #[comptime]
         match &self.seats {
-            ComptimeOption::Some(seats) => seats.first(group),
-            ComptimeOption::None => group,
+            Some(seats) => seats.first(group),
+            None => group,
         }
     }
 
     pub fn past(&self, group: u32) -> u32 {
-        #[comptime]
         match &self.seats {
-            ComptimeOption::Some(seats) => seats.past(group),
-            ComptimeOption::None => group + 1,
+            Some(seats) => seats.past(group),
+            None => group + 1,
         }
     }
 
     pub fn member(&self, seat: u32) -> Ref<M> {
-        #[comptime]
         match &self.seats {
-            ComptimeOption::Some(seats) => seats.listed(seat),
-            ComptimeOption::None => Ref::<M>::new(seat),
+            Some(seats) => seats.listed(seat),
+            None => Ref::<M>::new(seat),
         }
     }
 
@@ -221,7 +218,7 @@ enum GroupPass {
     Seat,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct GroupInput {
     table: Words,
     order: Words,
@@ -234,42 +231,42 @@ struct GroupInput {
     region: u32,
     room: u32,
     domain: u32,
-    #[cube(comptime)]
+    #[fixed]
     spans: Vec<TraitSpan>,
-    #[cube(comptime)]
+    #[fixed]
     strict: u32,
-    #[cube(comptime)]
+    #[fixed]
     traits: ColumnSpan,
-    #[cube(comptime)]
+    #[fixed]
     group: ColumnSpan,
-    #[cube(comptime)]
+    #[fixed]
     pass: GroupPass,
 }
 
-#[cube]
+#[calculation]
 impl GroupInput {
-    fn value(&self, row: u32, #[comptime] span: TraitSpan) -> u32 {
+    fn value(&self, row: u32, #[fixed] span: TraitSpan) -> u32 {
         let at = cell_word(
-            comptime!(self.traits),
+            const { self.traits },
             self.base,
             self.stride,
             row,
-            comptime!(span.key).runtime(),
+            const { span.key },
         );
         min(
             self.table.get(at),
-            comptime!(((1u64 << span.bits) - 1) as u32),
+            const { ((1u64 << span.bits) - 1) as u32 },
         )
     }
 
     fn link(&self, row: u32) -> u32 {
-        cell_word(comptime!(self.group), self.base, self.stride, row, 0u32)
+        cell_word(const { self.group }, self.base, self.stride, row, 0u32)
     }
 
     fn key(&mut self, row: u32) {
         let mut key = 0u32;
-        for span in comptime!(self.spans.clone()) {
-            key = (key << comptime!(span.bits)) | self.value(row, span);
+        for span in const { self.spans.clone() } {
+            key = (key << const { span.bits }) | self.value(row, span);
         }
         let joins = self.table.get(self.link(row)) != 0;
         self.order.set(row, select(joins, key + 1, 0u32));
@@ -278,11 +275,11 @@ impl GroupInput {
     fn in_common(&self, row: u32, other: u32) -> u32 {
         let mut common = 0u32;
         let mut alike = true;
-        for span in comptime!(self.spans.clone()) {
-            let bits = comptime!(span.bits).runtime();
+        for span in const { self.spans.clone() } {
+            let bits = const { span.bits };
             let difference = self.value(row, span) ^ self.value(other, span);
-            let leading = match comptime!(span.tie) {
-                Tie::Fine => bits + difference.leading_zeros() - comptime!(u32::BITS),
+            let leading = match const { span.tie } {
+                Tie::Fine => bits + difference.leading_zeros() - const { u32::BITS },
                 Tie::Strict | Tie::Loose => select(difference == 0, bits, 0u32),
             };
             common += select(alike, leading, 0u32);
@@ -302,7 +299,7 @@ impl GroupInput {
                 );
             }
             self.places.set(position, common);
-            if common < comptime!(Likeness::bits(&self.spans)) {
+            if common < const { Likeness::bits(&self.spans) } {
                 self.counts[common as usize].fetch_add(1u32);
             }
         }
@@ -310,24 +307,24 @@ impl GroupInput {
 
     fn choose(&mut self) {
         let mut groups = 0u32;
-        let mut shared = comptime!(self.strict).runtime();
-        for bit in 0..comptime!(Likeness::bits(&self.spans)) {
+        let mut shared = const { self.strict };
+        for bit in 0..const { Likeness::bits(&self.spans) } {
             groups += self.counts[bit as usize].load();
-            if groups <= self.room && bit >= comptime!(self.strict) {
+            if groups <= self.room && bit >= const { self.strict } {
                 shared = bit + 1;
             }
         }
-        self.counts[comptime!(Likeness::bits(&self.spans)) as usize].store(shared);
+        self.counts[const { Likeness::bits(&self.spans) } as usize].store(shared);
     }
 
     fn mark(&mut self, position: u32) {
         let grouped = Grouped::new(self.rows, self.region);
         let mut leads = false;
         if position < grouped.count(&self.order) {
-            let shared = self.counts[comptime!(Likeness::bits(&self.spans)) as usize].load();
+            let shared = self.counts[const { Likeness::bits(&self.spans) } as usize].load();
             leads = position == 0 || self.places.get(position) < shared;
         }
-        self.places.set(position, u32::cast_from(leads));
+        self.places.set(position, leads as u32);
     }
 
     fn seat(&mut self, position: u32) {
@@ -345,38 +342,30 @@ impl GroupInput {
             }
         }
     }
+
+    fn items(&self) -> u32 {
+        match const { self.pass } {
+            GroupPass::Choose => 1u32,
+            _ => self.rows,
+        }
+    }
+
+    fn apply(&mut self, item: u32) {
+        match const { self.pass } {
+            GroupPass::Choose => self.choose(),
+            GroupPass::Key => self.key(item),
+            GroupPass::Compare => self.compare(item),
+            GroupPass::Mark => self.mark(item),
+            GroupPass::Seat => self.seat(item),
+        }
+    }
 }
 
 #[system(threads)]
 fn form_groups(input: Config<GroupInput>, members: Members) {
     let mut input = input.value;
-    let item = members.item;
-    match comptime!(input.pass) {
-        GroupPass::Choose => {
-            if item == 0 {
-                input.choose();
-            }
-        }
-        GroupPass::Key => {
-            if item < input.rows {
-                input.key(item);
-            }
-        }
-        GroupPass::Compare => {
-            if item < input.rows {
-                input.compare(item);
-            }
-        }
-        GroupPass::Mark => {
-            if item < input.rows {
-                input.mark(item);
-            }
-        }
-        GroupPass::Seat => {
-            if item < input.rows {
-                input.seat(item);
-            }
-        }
+    if members.item < input.items() {
+        input.apply(members.item);
     }
 }
 

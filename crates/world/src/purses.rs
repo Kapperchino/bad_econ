@@ -5,6 +5,7 @@ mod heating;
 mod partition;
 mod relief;
 mod savings;
+pub use cohorts::distributed::SavingsPurchase;
 pub use cohorts::{Meals, Restock};
 pub use family::FamilyBudget;
 pub use forecast::{FuelPrices, Outlook};
@@ -363,6 +364,21 @@ impl Wallets {
             let lot = draw.savings ^ mix(row);
             let orders = plan.orders(&purse.view(), &cash, price, lot);
             orders.settle(&mut purse, &cash, good, units, price, lot);
+        }
+    }
+
+    pub fn try_spend_together(
+        &self,
+        row: u32,
+        purchase: &SavingsPurchase,
+        bands: &bad_econ_core::groups::Ranks<crate::tables::Band>,
+    ) -> bool {
+        match &self.purses {
+            Some(purses) => {
+                let mut purse = Self::claim(purses, row);
+                cohorts::distributed::distribute(&mut purse, purchase, bands)
+            }
+            None => true,
         }
     }
 

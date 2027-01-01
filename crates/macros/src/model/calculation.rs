@@ -117,25 +117,69 @@ fn definition(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
             .push(parse_quote!(#[expand(derive(#(#expanded),*))]));
     }
     let options = Punctuated::<Ident, Token![,]>::parse_terminated.parse2(arguments)?;
+    let exchange = options
+        .iter()
+        .any(|option| option == "exchange")
+        .then(|| exchange(&item))
+        .transpose()?;
     let derives = options
         .iter()
+        .filter(|option| *option != "exchange")
         .map(|option| match option.to_string().as_str() {
             "mutable" => Ok(quote!(CubeTypeMut)),
             "settings" => Ok(quote!(CubeLaunch)),
-            _ => Err(Error::new_spanned(option, "expected mutable or settings")),
+            _ => Err(Error::new_spanned(
+                option,
+                "expected mutable, settings or exchange",
+            )),
         })
         .collect::<Result<Vec<_>>>()?;
     Ok(quote! {
         #[derive(CubeType, #(#derives),*)]
         #item
+        #exchange
         #deref
         #storage
         #aggregate
     })
 }
 
+fn exchange(item: &ItemStruct) -> Result<TokenStream> {
+    let name = &item.ident;
+    let (parameters, arguments, bounds) = item.generics.split_for_impl();
+    let mut fields = Vec::new();
+    for field in &item.fields {
+        let id = field
+            .ident
+            .as_ref()
+            .ok_or_else(|| Error::new_spanned(field, "name exchanged fields"))?;
+        let ty = &field.ty;
+        let read = match type_name(ty).as_str() {
+            "u32" | "i32" | "f32" => quote!(group.read_lane::<#ty>(self.#id, lane)),
+            "u64" => quote!(group.read_wide(self.#id, lane)),
+            _ => quote!(self.#id.read_lane(group, lane)),
+        };
+        fields.push(quote!(#id: #read));
+    }
+    Ok(quote! {
+        #[cube]
+        impl #parameters ::bad_econ_core::groups::Exchangeable for #name #arguments #bounds {
+            fn exchange(value: &#name #arguments, group: &::bad_econ_core::system::Group, lane: u32) -> #name #arguments {
+                value.read_lane(group, lane)
+            }
+        }
+
+        #[cube]
+        impl #parameters #name #arguments #bounds {
+            pub fn read_lane(&self, group: &::bad_econ_core::system::Group, lane: u32) -> Self {
+                #name { #(#fields,)* }
+            }
+        }
+    })
+}
+
 #[derive(Default)]
-pub(super) struct Calculation;
+pub(crate) struct Calculation;
 
 impl Calculation {
     fn method(&mut self, sig: &mut syn::Signature, block: &mut syn::Block) {

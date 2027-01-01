@@ -1,5 +1,6 @@
 mod sum;
 use super::{ActiveInput, ActiveInputLaunch, FilterPlan};
+use crate::model::prelude::*;
 use crate::world::incremental::{Action, Subject, Work, record};
 use crate::{
     Buffer,
@@ -18,7 +19,6 @@ use bad_econ_compute::{
     storage::words::ceildiv,
     system::{AsBufferArg, BoundArgument, Config, Journal, Members, Tiling, dispatch},
 };
-use cubecl::prelude::*;
 use std::{
     marker::PhantomData,
     sync::{Arc, Mutex, OnceLock},
@@ -45,55 +45,55 @@ enum Record {
     Blocks(u32),
 }
 
-#[derive(CubeType, CubeLaunch, Clone)]
-#[expand(derive(Clone))]
+#[value(settings)]
+#[derive(Clone)]
 pub struct Entries {
     words: AtomicWords,
-    #[cube(comptime)]
+    #[fixed]
     record: Record,
     span: u32,
     rows: u32,
 }
 
-#[cube]
+#[calculation]
 fn allocate(words: &AtomicWords, count: u32, span: u32, population: u32, dense_at: u32) -> u32 {
     let start = words[0].fetch_add(count);
     let end = start + count;
     let dense = population > 0 && end >= dense_at;
     let groups = ceildiv(select(dense, population, end), span);
-    words[1].fetch_max(min(groups, comptime!(DISPATCH_GROUPS)));
-    words[2].fetch_max(ceildiv(groups, comptime!(DISPATCH_GROUPS)));
+    words[1].fetch_max(min(groups, const { DISPATCH_GROUPS }));
+    words[2].fetch_max(ceildiv(groups, const { DISPATCH_GROUPS }));
     words[3].fetch_max(1u32);
     start
 }
 
-#[cube]
+#[calculation]
 fn row_bit(row: u32) -> u32 {
     1u32 << (row & 31u32)
 }
 
-#[cube]
+#[calculation]
 fn admit(words: &AtomicWords, base: u32, row: u32) -> bool {
     let bit = row_bit(row);
     let prior = words[(base + (row >> 5u32)) as usize].fetch_or(bit);
     prior & bit == 0
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct Notify<C: 'static, S: 'static> {
     entries: Entries,
-    #[cube(comptime)]
+    #[fixed]
     key: PhantomData<(C, S)>,
 }
 
-#[cube]
+#[calculation]
 impl<C: 'static, S: 'static> Notify<C, S> {
     pub fn mark(&self, row: u32) {
         self.entries.mark(row);
     }
 }
 
-#[cube]
+#[calculation]
 impl Entries {
     fn record_row(&self, row: u32) {
         if admit(&self.words, 4u32, row) {
@@ -103,9 +103,9 @@ impl Entries {
     }
 
     fn mark(&self, row: u32) {
-        match comptime!(self.record) {
+        match const { self.record } {
             Record::Blocks(count) => {
-                let group = (row / self.span) % comptime!(count);
+                let group = (row / self.span) % const { count };
                 self.words[group as usize].store(1u32);
             }
             Record::Rows => {
@@ -158,10 +158,10 @@ impl<C: ColumnMarker, S: 'static> SystemParam for Notify<C, S> {
     }
 }
 
-#[derive(CubeType, CubeLaunch, Clone)]
-#[expand(derive(Clone))]
+#[value(settings)]
+#[derive(Clone)]
 pub(crate) struct Observers {
-    #[cube(comptime)]
+    #[fixed]
     pub(crate) columns: Arc<[ColumnId]>,
     logs: Sequence<Entries>,
 }
@@ -191,12 +191,11 @@ impl Observers {
     }
 }
 
-#[cube]
+#[calculation]
 impl Observers {
-    pub fn mark(&self, #[comptime] column: ColumnId, row: u32) {
-        #[unroll]
-        for index in 0..comptime!(self.columns.len()) {
-            if comptime!(self.columns[index] == column) {
+    pub fn mark(&self, #[fixed] column: ColumnId, row: u32) {
+        for index in const { 0..const { self.columns.len() } } {
+            if const { self.columns[index] == column } {
                 self.logs.index(index).mark(row);
             }
         }
@@ -276,31 +275,30 @@ impl Log {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct Owners {
-    contributions: ComptimeOption<sum::Contributions>,
+    contributions: Option<sum::Contributions>,
     table: Words,
     first: u32,
     rows: u32,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct Destination {
     rows: Words,
     counts: AtomicWords,
-    flags: ComptimeOption<AtomicWords>,
+    flags: Option<AtomicWords>,
     population: u32,
     dense_at: u32,
     span: u32,
 }
 
-#[cube]
+#[calculation]
 impl Destination {
     fn append(&mut self, row: u32) {
-        #[comptime]
         let fresh = match &self.flags {
-            ComptimeOption::Some(flags) => admit(flags, 0u32, row),
-            ComptimeOption::None => true,
+            Some(flags) => admit(flags, 0u32, row),
+            None => true,
         };
         if fresh {
             let first = allocate(
@@ -320,14 +318,13 @@ impl Destination {
         let count = index.held(row);
         if count > 0 {
             let start = index.first(row);
-            #[comptime]
             match &self.flags {
-                ComptimeOption::Some(_) => {
+                Some(_) => {
                     for item in 0u32..count {
                         self.append(index.row(start + item));
                     }
                 }
-                ComptimeOption::None => {
+                None => {
                     let first = allocate(
                         &self.counts,
                         count,
@@ -353,9 +350,8 @@ impl Destination {
 
     fn grouped(&mut self, owners: &Owners, row: u32) {
         let target = owners.table.get(owners.first + row);
-        #[comptime]
         match &owners.contributions {
-            ComptimeOption::Some(sum) => {
+            Some(sum) => {
                 let change = sum.update(&owners.table, row, target, owners.rows);
                 if change.removed {
                     self.append(change.previous);
@@ -364,7 +360,7 @@ impl Destination {
                     self.append(target);
                 }
             }
-            ComptimeOption::None => {
+            None => {
                 if target < owners.rows {
                     self.append(target);
                 }
@@ -373,13 +369,13 @@ impl Destination {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct Propagation {
-    owners: ComptimeOption<Owners>,
+    owners: Option<Owners>,
     source: AtomicWords,
     output: Destination,
-    links: ComptimeOption<IndexInput>,
-    previous: ComptimeOption<Words>,
+    links: Option<IndexInput>,
+    previous: Option<Words>,
     rows: u32,
 }
 
@@ -387,33 +383,26 @@ struct Propagation {
 fn propagate(input: Config<Propagation>, members: Members) {
     let mut input = input.value;
     let at = members.item;
-    #[comptime]
     let count = match &input.previous {
-        ComptimeOption::Some(previous) => previous.get(0),
-        ComptimeOption::None => input.source[0].load(),
+        Some(previous) => previous.get(0),
+        None => input.source[0].load(),
     };
     if at < count {
-        #[comptime]
         let row = match &input.previous {
-            ComptimeOption::Some(_) => input.source[at as usize].load(),
-            ComptimeOption::None => {
+            Some(_) => input.source[at as usize].load(),
+            None => {
                 let start = 4u32 + ceildiv(input.rows, 32u32);
                 let row = input.source[(start + at) as usize].load();
                 input.source[(4u32 + (row >> 5u32)) as usize].fetch_and(!row_bit(row));
                 row
             }
         };
-        #[comptime]
         match &input.links {
-            ComptimeOption::Some(index) => input.output.related(index, row, count),
-            ComptimeOption::None =>
-            {
-                #[comptime]
-                match &input.owners {
-                    ComptimeOption::Some(owners) => input.output.grouped(owners, row),
-                    ComptimeOption::None => input.output.append(row),
-                }
-            }
+            Some(index) => input.output.related(index, row, count),
+            None => match &input.owners {
+                Some(owners) => input.output.grouped(owners, row),
+                None => input.output.append(row),
+            },
         }
     }
 }

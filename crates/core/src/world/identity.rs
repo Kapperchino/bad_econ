@@ -1,4 +1,5 @@
 use super::World;
+use crate::model::prelude::*;
 use crate::{
     system,
     table::{Column, ColumnId, Identity, Mirror, TableName},
@@ -13,12 +14,11 @@ use bad_econ_compute::{
     },
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
-use cubecl::prelude::*;
 use std::{collections::BTreeSet, ops::Range};
 
 pub(super) const FIRST_IDENTITY: u64 = 1;
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct StampInput {
     words: Words,
     column: u32,
@@ -38,35 +38,35 @@ fn stamp_rows(input: Config<StampInput>, members: Members) {
         )
         .value;
         input.words.set_amount(
-            input.column + (input.first + members.item) * comptime!(TICK_WORDS as u32),
+            input.column + (input.first + members.item) * const { TICK_WORDS as u32 },
             identity,
         );
     }
 }
 
-#[derive(CubeType)]
+#[value]
 struct Earlier {
     words: Words,
     column: u32,
     target: Ticks,
 }
 
-#[cube]
+#[calculation]
 impl Earlier {
     fn at(&self, row: u32) -> Ticks {
         self.words
-            .amount(self.column + row * comptime!(TICK_WORDS as u32))
+            .amount(self.column + row * const { TICK_WORDS as u32 })
     }
 }
 
-#[cube]
+#[calculation]
 impl SortedProbe for Earlier {
     fn precedes(&self, row: u32) -> bool {
         lt(self.at(row), self.target)
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct LookupInput {
     words: Words,
     column: u32,
@@ -80,14 +80,14 @@ fn locate_identities(input: Config<LookupInput>, members: Members) {
     let mut input = input.value;
     let at = members.item;
     if at < input.results.len() {
-        let target = input.requested.amount(at * comptime!(TICK_WORDS as u32));
+        let target = input.requested.amount(at * const { TICK_WORDS as u32 });
         let probe = Earlier {
             words: input.words.clone(),
             column: input.column,
             target,
         };
         let row = partition_point::<Earlier>(&probe, 0u32, input.rows);
-        let mut result = u32::MAX.runtime();
+        let mut result = const { u32::MAX };
         if row < input.rows && equal(probe.at(min(row, input.rows - 1)), target) {
             result = row;
         }

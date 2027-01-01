@@ -1,3 +1,4 @@
+use crate::model::prelude::*;
 use crate::{
     Ticks,
     play::Play,
@@ -15,7 +16,6 @@ use bad_econ_compute::{
     storage::words::{plus, ticks},
     testing::device,
 };
-use cubecl::prelude::*;
 use std::collections::BTreeSet;
 
 const PEOPLE: usize = 40;
@@ -89,8 +89,8 @@ fn shift_tallies(mut person: PersonRow) {
 fn copy_by_id(mut person: PersonRow) {
     let stock = person
         .view()
-        .column::<Ticks>(comptime!(person::stock::ID), 1u32);
-    person.set_column::<Ticks>(comptime!(person::cash::ID), 0u32, stock);
+        .column::<Ticks>(const { person::stock::ID }, 1u32);
+    person.set_column::<Ticks>(const { person::cash::ID }, 0u32, stock);
     person.add_shift(ticks(1, 0));
 }
 
@@ -106,7 +106,7 @@ fn probe_people(mut probe: ProbeRow, people: Persons, shops: Shops) {
 
 #[system(over = Person)]
 fn pass_tallies(mut person: PersonRow, people: Persons) {
-    let next = (person.id().row() + 1) % comptime!(PEOPLE as u32);
+    let next = (person.id().row() + 1) % const { PEOPLE as u32 };
     let seen = people.at(Ref::<Person>::new(next));
     for at in 0..3u32 {
         person.set_tally(At::<Tally>::new(at), seen.tally(At::<Tally>::new(at)));
@@ -126,7 +126,7 @@ fn price_shops(mut person: PersonRow, shops: Shops) {
 
 #[system(over = Person)]
 fn claim_neighbour(person: PersonRow, shops: Shops) {
-    let next = (person.id().row() + 1) % comptime!(PEOPLE as u32);
+    let next = (person.id().row() + 1) % const { PEOPLE as u32 };
     let mut shop = shops.claim_of(Unique::<Person>::assume(Ref::<Person>::new(next)));
     shop.add_price(ticks(1, 0));
 }

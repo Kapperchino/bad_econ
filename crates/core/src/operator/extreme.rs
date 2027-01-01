@@ -1,4 +1,5 @@
 use super::scatter::{Posted, Scatter};
+use crate::model::prelude::*;
 use crate::{
     Ticks,
     fault::{Faults, FaultsLaunch},
@@ -15,7 +16,6 @@ use bad_econ_compute::{
     },
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
-use cubecl::prelude::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Extreme {
@@ -30,7 +30,7 @@ enum ExtremePass {
     Post,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct ExtremeInput {
     source: Words,
     counts: Words,
@@ -43,22 +43,22 @@ struct ExtremeInput {
     base: u32,
     stride: u32,
     rows: u32,
-    #[cube(comptime)]
+    #[fixed]
     target: FieldSpan,
-    #[cube(comptime)]
+    #[fixed]
     value: FieldSpan,
-    #[cube(comptime)]
+    #[fixed]
     column: ColumnSpan,
-    #[cube(comptime)]
+    #[fixed]
     extreme: Extreme,
-    #[cube(comptime)]
+    #[fixed]
     pass: ExtremePass,
 }
 
-#[cube]
+#[calculation]
 impl ExtremeInput {
     fn ranked(&self, amount: Ticks) -> Ticks {
-        match comptime!(self.extreme) {
+        match const { self.extreme } {
             Extreme::Highest => amount,
             Extreme::Lowest => ticks(!amount.extract(LOW_WORD), !amount.extract(HIGH_WORD)),
         }
@@ -67,12 +67,12 @@ impl ExtremeInput {
     fn offer(&self, record: u32) {
         let target =
             self.source
-                .get(comptime!(self.target.start) * self.capacity + record) as usize;
+                .get(const { self.target.start } * self.capacity + record) as usize;
         let offered = self.ranked(self.source.amount(
-            comptime!(self.value.start) * self.capacity + record * comptime!(TICK_WORDS as u32),
+            const { self.value.start } * self.capacity + record * const { TICK_WORDS as u32 },
         ));
         let high = offered.extract(HIGH_WORD);
-        match comptime!(self.pass) {
+        match const { self.pass } {
             ExtremePass::HighWord => {
                 self.high[target].fetch_max(high);
             }
@@ -87,7 +87,7 @@ impl ExtremeInput {
 
     fn post(&mut self, row: u32) {
         let cell = cell_word(self.column, self.base, self.stride, row, 0u32);
-        let held = self.ranked(amount_at(&self.table, cell, comptime!(self.column)));
+        let held = self.ranked(amount_at(&self.table, cell, const { self.column }));
         let best = ticks(
             self.low[row as usize].load(),
             self.high[row as usize].load(),
@@ -98,7 +98,7 @@ impl ExtremeInput {
                 &mut self.table,
                 &mut self.faults,
                 cell,
-                comptime!(self.column),
+                const { self.column },
                 posted,
             );
         }
@@ -108,7 +108,7 @@ impl ExtremeInput {
 #[system(threads)]
 fn find_extremes(input: Config<ExtremeInput>, members: Members) {
     let mut input = input.value;
-    match comptime!(input.pass) {
+    match const { input.pass } {
         ExtremePass::HighWord | ExtremePass::LowWord => {
             if members.item < input.counts.get(input.count_word) {
                 input.offer(members.item);

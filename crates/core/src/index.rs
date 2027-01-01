@@ -1,4 +1,5 @@
 mod ranked;
+use crate::model::prelude::*;
 use crate::{
     rekey::{KeyedRows, KeyedRowsLaunch},
     system,
@@ -17,7 +18,6 @@ use bad_econ_compute::{
     system::{AsBufferArg, BoundArgument, Config, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
-use cubecl::prelude::*;
 pub use ranked::{Highest, Lowest, Nonzero, RankedColumns, Unfiltered};
 use std::marker::PhantomData;
 
@@ -35,7 +35,7 @@ enum RangePass {
     Ranges,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct RangeInput {
     table: KeyedRows,
     order: Words,
@@ -44,11 +44,11 @@ struct RangeInput {
     items: u32,
     region: u32,
     domain: u32,
-    #[cube(comptime)]
+    #[fixed]
     pass: RangePass,
 }
 
-#[cube]
+#[calculation]
 impl RangeInput {
     fn fill_key(&mut self, row: u32) {
         self.keys.set(row, self.table.stored(row));
@@ -73,10 +73,10 @@ fn build_ranges(input: Config<RangeInput>, members: Members) {
     let mut input = input.value;
     let item = members.item;
     if item < input.items {
-        match comptime!(input.pass) {
+        match const { input.pass } {
             RangePass::Keys => input.fill_key(item),
             RangePass::Half { shift, mask } => {
-                let key = input.table.half(item, comptime!(shift), comptime!(mask));
+                let key = input.table.half(item, const { shift }, const { mask });
                 input.keys.set(item, key);
             }
             RangePass::Ranges => input.fill_ranges(item),
@@ -298,8 +298,8 @@ impl IndexStore {
     }
 }
 
-#[derive(CubeType, CubeLaunch, Clone)]
-#[expand(derive(Clone))]
+#[value(settings)]
+#[derive(Clone)]
 pub struct IndexInput {
     order: Words,
     ranges: Words,
@@ -308,7 +308,7 @@ pub struct IndexInput {
     domain: u32,
 }
 
-#[cube]
+#[calculation]
 impl IndexInput {
     pub(crate) fn count(&self) -> u32 {
         self.order.get(self.total)
@@ -346,19 +346,19 @@ impl IndexInput {
     }
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct Partition<C: 'static> {
-    input: ComptimeOption<IndexInput>,
-    #[cube(comptime)]
+    input: Option<IndexInput>,
+    #[fixed]
     column: PhantomData<C>,
 }
 
-#[cube]
+#[calculation]
 impl<C: ColumnMarker> Partition<C> {
     pub fn over(input: &IndexInput) -> Partition<C> {
         Partition::<C> {
-            input: ComptimeOption::Some(input.clone()),
-            column: comptime!(PhantomData),
+            input: Some(input.clone()),
+            column: const { PhantomData },
         }
     }
 
@@ -395,20 +395,20 @@ impl<C: ColumnMarker> Partition<C> {
     }
 }
 
-#[derive(CubeType)]
+#[value]
 struct RowBefore {
     input: IndexInput,
     row: u32,
 }
 
-#[cube]
+#[calculation]
 impl SortedProbe for RowBefore {
     fn precedes(&self, index: u32) -> bool {
         self.input.row(index) < self.row
     }
 }
 
-#[cube]
+#[calculation]
 impl<C: ColumnMarker> Partition<C>
 where
     C::Value: LinksTo,
@@ -476,19 +476,19 @@ where
     }
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct SortedBy<C: 'static> {
     input: IndexInput,
-    #[cube(comptime)]
+    #[fixed]
     column: PhantomData<C>,
 }
 
-#[cube]
+#[calculation]
 impl<C: SortColumns> SortedBy<C> {
     pub fn over(input: &IndexInput) -> SortedBy<C> {
         SortedBy::<C> {
             input: input.clone(),
-            column: comptime!(PhantomData),
+            column: const { PhantomData },
         }
     }
 
@@ -505,21 +505,21 @@ impl<C: SortColumns> SortedBy<C> {
     }
 }
 
-#[cube]
+#[calculation]
 impl<C: RankedColumns> SortedBy<C> {
     pub fn winner(&self) -> crate::model::query::Match {
         crate::model::query::Match {
             index: self.input.row(0u32),
-            key: self.input.row(comptime!(C::LIMIT)),
+            key: self.input.row(const { C::LIMIT }),
         }
     }
 
-    pub fn prefix(&self, #[comptime] count: usize) -> crate::model::query::Matches {
+    pub fn prefix(&self, #[fixed] count: usize) -> crate::model::query::Matches {
         crate::model::query::Matches::from_index(
             &self.input,
-            comptime!(C::LIMIT),
-            comptime!(C::prefix_size(count)),
-            comptime!(C::ORDER),
+            const { C::LIMIT },
+            const { C::prefix_size(count) },
+            const { C::ORDER },
         )
     }
 }

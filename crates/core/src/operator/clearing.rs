@@ -4,6 +4,7 @@ use super::{
     segments::{SegmentBuffers, Segments},
     terms::Trade,
 };
+use crate::model::prelude::*;
 use crate::{
     Ticks,
     stream::{Counts, FieldSpan, Record, RecordLoad, StreamStore},
@@ -21,7 +22,6 @@ use bad_econ_compute::{
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
-use cubecl::prelude::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Side {
@@ -48,20 +48,20 @@ enum LineEnd {
     Finish,
 }
 
-#[derive(CubeType)]
+#[value]
 struct LineProbe {
     side: Segments,
     group: u32,
     point: Ticks,
-    #[cube(comptime)]
+    #[fixed]
     end: LineEnd,
 }
 
-#[cube]
+#[calculation]
 impl SortedProbe for LineProbe {
     fn precedes(&self, index: u32) -> bool {
         let group = self.side.target(index);
-        let within = match comptime!(self.end) {
+        let within = match const { self.end } {
             LineEnd::Start => lt(self.side.before(index), self.point),
             LineEnd::Finish => !lt(self.point, self.side.through(index)),
         };
@@ -69,8 +69,8 @@ impl SortedProbe for LineProbe {
     }
 }
 
-#[cube]
-fn rows_before(side: &Segments, group: u32, point: Ticks, #[comptime] end: LineEnd) -> u32 {
+#[calculation]
+fn rows_before(side: &Segments, group: u32, point: Ticks, #[fixed] end: LineEnd) -> u32 {
     let probe = LineProbe {
         side: side.clone(),
         group,
@@ -88,7 +88,7 @@ enum ClearingPass {
     OffersLeft,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct ClearingInput {
     claims: Segments,
     offers: Segments,
@@ -100,16 +100,16 @@ struct ClearingInput {
     claims_left: Words,
     offers_left: Words,
     capacity: u32,
-    #[cube(comptime)]
+    #[fixed]
     terms: Terms,
-    #[cube(comptime)]
+    #[fixed]
     pass: ClearingPass,
 }
 
-#[cube]
+#[calculation]
 impl ClearingInput {
     fn agrees(&self, claim: u32, offer: u32) -> bool {
-        match comptime!(self.terms) {
+        match const { self.terms } {
             Terms::Any => true,
             Terms::WithinLimit { limit, price } => {
                 self.offers.word(offer, price) <= self.claims.word(claim, limit)
@@ -123,7 +123,7 @@ impl ClearingInput {
         if self.agrees(claim, offer) && !equal(amount, zero()) {
             self.flags.set(slot, 1u32);
             self.served
-                .set_amount(slot * comptime!(TICK_WORDS as u32), amount);
+                .set_amount(slot * const { TICK_WORDS as u32 }, amount);
             Trade::store(
                 &mut self.trades,
                 self.capacity,
@@ -184,11 +184,11 @@ impl ClearingInput {
     }
 }
 
-#[cube]
+#[calculation]
 fn total_before(totals: &Words, slot: u32) -> Ticks {
     let mut total = zero();
     if slot > 0 {
-        total = totals.amount((slot - 1) * comptime!(TICK_WORDS as u32));
+        total = totals.amount((slot - 1) * const { TICK_WORDS as u32 });
     }
     total
 }
@@ -197,8 +197,8 @@ fn total_before(totals: &Words, slot: u32) -> Ticks {
 fn clear_orders(input: Config<ClearingInput>, members: Members) {
     let mut input = input.value;
     let row = members.item;
-    let at = row * comptime!(TICK_WORDS as u32);
-    match comptime!(input.pass) {
+    let at = row * const { TICK_WORDS as u32 };
+    match const { input.pass } {
         ClearingPass::Claims => {
             if row < input.claims.count() {
                 input.clear_claim(row);

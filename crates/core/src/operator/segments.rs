@@ -3,6 +3,7 @@ use super::{
     prefix::{prefix_words, tick_prefix},
     rows::{Records, RecordsLaunch, RowCount, RowCountLaunch},
 };
+use crate::model::prelude::*;
 use crate::{
     Ticks,
     stream::{Counts, FieldSpan, StreamStore},
@@ -19,35 +20,34 @@ use bad_econ_compute::{
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
-use cubecl::prelude::*;
 
-#[derive(CubeType, CubeLaunch, Clone)]
-#[expand(derive(Clone))]
+#[value(settings)]
+#[derive(Clone)]
 pub(super) struct Segments {
     rows: Records,
     count: RowCount,
     prefix: Words,
     heads: Words,
     bases: Words,
-    #[cube(comptime)]
+    #[fixed]
     side: Side,
 }
 
-#[cube]
+#[calculation]
 impl Segments {
     pub fn count(&self) -> u32 {
         self.count.get()
     }
 
     pub fn target(&self, row: u32) -> u32 {
-        self.rows.word(row, comptime!(self.side.group))
+        self.rows.word(row, const { self.side.group })
     }
 
     pub fn quantity(&self, row: u32) -> Ticks {
-        self.rows.amount(row, comptime!(self.side.quantity))
+        self.rows.amount(row, const { self.side.quantity })
     }
 
-    pub fn word(&self, row: u32, #[comptime] field: FieldSpan) -> u32 {
+    pub fn word(&self, row: u32, #[fixed] field: FieldSpan) -> u32 {
         self.rows.word(row, field)
     }
 
@@ -72,20 +72,20 @@ impl Segments {
         let mut head = 0u32;
         let mut quantity = zero();
         if row < self.count() {
-            head = u32::cast_from(self.head(row));
+            head = self.head(row) as u32;
             quantity = self.quantity(row);
         }
         self.heads.set(row, head);
         self.prefix
-            .set_amount(row * comptime!(TICK_WORDS as u32), quantity);
+            .set_amount(row * const { TICK_WORDS as u32 }, quantity);
     }
 
     fn through_all(&self, row: u32) -> Ticks {
-        self.prefix.amount(row * comptime!(TICK_WORDS as u32))
+        self.prefix.amount(row * const { TICK_WORDS as u32 })
     }
 
     fn base_at(&self, row: u32) -> u32 {
-        (max(self.heads.get(row), 1) - 1) * comptime!(TICK_WORDS as u32)
+        (max(self.heads.get(row), 1) - 1) * const { TICK_WORDS as u32 }
     }
 
     fn store_base(&mut self, row: u32) {
@@ -107,10 +107,10 @@ enum SegmentPass {
     Bases,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct SegmentInput {
     segments: Segments,
-    #[cube(comptime)]
+    #[fixed]
     pass: SegmentPass,
 }
 
@@ -119,7 +119,7 @@ fn mark_segments(input: Config<SegmentInput>, members: Members) {
     let mut input = input.value;
     let row = members.item;
     if row < input.segments.rows.capacity() {
-        match comptime!(input.pass) {
+        match const { input.pass } {
             SegmentPass::Mark => input.segments.mark(row),
             SegmentPass::Bases => input.segments.store_base(row),
         }

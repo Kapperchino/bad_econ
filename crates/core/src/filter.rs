@@ -339,6 +339,10 @@ impl ActiveSet {
             .indirect(&self.counts().words, Counts::dispatch_word(store.slot))
     }
 
+    pub(crate) fn tiled(&self, device: &bad_econ_compute::Device, lanes: u32) -> Tiling {
+        crate::operator::tiled_rows(device, self.counts(), self.store(), lanes)
+    }
+
     pub(crate) fn argument(&self, filter: &FilterTouch) -> BoundArgument {
         BoundArgument::new::<ActiveInput>(
             filter.name,

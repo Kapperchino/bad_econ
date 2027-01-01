@@ -1,3 +1,4 @@
+use crate::model::prelude::*;
 use crate::{
     Ticks,
     fault::{ArithmeticOverflow, DanglingReference, Fault, FaultId, Faults, FaultsLaunch},
@@ -16,7 +17,6 @@ use bad_econ_compute::{
     },
 };
 use burn_wgpu::CubeTensor;
-use cubecl::prelude::*;
 use std::marker::PhantomData;
 
 pub struct GiftOutOfRange;
@@ -34,21 +34,21 @@ const LIMB_BITS: u32 = u32::BITS;
 
 pub type AtomicWords = Box<[Atomic<u32>]>;
 
-#[derive(CubeType, Clone, Copy)]
-#[expand(derive(Clone, Copy))]
+#[value]
+#[derive(Clone, Copy)]
 struct Limbs {
     low: u32,
     middle: u32,
     high: u32,
 }
 
-#[cube]
+#[calculation]
 impl Limbs {
     fn negated(self) -> Limbs {
         let low = !self.low + 1;
-        let carry = u32::cast_from(low == 0);
+        let carry = (low == 0) as u32;
         let middle = !self.middle + carry;
-        let carry = u32::cast_from(middle == 0) * carry;
+        let carry = (middle == 0) as u32 * carry;
         Limbs {
             low,
             middle,
@@ -58,29 +58,29 @@ impl Limbs {
 
     fn of(value: f32) -> Limbs {
         let bits = u32::reinterpret(value);
-        let exponent = (bits >> comptime!(MANTISSA_BITS)) & comptime!(EXPONENT_MASK);
+        let exponent = (bits >> const { MANTISSA_BITS }) & const { EXPONENT_MASK };
         let mantissa =
-            (bits & comptime!((1u32 << MANTISSA_BITS) - 1)) | comptime!(1u32 << MANTISSA_BITS);
+            (bits & const { (1u32 << MANTISSA_BITS) - 1 }) | const { 1u32 << MANTISSA_BITS };
         let mut limbs = Limbs {
             low: 0u32,
             middle: 0u32,
             high: 0u32,
         };
-        if exponent >= comptime!(WHOLE_EXPONENT) {
-            let shift = exponent - comptime!(WHOLE_EXPONENT);
-            let rest = shift % comptime!(LIMB_BITS);
+        if exponent >= const { WHOLE_EXPONENT } {
+            let shift = exponent - const { WHOLE_EXPONENT };
+            let rest = shift % const { LIMB_BITS };
             let first = mantissa << rest;
             let second = select(
                 rest == 0,
                 0u32,
-                mantissa >> ((comptime!(LIMB_BITS) - rest) % comptime!(LIMB_BITS)),
+                mantissa >> ((const { LIMB_BITS } - rest) % const { LIMB_BITS }),
             );
-            let limb = shift / comptime!(LIMB_BITS);
+            let limb = shift / const { LIMB_BITS };
             limbs.low = select(limb == 0, first, 0u32);
             limbs.middle = select(limb == 0, second, select(limb == 1, first, 0u32));
             limbs.high = select(limb == 1, second, select(limb == 2, first, 0u32));
-        } else if exponent >= comptime!(LEAST_EXPONENT) {
-            limbs.low = mantissa >> (comptime!(WHOLE_EXPONENT) - exponent);
+        } else if exponent >= const { LEAST_EXPONENT } {
+            limbs.low = mantissa >> (const { WHOLE_EXPONENT } - exponent);
         }
         let negated = limbs.negated();
         let negative = bits >> 31 == 1;
@@ -97,46 +97,44 @@ impl Limbs {
         let low = select(negative, negated.low, self.low);
         let middle = select(negative, negated.middle, self.middle);
         let high = select(negative, negated.high, self.high);
-        let scale = comptime!(1.0f32 / (1u64 << FRACTION_BITS) as f32);
-        let limb = comptime!((1u64 << LIMB_BITS) as f32);
-        let magnitude = ((f32::cast_from(high) * limb + f32::cast_from(middle)) * limb
-            + f32::cast_from(low))
-            * scale;
+        let scale = const { 1.0f32 / (1u64 << FRACTION_BITS) as f32 };
+        let limb = const { (1u64 << LIMB_BITS) as f32 };
+        let magnitude = ((high as f32 * limb + middle as f32) * limb + low as f32) * scale;
         select(negative, -magnitude, magnitude)
     }
 }
 
-#[cube]
+#[calculation]
 fn add_wide(words: &AtomicWords, at: u32, low: u32, high: u32) {
     let sum = words[at as usize].fetch_add(low) + low;
-    let high = high + u32::cast_from(sum < low);
+    let high = high + (sum < low) as u32;
     if high != 0 {
         words[(at + 1) as usize].fetch_add(high);
     }
 }
 
-#[cube]
+#[calculation]
 pub(crate) fn add_decimal(words: &AtomicWords, at: u32, value: f32) {
     let limbs = Limbs::of(value);
     add_limbs(words, at, limbs.low, limbs.middle, limbs.high);
 }
 
-#[cube]
+#[calculation]
 pub(crate) fn add_limbs(words: &AtomicWords, at: u32, low: u32, middle: u32, high: u32) {
     let sum = words[at as usize].fetch_add(low) + low;
-    let carry = u32::cast_from(sum < low);
+    let carry = (sum < low) as u32;
     let middle = middle + carry;
-    let mut high = high + u32::cast_from(middle < carry);
+    let mut high = high + (middle < carry) as u32;
     if middle != 0 {
         let sum = words[(at + 1) as usize].fetch_add(middle) + middle;
-        high += u32::cast_from(sum < middle);
+        high += (sum < middle) as u32;
     }
     if high != 0 {
         words[(at + 2) as usize].fetch_add(high);
     }
 }
 
-#[cube]
+#[calculation]
 fn decimal_at(words: &Words, at: u32) -> f32 {
     Limbs {
         low: words.get(at),
@@ -146,13 +144,13 @@ fn decimal_at(words: &Words, at: u32) -> f32 {
     .value()
 }
 
-#[cube]
+#[calculation]
 pub(crate) fn in_range(value: f32) -> bool {
-    (u32::reinterpret(value) >> comptime!(MANTISSA_BITS)) & comptime!(EXPONENT_MASK)
-        < comptime!(MOST_EXPONENT)
+    (u32::reinterpret(value) >> const { MANTISSA_BITS }) & const { EXPONENT_MASK }
+        < const { MOST_EXPONENT }
 }
 
-#[cube]
+#[calculation]
 pub trait Given: ColumnLoad {
     fn fits(amount: &Self) -> bool;
     fn give(amount: &Self, words: &AtomicWords, at: u32);
@@ -162,7 +160,7 @@ pub trait Giveable: Given + Column {
     const KIND: GiftKind;
 }
 
-#[cube]
+#[calculation]
 impl Given for u32 {
     fn fits(_amount: &u32) -> bool {
         true
@@ -173,23 +171,18 @@ impl Given for u32 {
     }
 }
 
-#[cube]
+#[calculation]
 impl Given for u64 {
     fn fits(_amount: &u64) -> bool {
         true
     }
 
     fn give(amount: &u64, words: &AtomicWords, at: u32) {
-        add_wide(
-            words,
-            at,
-            u32::cast_from(*amount),
-            u32::cast_from(*amount >> 32),
-        );
+        add_wide(words, at, (*amount) as u32, (*amount >> 32) as u32);
     }
 }
 
-#[cube]
+#[calculation]
 impl Given for Ticks {
     fn fits(_amount: &Ticks) -> bool {
         true
@@ -200,7 +193,7 @@ impl Given for Ticks {
     }
 }
 
-#[cube]
+#[calculation]
 impl Given for i32 {
     fn fits(_amount: &i32) -> bool {
         true
@@ -212,7 +205,7 @@ impl Given for i32 {
     }
 }
 
-#[cube]
+#[calculation]
 impl Given for bool {
     fn fits(_amount: &bool) -> bool {
         true
@@ -225,7 +218,7 @@ impl Given for bool {
     }
 }
 
-#[cube]
+#[calculation]
 impl Given for f32 {
     fn fits(amount: &f32) -> bool {
         in_range(*amount)
@@ -255,7 +248,7 @@ giveable!(
     f32 = Decimal,
 );
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct SettleInput {
     gifts: Words,
     table: Words,
@@ -265,23 +258,23 @@ struct SettleInput {
     rows: u32,
     first: u32,
     second: u32,
-    seating: ComptimeOption<SeatingInput>,
-    #[cube(comptime)]
+    seating: Option<SeatingInput>,
+    #[fixed]
     span: ColumnSpan,
-    #[cube(comptime)]
+    #[fixed]
     settling: Settling,
 }
 
-#[cube]
+#[calculation]
 impl SettleInput {
     fn overflows(&mut self, condition: bool) {
         self.faults
-            .raise(comptime!(FaultId::of::<ArithmeticOverflow>()), condition);
+            .raise(const { FaultId::of::<ArithmeticOverflow>() }, condition);
     }
 
-    fn add(&mut self, row: u32, at: u32, #[comptime] kind: GiftKind) {
-        let slot = row * comptime!(kind.limbs(self.span.value_words()));
-        match comptime!(kind) {
+    fn add(&mut self, row: u32, at: u32, #[fixed] kind: GiftKind) {
+        let slot = row * const { kind.limbs(self.span.value_words()) };
+        match const { kind } {
             GiftKind::Flag => {
                 let given = self.gifts.get(slot);
                 if given != 0 {
@@ -296,23 +289,21 @@ impl SettleInput {
                 self.table.set(at, sum);
             }
             GiftKind::Signed => {
-                let given = (i64::cast_from(i32::reinterpret(self.gifts.get(slot + 1))) << 32)
-                    | i64::cast_from(self.gifts.get(slot));
-                let sum = i64::cast_from(i32::reinterpret(self.table.get(at))) + given;
-                let kept = i32::cast_from(sum);
-                self.overflows(i64::cast_from(kept) != sum);
+                let given = ((i32::reinterpret(self.gifts.get(slot + 1)) as i64) << 32)
+                    | self.gifts.get(slot) as i64;
+                let sum = i32::reinterpret(self.table.get(at)) as i64 + given;
+                let kept = sum as i32;
+                self.overflows(kept as i64 != sum);
                 self.table.set(at, u32::reinterpret(kept));
             }
             GiftKind::Wide => {
-                let span = comptime!(self.span);
+                let span = const { self.span };
                 let sum = plus(amount_at(&self.table, at, span), self.gifts.amount(slot));
                 self.overflows(!sum.faults.is_empty());
                 set_amount_at(&mut self.table, &mut self.faults, at, span, sum.value);
             }
-            GiftKind::Decimal =>
-            {
-                #[unroll]
-                for axis in 0..comptime!(self.span.words) {
+            GiftKind::Decimal => {
+                for axis in const { 0..const { self.span.words } } {
                     let given = decimal_at(&self.gifts, slot + axis * DECIMAL_LIMBS as u32);
                     let held = f32::reinterpret(self.table.get(at + axis));
                     self.table.set(at + axis, u32::reinterpret(held + given));
@@ -322,12 +313,11 @@ impl SettleInput {
     }
 
     fn given(&self, row: u32) -> bool {
-        match comptime!(self.settling) {
+        match const { self.settling } {
             Settling::Sum(kind) => {
-                let limbs = comptime!(kind.limbs(self.span.value_words()));
+                let limbs = const { kind.limbs(self.span.value_words()) };
                 let mut given = 0u32;
-                #[unroll]
-                for limb in 0..limbs {
+                for limb in const { 0..limbs } {
                     given |= self.gifts.get(row * limbs + limb);
                 }
                 given != 0
@@ -338,22 +328,21 @@ impl SettleInput {
     }
 
     fn settle(&mut self, row: u32) {
-        #[comptime]
         match self.seating.clone() {
-            ComptimeOption::Some(seating) => {
+            Some(seating) => {
                 let given = self.given(row);
                 let seat = seating.occupy(row, !given, &mut self.faults);
                 if seat > 0 {
                     self.settle_at(row, seat);
                 }
             }
-            ComptimeOption::None => self.settle_at(row, row),
+            None => self.settle_at(row, row),
         }
     }
 
     fn settle_at(&mut self, row: u32, lies: u32) {
         let at = cell_word(self.span, self.base, self.stride, lies, 0u32);
-        match comptime!(self.settling) {
+        match const { self.settling } {
             Settling::Sum(kind) => self.add(row, at, kind),
             Settling::Most => {
                 let held = self.table.get(at);
@@ -388,14 +377,14 @@ const fn inverse(factor: u32) -> u32 {
     thrice.wrapping_mul(2u32.wrapping_sub(factor.wrapping_mul(thrice)))
 }
 
-#[derive(CubeType, Clone, Copy)]
-#[expand(derive(Clone, Copy))]
+#[value]
+#[derive(Clone, Copy)]
 struct Ticket {
     first: u32,
     second: u32,
 }
 
-#[cube]
+#[calculation]
 impl Ticket {
     fn new(first: u32, second: u32) -> Ticket {
         Ticket {
@@ -419,12 +408,12 @@ impl Ticket {
     }
 
     fn holder(self, ticket: u32) -> u32 {
-        let once = Self::restored(ticket, comptime!(inverse(SECOND_FACTOR))) ^ self.second;
-        Self::restored(once, comptime!(inverse(FIRST_FACTOR))) ^ self.first
+        let once = Self::restored(ticket, const { inverse(SECOND_FACTOR) }) ^ self.second;
+        Self::restored(once, const { inverse(FIRST_FACTOR) }) ^ self.first
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 pub struct GiftInput {
     words: AtomicWords,
     rows: u32,
@@ -531,16 +520,16 @@ impl OpenGift {
     }
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct Give<C: 'static> {
     words: AtomicWords,
     rows: u32,
     faults: Faults,
-    #[cube(comptime)]
+    #[fixed]
     column: PhantomData<C>,
 }
 
-#[cube]
+#[calculation]
 impl<C: ColumnMarker> Give<C>
 where
     C::Value: Giveable,
@@ -551,7 +540,7 @@ where
             words: input.words.clone(),
             rows: input.rows,
             faults: faults.clone(),
-            column: comptime!(PhantomData),
+            column: const { PhantomData },
         }
     }
 
@@ -559,17 +548,15 @@ where
         let inside = to.row() < self.rows;
         let fits = C::Value::fits(&amount);
         self.faults
-            .raise(comptime!(FaultId::of::<DanglingReference>()), !inside);
+            .raise(const { FaultId::of::<DanglingReference>() }, !inside);
         self.faults
-            .raise(comptime!(FaultId::of::<GiftOutOfRange>()), !fits);
+            .raise(const { FaultId::of::<GiftOutOfRange>() }, !fits);
         if inside && fits {
             C::Value::give(
                 &amount,
                 &self.words,
                 to.row()
-                    * comptime!(
-                        <C::Value as Giveable>::KIND.limbs(<C::Value as Column>::WORDS as u32)
-                    ),
+                    * const { <C::Value as Giveable>::KIND.limbs(<C::Value as Column>::WORDS as u32) },
             );
         }
     }
@@ -603,16 +590,16 @@ where
     }
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct Raise<C: 'static> {
     words: AtomicWords,
     rows: u32,
     faults: Faults,
-    #[cube(comptime)]
+    #[fixed]
     column: PhantomData<C>,
 }
 
-#[cube]
+#[calculation]
 impl<C: ColumnMarker<Value = u32>> Raise<C> {
     #[allow(dead_code)]
     fn over(input: &GiftInput, faults: &Faults) -> Raise<C> {
@@ -620,14 +607,14 @@ impl<C: ColumnMarker<Value = u32>> Raise<C> {
             words: input.words.clone(),
             rows: input.rows,
             faults: faults.clone(),
-            column: comptime!(PhantomData),
+            column: const { PhantomData },
         }
     }
 
     pub fn raise(&mut self, to: Ref<C::Table>, level: u32) {
         let inside = to.row() < self.rows;
         self.faults
-            .raise(comptime!(FaultId::of::<DanglingReference>()), !inside);
+            .raise(const { FaultId::of::<DanglingReference>() }, !inside);
         if inside {
             self.words[to.row() as usize].fetch_max(level);
         }
@@ -663,17 +650,17 @@ pub trait Vacant: LinksTo<Target: TableName> + Column {}
 
 impl<T: TableName> Vacant for Link<T> {}
 
-#[derive(CubeType)]
+#[value]
 pub struct Claim<C: 'static> {
     words: AtomicWords,
     rows: u32,
     ticket: u32,
     faults: Faults,
-    #[cube(comptime)]
+    #[fixed]
     column: PhantomData<C>,
 }
 
-#[cube]
+#[calculation]
 impl<C: ColumnMarker> Claim<C>
 where
     C::Value: Vacant,
@@ -685,14 +672,14 @@ where
             rows: input.rows,
             ticket: Ticket::new(input.first, input.second).drawn(row),
             faults: faults.clone(),
-            column: comptime!(PhantomData),
+            column: const { PhantomData },
         }
     }
 
     pub fn claim(&mut self, wanted: Ref<C::Table>) {
         let inside = wanted.row() < self.rows;
         self.faults
-            .raise(comptime!(FaultId::of::<DanglingReference>()), !inside);
+            .raise(const { FaultId::of::<DanglingReference>() }, !inside);
         if inside {
             self.words[wanted.row() as usize].fetch_min(self.ticket);
         }

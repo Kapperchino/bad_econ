@@ -3,6 +3,7 @@ use super::{
     extreme::Extreme,
     segments::{SegmentBuffers, Segments},
 };
+use crate::model::prelude::*;
 use crate::{
     fault::{ArithmeticOverflow, ArithmeticUnderflow, FaultId, FaultKinds, Faults, FaultsLaunch},
     stream::{Counts, FieldSpan, StreamStore},
@@ -19,7 +20,6 @@ use bad_econ_compute::{
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
-use cubecl::prelude::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Posting {
@@ -43,16 +43,16 @@ pub struct Scatter {
     pub posting: Posting,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct ScatterInput {
     segments: Segments,
     table: Words,
     faults: Faults,
     base: u32,
     stride: u32,
-    #[cube(comptime)]
+    #[fixed]
     column: ColumnSpan,
-    #[cube(comptime)]
+    #[fixed]
     entry: Entry,
 }
 
@@ -65,19 +65,19 @@ fn scatter_amounts(input: Config<ScatterInput>, members: Members) {
         let total = input.segments.through(row);
         let target = input.segments.target(row);
         let cell = cell_word(input.column, input.base, input.stride, target, 0u32);
-        let held = amount_at(&input.table, cell, comptime!(input.column));
-        let posted = match comptime!(input.entry) {
+        let held = amount_at(&input.table, cell, const { input.column });
+        let posted = match const { input.entry } {
             Entry::Credit => {
                 let sum = plus(held, total);
                 input.faults.raise(
-                    comptime!(FaultId::of::<ArithmeticOverflow>()),
+                    const { FaultId::of::<ArithmeticOverflow>() },
                     !sum.faults.is_empty(),
                 );
                 sum.value
             }
             Entry::Debit => {
                 input.faults.raise(
-                    comptime!(FaultId::of::<ArithmeticUnderflow>()),
+                    const { FaultId::of::<ArithmeticUnderflow>() },
                     lt(held, total),
                 );
                 minus(held, total)
@@ -87,7 +87,7 @@ fn scatter_amounts(input: Config<ScatterInput>, members: Members) {
             &mut input.table,
             &mut input.faults,
             cell,
-            comptime!(input.column),
+            const { input.column },
             posted,
         );
     }

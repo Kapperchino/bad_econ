@@ -1,3 +1,4 @@
+use crate::model::prelude::*;
 use crate::{
     Ticks, system,
     system::{StandIn, StandIns, SystemParam, Unit},
@@ -14,7 +15,6 @@ use bad_econ_compute::{
     system::{AsBufferArg, BoundArgument, Config, Members, Survey, SurveyKind, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
-use cubecl::prelude::*;
 
 pub(crate) const ROWS_EACH: u32 = 16;
 const SUM: u32 = 0;
@@ -70,36 +70,35 @@ impl Level {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct SummaryInput {
     source: Words,
     target: Words,
     base: u32,
     stride: u32,
     count: u32,
-    #[cube(comptime)]
+    #[fixed]
     gauge: Gauge,
-    #[cube(comptime)]
+    #[fixed]
     from: Source,
 }
 
-#[derive(CubeType, Clone, Copy)]
-#[expand(derive(Clone, Copy))]
+#[value]
+#[derive(Clone, Copy)]
 struct Summary<T: Numeric> {
     sum: T,
     least: T,
     most: T,
 }
 
-#[cube]
+#[calculation]
 impl<T: Numeric + ColumnLoad> Summary<T> {
     fn of(input: &SummaryInput, item: u32) -> Summary<T> {
-        match comptime!(input.from) {
+        match const { input.from } {
             Source::Column(span) => {
-                let at = input.base
-                    + comptime!(span.start) * input.stride
-                    + item * comptime!(span.words);
-                let value = match comptime!(span.words) {
+                let at =
+                    input.base + const { span.start } * input.stride + item * const { span.words };
+                let value = match const { span.words } {
                     1 => T::load_narrow(&input.source, at),
                     _ => T::load(&input.source, at),
                 };
@@ -121,7 +120,7 @@ impl<T: Numeric + ColumnLoad> Summary<T> {
     }
 }
 
-#[cube]
+#[calculation]
 fn summarise<T: Numeric + ColumnLoad>(input: &SummaryInput, members: &Members) {
     let mut target = input.target.clone();
     let mut sum = T::from_int(0);
@@ -136,9 +135,9 @@ fn summarise<T: Numeric + ColumnLoad>(input: &SummaryInput, members: &Members) {
             most = max(most, next.most);
         }
     }
-    let sum = reduce::<T>(sum, comptime!(Reduction::Sum), members);
-    let least = reduce::<T>(least, comptime!(Reduction::Minimum), members);
-    let most = reduce::<T>(most, comptime!(Reduction::Maximum), members);
+    let sum = reduce::<T>(sum, const { Reduction::Sum }, members);
+    let least = reduce::<T>(least, const { Reduction::Minimum }, members);
+    let most = reduce::<T>(most, const { Reduction::Maximum }, members);
     if members.unit == 0 {
         let at = members.group * SUMMARY_WORDS;
         T::store(&mut target, at + SUM, sum);
@@ -150,7 +149,7 @@ fn summarise<T: Numeric + ColumnLoad>(input: &SummaryInput, members: &Members) {
 #[system(threads)]
 fn summarise_rows(input: Config<SummaryInput>, members: Members) {
     let input = input.value;
-    match comptime!(input.gauge) {
+    match const { input.gauge } {
         Gauge::Whole => summarise::<u64>(&input, &members),
         Gauge::Decimal => summarise::<f32>(&input, &members),
     }
@@ -199,21 +198,21 @@ impl OverallStore {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 #[allow(dead_code)]
 pub struct OverallInput {
     summary: Words,
     rows: u32,
 }
 
-#[cube]
+#[calculation]
 fn part_of<T: ColumnLoad>(summary: &Words, part: u32) -> T {
     T::load(summary, part)
 }
 
-#[cube]
+#[calculation]
 fn mean_of<T: Numeric + ColumnLoad>(summary: &Words, rows: u32) -> f32 {
-    f32::cast_from(T::load(summary, SUM)) / f32::cast_from(max(rows, 1))
+    T::load(summary, SUM) as f32 / max(rows, 1) as f32
 }
 
 pub trait Measured: Column {
@@ -269,17 +268,17 @@ macro_rules! measured_whole {
     };
 }
 
-#[cube]
+#[calculation]
 fn as_word(value: u64) -> u32 {
-    u32::cast_from(value)
+    value as u32
 }
 
-#[cube]
+#[calculation]
 fn as_flag(value: u64) -> bool {
     value != 0u64
 }
 
-#[cube]
+#[calculation]
 fn as_wide(value: u64) -> u64 {
     value
 }
@@ -304,7 +303,7 @@ where
     type Sum = <C::Value as Measured>::Sum;
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct Overall<C: Surveyed> {
     pub sum: C::Sum,
     pub least: C::Reading,

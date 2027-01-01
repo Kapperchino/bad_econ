@@ -4,6 +4,7 @@ use super::{
     rows::{Records, RecordsLaunch, RowCount, RowCountLaunch},
     segments::{SegmentBuffers, Segments},
 };
+use crate::model::prelude::*;
 use crate::{
     stream::{Counts, FieldSpan, Granted, Record, StreamStore},
     system,
@@ -19,7 +20,6 @@ use bad_econ_compute::{
     },
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
-use cubecl::prelude::*;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -42,7 +42,7 @@ pub struct Allocation {
     pub mode: FillMode,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct GrantInput {
     segments: Segments,
     source: Records,
@@ -51,31 +51,31 @@ struct GrantInput {
     table: Words,
     base: u32,
     stride: u32,
-    #[cube(comptime)]
+    #[fixed]
     column: ColumnSpan,
-    #[cube(comptime)]
+    #[fixed]
     fields: Arc<[FieldSpan]>,
-    #[cube(comptime)]
+    #[fixed]
     grant: FieldSpan,
-    #[cube(comptime)]
+    #[fixed]
     mode: FillMode,
 }
 
-#[cube]
+#[calculation]
 impl GrantInput {
     fn grant(&mut self, row: u32) {
         let quantity = self.segments.quantity(row);
         let before = self.segments.before(row);
         let target = self.segments.target(row);
         let cell = cell_word(self.column, self.base, self.stride, target, 0u32);
-        let held = amount_at(&self.table, cell, comptime!(self.column));
+        let held = amount_at(&self.table, cell, const { self.column });
         let available = positive(held, before);
-        let granted = match comptime!(self.mode) {
+        let granted = match const { self.mode } {
             FillMode::Partial => minimum(quantity, available),
             FillMode::Whole => select(lt(available, quantity), zero(), quantity),
         };
         self.granted
-            .copy(row, &self.source, row, comptime!(self.fields.clone()));
+            .copy(row, &self.source, row, const { self.fields.clone() });
         self.granted.set_amount(row, self.grant, granted);
     }
 }

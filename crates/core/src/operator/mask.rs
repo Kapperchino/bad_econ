@@ -1,3 +1,4 @@
+use crate::model::prelude::*;
 use crate::{
     system,
     table::{ColumnId, ColumnSpan, cell_word},
@@ -9,14 +10,13 @@ use bad_econ_compute::{
     storage::tiles::Words,
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
-use cubecl::prelude::*;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RowMask {
     words: Vec<u32>,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct MaskInput {
     table: Words,
     mask: Words,
@@ -24,17 +24,16 @@ struct MaskInput {
     stride: u32,
     rows: u32,
     words: u32,
-    #[cube(comptime)]
+    #[fixed]
     column: ColumnSpan,
 }
 
-#[cube]
+#[calculation]
 impl MaskInput {
     fn holds(&self, row: u32) -> bool {
         let cell = cell_word(self.column, self.base, self.stride, row, 0u32);
         let mut held = 0u32;
-        #[unroll]
-        for word in 0..comptime!(self.column.words) {
+        for word in const { 0..const { self.column.words } } {
             held |= self.table.get(cell + word);
         }
         held != 0
@@ -46,10 +45,10 @@ fn mark_rows(input: Config<MaskInput>, members: Members) {
     let mut input = input.value;
     let word = members.item;
     if word < input.words {
-        let first = word * comptime!(u32::BITS);
+        let first = word * const { u32::BITS };
         let mut mask = 0u32;
-        for bit in 0..min(input.rows - first, comptime!(u32::BITS)) {
-            mask |= u32::cast_from(input.holds(first + bit)) << bit;
+        for bit in 0..min(input.rows - first, const { u32::BITS }) {
+            mask |= (input.holds(first + bit) as u32) << bit;
         }
         input.mask.set(word, mask);
     }

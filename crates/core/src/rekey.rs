@@ -1,3 +1,4 @@
+use crate::model::prelude::*;
 use crate::{
     index::{IndexId, IndexInput, IndexStore, OrderPlace},
     system,
@@ -10,21 +11,20 @@ use bad_econ_compute::{
     storage::tiles::Words,
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
-use cubecl::prelude::*;
 
 const SEAT_WORDS: u32 = 2;
 const REKEYED: OrderPlace = OrderPlace { first: 1, total: 0 };
 
-#[derive(CubeType, CubeLaunch, Clone)]
-#[expand(derive(Clone))]
+#[value(settings)]
+#[derive(Clone)]
 pub(crate) struct KeyedRows {
     table: Words,
     base: u32,
     rows: u32,
     stride: u32,
-    #[cube(comptime)]
+    #[fixed]
     span: ColumnSpan,
-    #[cube(comptime)]
+    #[fixed]
     domain: Domain,
 }
 
@@ -41,14 +41,14 @@ impl KeyedRowsLaunch {
     }
 }
 
-#[cube]
+#[calculation]
 impl KeyedRows {
-    pub fn half(&self, row: u32, #[comptime] shift: u32, #[comptime] mask: u32) -> u32 {
+    pub fn half(&self, row: u32, #[fixed] shift: u32, #[fixed] mask: u32) -> u32 {
         let at = cell_word(self.span, self.base, self.stride, row, 0u32);
-        let value = self.table.get(at + comptime!(shift / 32)) ^ comptime!(mask);
+        let value = self.table.get(at + const { shift / 32 }) ^ const { mask };
         select(
             row < self.rows,
-            ((value >> comptime!(shift % 32)) & 0xffffu32) + 1,
+            ((value >> const { shift % 32 }) & 0xffffu32) + 1,
             0u32,
         )
     }
@@ -57,7 +57,7 @@ impl KeyedRows {
         let value = self
             .table
             .get(cell_word(self.span, self.base, self.stride, row, 0u32));
-        let stored = match comptime!(self.domain) {
+        let stored = match const { self.domain } {
             Domain::Links(_) => value,
             Domain::Unbounded | Domain::Ordered { .. } | Domain::Ranked { .. } => value + 1,
             Domain::Rows(_) | Domain::Codes(_) => min(value, u32::MAX - 1) + 1,
@@ -125,14 +125,14 @@ impl KeyMoves {
     }
 }
 
-#[derive(CubeType, Clone, Copy)]
-#[expand(derive(Clone, Copy))]
+#[value]
+#[derive(Clone, Copy)]
 struct Seat {
     key: u32,
     row: u32,
 }
 
-#[cube]
+#[calculation]
 impl Seat {
     fn opening(key: u32) -> Seat {
         Seat { key, row: 0u32 }
@@ -147,8 +147,8 @@ impl Seat {
     }
 }
 
-#[derive(CubeType, CubeLaunch, Clone)]
-#[expand(derive(Clone))]
+#[value(settings)]
+#[derive(Clone)]
 struct SeatList {
     words: Words,
     count: u32,
@@ -167,7 +167,7 @@ impl SeatListLaunch {
     }
 }
 
-#[cube]
+#[calculation]
 impl SeatList {
     fn before(&self, seat: Seat) -> u32 {
         seats_before::<SeatList>(self.clone(), seat, self.count)
@@ -178,12 +178,12 @@ impl SeatList {
     }
 }
 
-#[cube]
+#[calculation]
 trait Seats: CubeType {
     fn seat(&self, index: u32) -> Seat;
 }
 
-#[cube]
+#[calculation]
 impl Seats for SeatList {
     fn seat(&self, index: u32) -> Seat {
         Seat {
@@ -193,7 +193,7 @@ impl Seats for SeatList {
     }
 }
 
-#[cube]
+#[calculation]
 impl Seats for HeldSeats {
     fn seat(&self, place: u32) -> Seat {
         let row = self.index.row(place);
@@ -204,33 +204,33 @@ impl Seats for HeldSeats {
     }
 }
 
-#[derive(CubeType)]
+#[value]
 struct SeatProbe<S: Seats> {
     seats: S,
     seat: Seat,
 }
 
-#[cube]
+#[calculation]
 impl<S: Seats> SortedProbe for SeatProbe<S> {
     fn precedes(&self, index: u32) -> bool {
         self.seats.seat(index).precedes(self.seat)
     }
 }
 
-#[cube]
+#[calculation]
 fn seats_before<S: Seats>(seats: S, seat: Seat, count: u32) -> u32 {
     let probe = SeatProbe::<S> { seats, seat };
     partition_point::<SeatProbe<S>>(&probe, 0u32, count)
 }
 
-#[derive(CubeType, CubeLaunch, Clone)]
-#[expand(derive(Clone))]
+#[value(settings)]
+#[derive(Clone)]
 struct HeldSeats {
     index: IndexInput,
     table: KeyedRows,
 }
 
-#[cube]
+#[calculation]
 impl HeldSeats {
     fn count(&self) -> u32 {
         self.index.count()
@@ -241,7 +241,7 @@ impl HeldSeats {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct RekeyInput {
     held: HeldSeats,
     leaving: SeatList,
@@ -251,10 +251,10 @@ struct RekeyInput {
     domain: u32,
 }
 
-#[cube]
+#[calculation]
 impl RekeyInput {
     fn seat_row(&mut self, seat: Seat, place: u32) {
-        self.order.set(comptime!(REKEYED.first) + place, seat.row);
+        self.order.set(const { REKEYED.first } + place, seat.row);
     }
 
     fn keep(&mut self, place: u32) {
@@ -300,7 +300,7 @@ fn rekey_rows(input: Config<RekeyInput>, members: Members) {
     let held = input.held.count();
     if item == 0 {
         input.order.set(
-            comptime!(REKEYED.total),
+            const { REKEYED.total },
             held - input.leaving.count + input.joining.count,
         );
     }

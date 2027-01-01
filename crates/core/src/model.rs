@@ -31,6 +31,7 @@ pub mod prelude {
         backend::{bad_econ_compute, cubecl},
         filled,
     };
+    pub use crate::groups::{PortionsExpand, RankedItemExpand};
     pub use crate::{calculation, value};
     pub use cubecl::prelude::{Array as Scratch, *};
 }

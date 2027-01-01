@@ -2,6 +2,7 @@ use super::{
     order::{Arranging, OrderKey, Ordering},
     rows::{Records, RecordsLaunch},
 };
+use crate::model::prelude::*;
 use crate::{
     stream::{Counts, FieldSpan, Layout, Record, StreamStore, Strip},
     system,
@@ -15,10 +16,9 @@ use bad_econ_compute::{
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
-use cubecl::prelude::*;
 use std::sync::Arc;
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct JoinInput {
     order: Words,
     source: Records,
@@ -27,7 +27,7 @@ struct JoinInput {
     region: u32,
     first: u32,
     rows: u32,
-    #[cube(comptime)]
+    #[fixed]
     fields: Arc<[FieldSpan]>,
 }
 
@@ -42,7 +42,7 @@ fn join_rows(input: Config<JoinInput>, members: Members) {
             input.first + row,
             &input.source,
             from,
-            comptime!(input.fields.clone()),
+            const { input.fields.clone() },
         );
     }
 }

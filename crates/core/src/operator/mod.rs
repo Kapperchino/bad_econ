@@ -46,6 +46,7 @@ pub use pool::{Pool, Purse, Unspent};
 pub use prefix::{prefix_words, tick_prefix, tick_prefix_at};
 pub use revise::{RowChanges, RowRevision};
 pub use room::{Opening, OpeningExpand, Room, RoomView, RoomViewExpand, RoomViewLaunch};
+pub(crate) use rows::tiled_rows;
 pub use scatter::{Posted, Posting, Scatter};
 pub use terms::{Fare, PriceOrder, Sharing, Trade, TradeHost, Welcome, trade};
 pub use trades::{Booked, Claimed, TradeBook, TradeRows};

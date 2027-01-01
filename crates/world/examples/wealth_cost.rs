@@ -7,15 +7,17 @@ use bad_econ_core::{
 };
 use bad_econ_core::{
     Ticks,
-    groups::{Layer, Spread},
-    model, table,
-    table::{At, ColumnMarker, Extents, Ref, Table, TableName},
+    groups::{Layer, Ranks, Spread},
+    model,
+    system::SystemInstance,
+    table,
+    table::{At, ColumnMarker, Extents, Mirror, Ref, Table, TableName},
     world::{Store, TableStore, Version, World},
 };
 use bad_econ_domain::{Economy, Experiment, Good, GroupTarget, Scenario};
 use bad_econ_world::{
     kinds::good_word,
-    purses::{HOUSEHOLD_CASH, PurchaseDraw, SavingsPlan, Wallets, purse_plot},
+    purses::{HOUSEHOLD_CASH, PurchaseDraw, SavingsPlan, SavingsPurchase, Wallets, purse_plot},
     tables::{Actor, ActorRow, Band, Purse, PurseRow, Purses, Rank, actor, purse},
 };
 use std::time::Instant;
@@ -94,26 +96,81 @@ fn realign(household: &Actor, wallets: Wallets) {
     wallets.close(&fortune);
 }
 
+#[calculation]
+fn purchase(row: u32) -> SavingsPurchase {
+    let seed = mix(row);
+    SavingsPurchase {
+        plan: SavingsPlan {
+            stock: ticks(1000, 0),
+            target: ticks(800, 0),
+            goal: ticks(2000, 0),
+        },
+        good: good_word(Good::Clothes),
+        units: 1 + seed % 535,
+        price: (1 + seed % 125) as u64,
+        draw: 452312,
+    }
+}
+
 #[model]
 fn delivery(wallet: &Sample, wallets: Wallets) {
     let row = wallet.id().row();
-    let plan = SavingsPlan {
-        stock: ticks(1000, 0),
-        target: ticks(800, 0),
-        goal: ticks(2000, 0),
-    };
-    let seed = mix(row);
+    let order = purchase(row);
     wallets.spend_drawn(
         row,
-        &plan,
-        good_word(Good::Clothes),
-        1 + seed % 535,
-        (1 + seed % 125) as u64,
+        &order.plan,
+        order.good,
+        order.units,
+        order.price,
         PurchaseDraw {
-            savings: 452312,
+            savings: order.draw,
             spending: 313423,
         },
     );
+}
+
+#[model]
+fn tiled_delivery(wallet: &Sample, wallets: Wallets, bands: Ranks<Band>) {
+    let row = wallet.id().row();
+    let order = purchase(row);
+    wallets.try_spend_together(row, &order, &bands);
+}
+
+fn compare_wallets(world: &World, device: &Device) -> Result<()> {
+    let reset = world.instance(prepare);
+    let scalar = world.instance(delivery);
+    let tiled = world.instance(tiled_delivery);
+    let run = |system: &SystemInstance| -> Result<f64> {
+        world.launch(std::slice::from_ref(&reset));
+        device.sync()?;
+        let start = Instant::now();
+        world.launch(std::slice::from_ref(system));
+        device.sync()?;
+        let ms = start.elapsed().as_secs_f64() * 1000.0;
+        world.check()?;
+        Ok(ms)
+    };
+    run(&scalar)?;
+    let expected = Mirror::from(world.read::<Purse>()?);
+    run(&tiled)?;
+    let actual = Mirror::from(world.read::<Purse>()?);
+    assert!(expected.words == actual.words);
+    println!("Matched all {} wallet words.", actual.words.len());
+    const PAIRS: usize = 20;
+    let systems = [scalar, tiled];
+    let mut samples = systems.each_ref().map(|_| Vec::with_capacity(PAIRS));
+    for pass in 0..PAIRS {
+        for index in [pass % 2, 1 - pass % 2] {
+            samples[index].push(run(&systems[index])?);
+        }
+    }
+    for (system, mut times) in systems.iter().zip(samples) {
+        println!("{} samples {times:?}", system.spec.name);
+        times.sort_by(f64::total_cmp);
+        let median = (times[PAIRS / 2 - 1] + times[PAIRS / 2]) / 2.0;
+        println!("{} median {median:.3} ms", system.spec.name);
+    }
+    Ok(())
 }
 
 #[model]
@@ -230,6 +287,9 @@ fn main() -> Result<()> {
         Purse::NAME,
         [purse_plot(&scenario, ROWS)],
     ));
+    if std::env::args().nth(2).as_deref() == Some("--compare-wallets") {
+        compare_wallets(&world, &device)?;
+    }
     let systems = [
         world.instance(allocate_bands),
         world.instance(count_buyers),

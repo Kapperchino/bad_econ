@@ -1,3 +1,4 @@
+use crate::model::prelude::*;
 use crate::{
     record,
     stream::{Record, StreamStore, Strip, starts},
@@ -14,7 +15,6 @@ use bad_econ_compute::{
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
-use cubecl::prelude::*;
 
 const SEAT_WORDS: u32 = 2;
 
@@ -23,17 +23,17 @@ pub struct Holder {
     pub row: u32,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct Holdings {
     table: Words,
     base: u32,
     stride: u32,
     rows: u32,
-    #[cube(comptime)]
+    #[fixed]
     column: ColumnSpan,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct FlagInput {
     holdings: Holdings,
     lists: Words,
@@ -42,17 +42,17 @@ struct FlagInput {
     records: u32,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct MarkInput {
     holdings: Holdings,
     marks: Words,
     tiles: u32,
     all: u32,
-    #[cube(comptime)]
+    #[fixed]
     mode: ScanMode,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct SeatInput {
     marks: Words,
     seats: Words,
@@ -61,7 +61,7 @@ struct SeatInput {
     all: u32,
 }
 
-#[derive(CubeType)]
+#[value]
 struct Lane {
     key: u32,
     first: u32,
@@ -69,27 +69,26 @@ struct Lane {
     rank: u32,
 }
 
-#[cube]
+#[calculation]
 impl Lane {
     fn of(tiles: u32, all: u32, members: &Members) -> Lane {
         let place = members.group % tiles * members.width + members.unit;
         Lane {
             key: members.group / tiles,
-            first: place * comptime!(u32::BITS),
+            first: place * const { u32::BITS },
             mask: all + members.item,
             rank: all + all * members.width + members.item,
         }
     }
 }
 
-#[cube]
+#[calculation]
 impl Holdings {
     fn holds(&self, key: u32, row: u32) -> bool {
-        let width = comptime!(self.column.words);
-        let column = self.base + (comptime!(self.column.start) + key * width) * self.stride;
+        let width = const { self.column.words };
+        let column = self.base + (const { self.column.start } + key * width) * self.stride;
         let mut held = 0u32;
-        #[unroll]
-        for word in 0..width {
+        for word in const { 0..width } {
             held |= self.table.get(column + row * width + word);
         }
         held != 0
@@ -97,9 +96,9 @@ impl Holdings {
 
     fn mask(&self, lane: &Lane) -> u32 {
         let mut mask = 0u32;
-        let past = min(lane.first + comptime!(u32::BITS), self.rows);
+        let past = min(lane.first + const { u32::BITS }, self.rows);
         for row in min(lane.first, past)..past {
-            mask |= u32::cast_from(self.holds(lane.key, row)) << (row - lane.first);
+            mask |= (self.holds(lane.key, row) as u32) << (row - lane.first);
         }
         mask
     }
@@ -114,7 +113,7 @@ fn flag_holders(input: Config<FlagInput>, members: Members) {
         let row = members.item % rows;
         let flag = key * input.pitch + row;
         let held = input.holdings.holds(key, row);
-        input.lists.set(flag, u32::cast_from(held));
+        input.lists.set(flag, held as u32);
         input.lists.set(flag + input.records, row);
     }
 }
@@ -128,7 +127,7 @@ fn mark_holders(input: Config<MarkInput>, members: Members) {
         mask = input.holdings.mask(&lane);
     }
     let held = mask.count_ones();
-    let placed = scan_prefix(held, comptime!(input.mode), &members);
+    let placed = scan_prefix(held, const { input.mode }, &members);
     if members.group < input.all {
         input.marks.set(lane.mask, mask);
         input.marks.set(lane.rank, placed.inclusive - held);
@@ -145,9 +144,9 @@ fn seat_holders(input: Config<SeatInput>, members: Members) {
         let lane = Lane::of(input.tiles, input.all, &members);
         let mask = input.marks.get(lane.mask);
         let mut next = input.marks.get(lane.rank);
-        let flags = input.seats.get(members.group * comptime!(SEAT_WORDS));
-        let rows = input.seats.get(members.group * comptime!(SEAT_WORDS) + 1);
-        for bit in 0..comptime!(u32::BITS) {
+        let flags = input.seats.get(members.group * const { SEAT_WORDS });
+        let rows = input.seats.get(members.group * const { SEAT_WORDS } + 1);
+        for bit in 0..const { u32::BITS } {
             if (mask >> bit) & 1 == 1 {
                 input.lists.set(flags + next, 1u32);
                 input.lists.set(rows + next, lane.first + bit);

@@ -1,6 +1,6 @@
+use crate::model::prelude::*;
 use crate::{Ticks, record};
 use bad_econ_compute::storage::layout::LOW_WORD;
-use cubecl::prelude::*;
 
 #[record]
 pub struct Trade {
@@ -9,7 +9,7 @@ pub struct Trade {
     pub amount: Ticks,
 }
 
-#[cube]
+#[calculation]
 impl Trade {
     pub fn units_between(&self, buyer: u32, seller: u32) -> u32 {
         select(buyer == seller, 0u32, self.amount.extract(LOW_WORD))
@@ -31,7 +31,7 @@ pub enum PriceOrder {
 
 const EXEMPT_SHIFT: u32 = 16;
 
-#[derive(CubeType)]
+#[value]
 pub struct Welcome {
     pub access: u32,
     pub limit: u32,
@@ -43,15 +43,15 @@ impl Welcome {
     }
 }
 
-#[cube]
+#[calculation]
 impl Welcome {
     pub(super) fn tolerates(&self, kind: u32, cost: u32) -> bool {
-        (self.access >> (kind + comptime!(EXEMPT_SHIFT))) & 1 == 1 || cost <= self.limit
+        (self.access >> (kind + const { EXEMPT_SHIFT })) & 1 == 1 || cost <= self.limit
     }
 
     pub(super) fn dearest(&self) -> u32 {
         select(
-            self.access >> comptime!(EXEMPT_SHIFT) == 0,
+            self.access >> const { EXEMPT_SHIFT } == 0,
             self.limit,
             u32::MAX,
         )
@@ -62,8 +62,8 @@ impl Welcome {
     }
 }
 
-#[derive(CubeType, CubeLaunch, Clone, Copy, Debug, PartialEq, Eq)]
-#[expand(derive(Clone, Copy))]
+#[value(settings)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fare {
     pub speed: u32,
     pub reach: u32,
@@ -90,16 +90,16 @@ impl Fare {
     }
 }
 
-#[cube]
+#[calculation]
 impl Fare {
     pub(super) fn trips(&self, distance: u32) -> u32 {
         let least = u32::mul_hi(distance, self.pace);
         let left = distance - least * self.speed;
-        least + u32::cast_from(left > 0) + u32::cast_from(left > self.speed)
+        least + (left > 0) as u32 + (left > self.speed) as u32
     }
 }
 
-#[cube]
+#[calculation]
 pub(super) fn gap(here: u32, there: u32) -> u32 {
     max(here, there) - min(here, there)
 }

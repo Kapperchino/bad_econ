@@ -1,4 +1,5 @@
 use super::{climb::wide, ladder::supply, pool::Census};
+use crate::model::prelude::*;
 use crate::{
     Ticks, record,
     stream::{FieldSpan, Part, Parts},
@@ -12,7 +13,6 @@ use bad_econ_compute::{
     system::{AsBufferArg, Binding, Config, Members, Program, Resource, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
-use cubecl::prelude::*;
 
 const PRECISE: u64 = 1 << 31;
 const LATECOMERS: u64 = 3;
@@ -28,7 +28,8 @@ enum Cell {
     End = 10,
 }
 
-#[derive(CubeType, CubeLaunch, FrameArg)]
+#[value(settings)]
+#[derive(FrameArg)]
 pub struct RoomView {
     table: Words,
     sellers: u32,
@@ -40,7 +41,7 @@ impl Resource for RoomView {
     const NAME: &'static str = "room";
 }
 
-#[derive(CubeType)]
+#[value]
 pub struct Opening {
     pub capacity: Ticks,
     pub stock: Ticks,
@@ -48,7 +49,7 @@ pub struct Opening {
     pub offered: Ticks,
 }
 
-#[cube]
+#[calculation]
 pub(super) fn tier_end(tiers: &Words, first: u32, stands: u32) -> u32 {
     let mut end = first + 1;
     while end < stands && tiers.get(end) == tiers.get(first) {
@@ -57,9 +58,9 @@ pub(super) fn tier_end(tiers: &Words, first: u32, stands: u32) -> u32 {
     end
 }
 
-#[cube]
+#[calculation]
 fn portion(amount: u64, part: u64, whole: u64) -> u64 {
-    let shift = select(whole > comptime!(PRECISE), 20u64, 0u64);
+    let shift = select(whole > const { PRECISE }, 20u64, 0u64);
     let divisor = max((whole + ((1u64 << shift) - 1u64)) >> shift, 1u64);
     select(
         amount >= whole,
@@ -68,31 +69,29 @@ fn portion(amount: u64, part: u64, whole: u64) -> u64 {
     )
 }
 
-#[cube]
+#[calculation]
 impl RoomView {
-    fn cell(&self, stand: u32, seller: u32, #[comptime] cell: Cell) -> u32 {
-        (stand * self.sellers + seller) * comptime!(Cell::End as u32) + comptime!(cell as u32)
+    fn cell(&self, stand: u32, seller: u32, #[fixed] cell: Cell) -> u32 {
+        (stand * self.sellers + seller) * const { Cell::End as u32 } + const { cell as u32 }
     }
 
     fn capacity(&self, seller: u32) -> u64 {
-        let mut capacity = 0u64;
-        for stand in 0..self.stands {
-            capacity = max(
+        (0u32..self.stands).fold(0u64, |capacity, stand| {
+            max(
                 capacity,
-                self.amount(stand, seller, comptime!(Cell::Capacity)),
-            );
-        }
-        capacity
+                self.amount(stand, seller, const { Cell::Capacity }),
+            )
+        })
     }
 
     pub fn open(&mut self, owner: u32, opening: &Opening) {
         if owner >= self.skipped {
             let seller = owner - self.skipped;
-            let room = self.cell(0u32, seller, comptime!(Cell::Capacity));
-            let offer = self.cell(0u32, seller, comptime!(Cell::Offered));
-            let held = self.cell(0u32, seller, comptime!(Cell::Stock));
-            let left = self.cell(0u32, seller, comptime!(Cell::Left));
-            let expected = self.cell(0u32, seller, comptime!(Cell::Expected));
+            let room = self.cell(0u32, seller, const { Cell::Capacity });
+            let offer = self.cell(0u32, seller, const { Cell::Offered });
+            let held = self.cell(0u32, seller, const { Cell::Stock });
+            let left = self.cell(0u32, seller, const { Cell::Left });
+            let expected = self.cell(0u32, seller, const { Cell::Expected });
             self.table.set_amount(room, opening.capacity);
             self.table.set_amount(offer, opening.offered);
             self.table.set_amount(held, opening.stock);
@@ -101,21 +100,21 @@ impl RoomView {
         }
     }
 
-    fn amount(&self, stand: u32, seller: u32, #[comptime] cell: Cell) -> u64 {
+    fn amount(&self, stand: u32, seller: u32, #[fixed] cell: Cell) -> u64 {
         native(self.table.amount(self.cell(stand, seller, cell)))
     }
 
     fn sold(&self, stand: u32, seller: u32) -> u64 {
-        self.amount(stand, seller, comptime!(Cell::Offered))
-            - self.amount(stand, seller, comptime!(Cell::Left))
+        self.amount(stand, seller, const { Cell::Offered })
+            - self.amount(stand, seller, const { Cell::Left })
     }
 
     fn unsold(&self, stand: u32, seller: u32) -> u64 {
-        self.amount(stand, seller, comptime!(Cell::Stock)) - self.sold(stand, seller)
+        self.amount(stand, seller, const { Cell::Stock }) - self.sold(stand, seller)
     }
 
     fn awaited(&self, stand: u32, seller: u32) -> u64 {
-        let expected = self.amount(stand, seller, comptime!(Cell::Expected));
+        let expected = self.amount(stand, seller, const { Cell::Expected });
         let sold = self.sold(stand, seller);
         min(expected - min(expected, sold), self.unsold(stand, seller))
     }
@@ -123,14 +122,14 @@ impl RoomView {
     fn lingering(&self, stand: u32, seller: u32) -> u64 {
         min(
             self.awaited(stand, seller),
-            self.sold(stand, seller) >> comptime!(LATECOMERS),
+            self.sold(stand, seller) >> const { LATECOMERS },
         )
     }
 
     fn grant(&mut self, stand: u32, seller: u32, granted: u64) {
         let offered = self.sold(stand, seller) + granted;
-        let left = self.cell(stand, seller, comptime!(Cell::Left));
-        let offer = self.cell(stand, seller, comptime!(Cell::Offered));
+        let left = self.cell(stand, seller, const { Cell::Left });
+        let offer = self.cell(stand, seller, const { Cell::Offered });
         self.table.set_amount(left, wide(granted));
         self.table.set_amount(offer, wide(offered));
     }
@@ -145,14 +144,14 @@ pub struct Stocking {
     counted: u32,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct ShelfInput {
     room: RoomView,
     supplies: Words,
     stocked: Words,
 }
 
-#[cube]
+#[calculation]
 impl ShelfInput {
     fn holds(&self, part: &Stocking, row: u32) -> bool {
         let mut holds = row < self.stocked.get(part.counted);
@@ -163,17 +162,16 @@ impl ShelfInput {
     }
 
     fn owner(&self, part: &Stocking, row: u32) -> u32 {
-        self.supplies.get(
-            part.supplies + comptime!(FieldSpan::of::<supply::owner>().start) * part.rows + row,
-        )
+        self.supplies
+            .get(part.supplies + const { FieldSpan::of::<supply::owner>().start } * part.rows + row)
     }
 }
 
-#[cube]
+#[calculation]
 fn amount_at(part: &Stocking, row: u32) -> u32 {
     part.supplies
-        + comptime!(FieldSpan::of::<supply::amount>().start) * part.rows
-        + row * comptime!(TICK_WORDS as u32)
+        + const { FieldSpan::of::<supply::amount>().start } * part.rows
+        + row * const { TICK_WORDS as u32 }
 }
 
 #[system(threads)]
@@ -186,7 +184,7 @@ fn count_left(input: Config<ShelfInput>, part: Part<Stocking>, members: Members)
         let cell = input.room.cell(
             part.stand,
             input.owner(&part, row) - part.skipped,
-            comptime!(Cell::Left),
+            const { Cell::Left },
         );
         input.room.table.set_amount(cell, left);
     }
@@ -201,20 +199,20 @@ fn reshelve(input: Config<ShelfInput>, part: Part<Stocking>, members: Members) {
         let left = input.room.table.amount(input.room.cell(
             part.stand,
             input.owner(&part, row) - part.skipped,
-            comptime!(Cell::Left),
+            const { Cell::Left },
         ));
         input.supplies.set_amount(amount_at(&part, row), left);
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct SplitInput {
     room: RoomView,
     tiers: Words,
     opened: u32,
 }
 
-#[cube]
+#[calculation]
 impl SplitInput {
     fn held(&self, stand: u32, seller: u32, past: u32) -> u64 {
         select(

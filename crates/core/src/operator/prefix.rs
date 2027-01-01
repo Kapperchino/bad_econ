@@ -1,3 +1,4 @@
+use crate::model::prelude::*;
 use crate::system;
 use bad_econ_compute::{
     Device,
@@ -13,7 +14,6 @@ use bad_econ_compute::{
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
-use cubecl::prelude::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum PrefixPass {
@@ -21,13 +21,13 @@ enum PrefixPass {
     Carries,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct PrefixInput {
     words: Words,
     offset: u32,
     count: u32,
     totals: u32,
-    #[cube(comptime)]
+    #[fixed]
     pass: PrefixPass,
 }
 
@@ -35,9 +35,9 @@ struct PrefixInput {
 fn accumulate_ticks(input: Config<PrefixInput>, members: Members) {
     let input = input.value;
     let mut words = input.words;
-    let at = input.offset + members.item * comptime!(TICK_WORDS as u32);
+    let at = input.offset + members.item * const { TICK_WORDS as u32 };
     let present = members.item < input.count;
-    match comptime!(input.pass) {
+    match const { input.pass } {
         PrefixPass::Blocks => {
             let mut value = zero();
             if present {
@@ -50,7 +50,7 @@ fn accumulate_ticks(input: Config<PrefixInput>, members: Members) {
             }
             if members.unit == 0 && present {
                 words.set_amount(
-                    input.totals + members.group * comptime!(TICK_WORDS as u32),
+                    input.totals + members.group * const { TICK_WORDS as u32 },
                     tree.values[(members.width - 1) as usize],
                 );
             }
@@ -58,7 +58,7 @@ fn accumulate_ticks(input: Config<PrefixInput>, members: Members) {
         PrefixPass::Carries => {
             if present && members.group > 0 {
                 let carried =
-                    words.amount(input.totals + (members.group - 1) * comptime!(TICK_WORDS as u32));
+                    words.amount(input.totals + (members.group - 1) * const { TICK_WORDS as u32 });
                 let value = plus(words.amount(at), carried).value;
                 words.set_amount(at, value);
             }

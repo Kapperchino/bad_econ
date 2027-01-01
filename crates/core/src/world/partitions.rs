@@ -1,4 +1,5 @@
 use super::{ownership::Dice, *};
+use crate::model::prelude::*;
 use crate::{
     Ticks,
     fault::{ArithmeticOverflow, FaultId, Faults},
@@ -15,7 +16,6 @@ use bad_econ_compute::{
     storage::words::{equal, plus, ticks, zero},
     testing::device,
 };
-use cubecl::prelude::*;
 
 const TOWN: &str = "town";
 const PLACES: usize = 3;
@@ -63,7 +63,7 @@ pub struct Route {
 fn drop_off(mut walker: WalkerRow, turn: At<Turn>, route: Route) {
     let row = walker.id().row();
     if row.is_multiple_of(route.every) {
-        for at in 0..comptime!(PLACES as u32) {
+        for at in 0..const { PLACES as u32 } {
             let place = At::<Place>::new(at);
             let value = ticks((route.gift + at + turn.index()) % 5, row);
             walker.set_load(place, turn, value);
@@ -76,8 +76,8 @@ fn drop_off(mut walker: WalkerRow, turn: At<Turn>, route: Route) {
 fn pass_along(mut walker: WalkerRow, walkers: Walkers, route: Route) {
     let next = (walker.id().row() + route.every) % route.rows;
     let seen = walkers.at(Ref::<Walker>::new(next));
-    for at in 0..comptime!(PLACES as u32) {
-        for step in 0..comptime!(TURNS as u32) {
+    for at in 0..const { PLACES as u32 } {
+        for step in 0..const { TURNS as u32 } {
             let place = At::<Place>::new(at);
             let turn = At::<Turn>::new(step);
             walker.set_load(place, turn, seen.load(place, turn));
@@ -89,8 +89,8 @@ fn pass_along(mut walker: WalkerRow, walkers: Walkers, route: Route) {
 #[system(over = Walker)]
 fn unload(mut walker: WalkerRow, route: Route) {
     if walker.id().row() % route.every != 1 {
-        for at in 0..comptime!(PLACES as u32) {
-            for step in 0..comptime!(TURNS as u32) {
+        for at in 0..const { PLACES as u32 } {
+            for step in 0..const { TURNS as u32 } {
                 walker.set_load(At::<Place>::new(at), At::<Turn>::new(step), zero());
                 walker.set_plain(At::<Place>::new(at), At::<Turn>::new(step), zero());
             }
@@ -104,7 +104,7 @@ fn unload(mut walker: WalkerRow, route: Route) {
 fn stop_over(mut walker: WalkerRow, route: Route) {
     let row = walker.id().row();
     if row % route.every == 1 {
-        let key = row % comptime!((PLACES * TURNS) as u32);
+        let key = row % const { (PLACES * TURNS) as u32 };
         let turned = row % 2 == 0;
         let mut load = walker
             .pick(walker::load::ID, 0u32)
@@ -126,11 +126,11 @@ fn look_about(mut walker: WalkerRow, walkers: Walkers, route: Route) {
     for ahead in 0..3u32 {
         let next = walker.id().row() + ahead * route.every;
         let seen = walkers.at(Ref::<Walker>::new(next));
-        for at in 0..comptime!(PLACES as u32) {
-            for step in 0..comptime!(TURNS as u32) {
+        for at in 0..const { PLACES as u32 } {
+            for step in 0..const { TURNS as u32 } {
                 let load = seen.load(At::<Place>::new(at), At::<Turn>::new(step));
                 let plain = seen.plain(At::<Place>::new(at), At::<Turn>::new(step));
-                astray += u32::cast_from(!equal(load, plain));
+                astray += !equal(load, plain) as u32;
             }
         }
     }
@@ -141,7 +141,7 @@ fn look_about(mut walker: WalkerRow, walkers: Walkers, route: Route) {
 fn stumble(mut walker: WalkerRow, mut faults: Faults) {
     let row = walker.id().row();
     walker.set_paid(ticks(row, 7));
-    faults.raise(comptime!(FaultId::of::<ArithmeticOverflow>()), row == 0);
+    faults.raise(const { FaultId::of::<ArithmeticOverflow>() }, row == 0);
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -279,7 +279,7 @@ pub struct Survey {
     found: Ticks,
 }
 
-#[cube]
+#[calculation]
 fn owns_tools(row: u32) -> bool {
     row % 50 == 7
 }
@@ -289,7 +289,7 @@ fn stock_sheds(mut keeper: KeeperRow) {
     let row = keeper.id().row();
     keeper.set_cash(ticks(row, 1));
     keeper.set_debt(ticks(row, 2));
-    for at in 0..comptime!(TOOLS as u32) {
+    for at in 0..const { TOOLS as u32 } {
         let tool = At::<Tools>::new(at);
         let held = select(owns_tools(row), ticks(row, 3 + at), zero());
         keeper.set_tools(tool, held);
@@ -300,7 +300,7 @@ fn stock_sheds(mut keeper: KeeperRow) {
 #[system(over = Survey)]
 fn survey_sheds(mut survey: SurveyRow, keepers: Keepers) {
     let keeper = keepers.at(Ref::<Keeper>::new(survey.keeper()));
-    survey.set_tool(keeper.tools(At::<Tools>::new(survey.index() % comptime!(TOOLS as u32))));
+    survey.set_tool(keeper.tools(At::<Tools>::new(survey.index() % const { TOOLS as u32 })));
     survey.set_found(keeper.by_index(survey.index()));
 }
 
@@ -559,13 +559,13 @@ pub struct Apprentice {
 fn pack_up(mut porter: PorterRow) {
     let age = porter.age();
     if age % 5 == 0 {
-        let turn = At::<Turn>::new(age / 5 % comptime!(TURNS as u32));
+        let turn = At::<Turn>::new(age / 5 % const { TURNS as u32 });
         let value = ticks(age, porter.id().row());
         porter.set_pack(turn, value);
         porter.set_plain(turn, value);
     }
     if age % 9 == 0 {
-        for step in 0..comptime!(TURNS as u32) {
+        for step in 0..const { TURNS as u32 } {
             porter.set_pack(At::<Turn>::new(step), zero());
             porter.set_plain(At::<Turn>::new(step), zero());
         }

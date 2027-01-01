@@ -92,11 +92,7 @@ impl QueryWork {
             }
             Layout::Dense if self.workgroup_from.is_some() => match count.div_ceil(serial.max(1)) {
                 0..=1 => QuerySize::Serial,
-                2 => QuerySize::Tile(Tile::Pair),
-                3..=4 => QuerySize::Tile(Tile::Quad),
-                5..=8 => QuerySize::Tile(Tile::Eight),
-                9..=16 => QuerySize::Tile(Tile::Sixteen),
-                _ => QuerySize::Plane,
+                items => Tile::covering(items).map_or(QuerySize::Plane, QuerySize::Tile),
             },
             _ => QuerySize::Plane,
         }

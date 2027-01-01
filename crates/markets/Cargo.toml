@@ -8,6 +8,7 @@ rust-version.workspace = true
 workspace = true
 
 [features]
+distributed-wallets = []
 testing = ["bad_econ_agents/testing", "bad_econ_routing/testing"]
 
 [dependencies]

@@ -1,4 +1,5 @@
 use super::{Growth, Store, World, launch::StreamSet};
+use crate::model::prelude::*;
 use crate::{
     fault::{DanglingReference, FaultId, Faults, FaultsLaunch},
     operator::RowCopy,
@@ -14,16 +15,15 @@ use bad_econ_compute::{
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
-use cubecl::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(CubeType)]
+#[value]
 pub struct Despawn<T: TableName> {
     pub row: Ref<T>,
     pub heir: Link<T>,
 }
 
-#[cube]
+#[calculation]
 impl<T: TableName> Despawn<T> {
     pub fn new(row: Ref<T>) -> Despawn<T> {
         Despawn::<T> {
@@ -39,7 +39,7 @@ pub struct DespawnHost {
     pub heir: Option<u32>,
 }
 
-#[cube]
+#[calculation]
 impl<T: TableName> RecordLoad for Despawn<T> {
     fn load(words: &Words, capacity: u32, row: u32) -> Despawn<T> {
         Despawn::<T> {
@@ -120,7 +120,7 @@ impl LifecycleStage {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct MarkInput {
     records: Words,
     counts: Words,
@@ -139,7 +139,7 @@ fn mark_removals(input: Config<MarkInput>, members: Members) {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct SurvivorInput {
     fates: Words,
     places: Words,
@@ -153,7 +153,7 @@ fn mark_survivors(input: Config<SurvivorInput>, members: Members) {
     let row = members.item;
     if row < input.rows {
         let survives = input.fates.get(row) == 0;
-        input.places.set(row, u32::cast_from(survives));
+        input.places.set(row, survives as u32);
     }
 }
 
@@ -166,7 +166,7 @@ fn list_survivors(input: Config<SurvivorInput>, members: Members) {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct RelinkInput {
     table: Words,
     fates: Words,
@@ -176,28 +176,28 @@ struct RelinkInput {
     base: u32,
     stride: u32,
     rows: u32,
-    #[cube(comptime)]
+    #[fixed]
     span: ColumnSpan,
-    #[cube(comptime)]
+    #[fixed]
     link: LinkSchema,
 }
 
 #[system(threads)]
 fn relink_rows(input: Config<RelinkInput>, members: Members) {
     let mut input = input.value;
-    let keys = comptime!(input.span.keys());
+    let keys = const { input.span.keys() };
     let item = members.item;
     let row = item % input.rows;
     let key = item / input.rows;
     let at = cell_word(input.span, input.base, input.stride, row, key);
-    let bias = comptime!(input.link.bias);
+    let bias = const { input.link.bias };
     if key < keys && input.table.get(at) >= bias {
         let linked = input.table.get(at) - bias;
         let fate = input.fates.get(linked);
         let mut next = input.places.get(linked);
         if fate > 0 {
             next = 0;
-            match comptime!(input.link.removal) {
+            match const { input.link.removal } {
                 Removal::Clear => {}
                 Removal::Heir => {
                     let heir = max(fate, 2) - 2;
@@ -208,7 +208,7 @@ fn relink_rows(input: Config<RelinkInput>, members: Members) {
                 Removal::Fault => {
                     input
                         .faults
-                        .raise(comptime!(FaultId::of::<DanglingReference>()), true);
+                        .raise(const { FaultId::of::<DanglingReference>() }, true);
                 }
                 Removal::Drop => {
                     let dropped = max(input.drops.get(row), 1);

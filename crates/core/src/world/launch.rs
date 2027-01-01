@@ -452,7 +452,12 @@ impl World {
                         )
                     }
                     FilterPlan::Cached(plan) | FilterPlan::Counted { build: plan, .. } => {
-                        self.cached(filter, *plan).tiling(crew.width)
+                        let active = self.cached(filter, *plan);
+                        match crew.lanes {
+                            Lanes::Single => active.tiling(crew.width),
+                            Lanes::Tile(tile) => active.tiled(&self.device, tile.width()),
+                            _ => crew.over(self.table(table).rows),
+                        }
                     }
                     FilterPlan::Prepared(plan) => {
                         let rows = ActiveSet::build(filter, self, plan());
@@ -949,6 +954,7 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::prelude::*;
     use crate::{
         Ticks,
         fault::Fault,
@@ -966,7 +972,6 @@ mod tests {
         system::{Chain, FrameArg, Instance, Members},
         testing::device,
     };
-    use cubecl::prelude::*;
 
     const RING: &str = "ring";
 
@@ -1053,7 +1058,8 @@ mod tests {
         }
     }
 
-    #[derive(CubeType, CubeLaunch, FrameArg)]
+    #[value(settings)]
+    #[derive(FrameArg)]
     pub struct Raise {
         rate: u32,
         bonus: u32,
@@ -1082,13 +1088,12 @@ mod tests {
     }
 
     #[system(over = Household)]
-    fn project_hours(mut row: HouseholdRow, firms: ComptimeOption<Firms>) {
-        #[comptime]
+    fn project_hours(mut row: HouseholdRow, firms: Option<Firms>) {
         match &firms {
-            ComptimeOption::Some(firms) => {
+            Some(firms) => {
                 let _wage = firms.at(Ref::<Firm>::new(0u32)).pick(firm::wage::ID, 0u32);
             }
-            ComptimeOption::None => {
+            None => {
                 let _cash = row.view().pick(household::cash::ID, 0u32);
             }
         }

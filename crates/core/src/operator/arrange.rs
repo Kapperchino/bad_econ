@@ -1,3 +1,4 @@
+use crate::model::prelude::*;
 use crate::{
     system,
     table::{ColumnId, ColumnSpan, cell_word},
@@ -13,7 +14,6 @@ use bad_econ_compute::{
     storage::tiles::Words,
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
-use cubecl::prelude::*;
 use std::sync::Arc;
 
 pub struct RowCopy<'a> {
@@ -83,14 +83,14 @@ impl RowCopy<'_> {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct RowKeyInput {
     table: Words,
     keys: Words,
     base: u32,
     stride: u32,
     rows: u32,
-    #[cube(comptime)]
+    #[fixed]
     column: ColumnSpan,
 }
 

@@ -1,4 +1,5 @@
 use super::{Holders, Precision};
+use crate::model::prelude::*;
 use crate::{
     parameters,
     stream::StreamStore,
@@ -7,12 +8,11 @@ use crate::{
 };
 use anyhow::Result;
 use bad_econ_compute::Device;
-use cubecl::prelude::*;
 use std::{marker::PhantomData, sync::Arc};
 
 #[parameters]
 pub struct Numbering {
-    #[cube(comptime)]
+    #[fixed]
     pub precision: Precision,
     pub first: u32,
 }

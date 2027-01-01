@@ -1,4 +1,5 @@
 use super::{Record, StreamInput, StreamInputLaunch, Strip};
+use crate::model::prelude::*;
 use anyhow::Result;
 use bad_econ_compute::{
     Device,
@@ -9,7 +10,6 @@ use bad_econ_compute::{
     system::{AsBufferArg, Config, DISPATCH_WORDS, InstanceArgument, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
-use cubecl::prelude::*;
 
 pub const DISPATCH_GROUPS: u32 = 1 << 15;
 const COUNT_WORDS: usize = 1 + DISPATCH_WORDS;
@@ -100,7 +100,7 @@ impl Counts {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct NoteInput {
     counts: Words,
     log: Words,

@@ -11,14 +11,16 @@ use bad_econ_core::model::prelude::*;
 pub(super) use bad_econ_core::storage::words::portion;
 use bad_econ_core::storage::words::{Ticks, narrowed, native, portion32, quotient, quotient_up};
 use bad_econ_core::{
-    groups::{Layer, Repartition, Spread},
+    groups::{Layer, RankedItem, Repartition, Spread},
     table::{At, Reading, Reads},
 };
 use bad_econ_domain::{Good, HOUSEHOLD_BANDS, TRIALS};
 
+pub(super) mod distributed;
+
 pub(super) const BANDS: u32 = HOUSEHOLD_BANDS as u32;
 
-#[value(mutable)]
+#[value(mutable, exchange)]
 #[ranked(Cohorts, HOUSEHOLD_BANDS + 1)]
 #[additive]
 #[derive(Clone, Copy)]
@@ -160,7 +162,7 @@ impl Cohort {
         }
     }
 
-    pub fn store(&self, purse: &mut PurseRow, rank: u32) {
+    fn store_holdings(&self, purse: &mut PurseRow, rank: u32) {
         let at = At::<Band>::new(rank);
         purse.people[at] = self.people;
         purse.working[at] = self.working;
@@ -171,6 +173,10 @@ impl Cohort {
         purse.wood[at] = narrowed(self.wood);
         purse.income[at] = narrowed(self.income);
         purse.arrears[at] = narrowed(self.arrears);
+    }
+
+    pub fn store(&self, purse: &mut PurseRow, rank: u32) {
+        self.store_holdings(purse, rank);
         self.hunger.settle(purse, trial(rank, const { HUNGER }));
         self.cold.settle(purse, trial(rank, const { COLD }));
     }
@@ -580,17 +586,56 @@ impl Restock {
     }
 }
 
+#[value(mutable, exchange)]
+#[derive(Clone, Copy)]
+struct Holding {
+    money: Layer,
+    band: Cohort,
+}
+
 #[calculation]
-impl Cohorts {
-    pub(super) fn restock(
-        &mut self,
-        cash: &mut Spread,
-        money: &Layer,
-        band: &Cohort,
-        good: u32,
-        bought: u32,
-        price: u64,
-    ) {
+impl RankedItem for Holding {
+    fn empty() -> Holding {
+        Holding {
+            money: Layer::empty(),
+            band: Cohort::empty(),
+        }
+    }
+
+    fn present(&self) -> bool {
+        self.money.members > 0
+    }
+
+    fn unranked(&self) -> bool {
+        self.money.amount == 0
+    }
+
+    fn order(&self) -> u32 {
+        self.money.height
+    }
+
+    fn loss(held: &Holding, upper: &Holding) -> f32 {
+        let lower = LivingStandards::of(&held.band, &held.money);
+        lower.loss(&LivingStandards::of(&upper.band, &upper.money))
+    }
+
+    fn combine(held: &Holding, upper: &Holding) -> Holding {
+        Holding {
+            money: held.money.join(&upper.money),
+            band: held.band.joined(&upper.band),
+        }
+    }
+}
+
+#[value(mutable)]
+struct Delivery {
+    ordinary: Holding,
+    extra: Holding,
+}
+
+#[calculation]
+impl Delivery {
+    fn new(money: &Layer, band: &Cohort, good: u32, bought: u32, price: u64) -> Delivery {
         let each = bought / max(money.members, 1);
         let extra = bought - each * money.members;
         let bought = bought as u64;
@@ -610,15 +655,40 @@ impl Cohorts {
         let kept = min(split.poorer.amount - due, left);
         ordinary.receive(good, units);
         more.receive(good, bought - units);
-        let groups = 1u32 + ((extra > 0) as u32);
-        let mut saving = split.poorer;
-        let mut amount = kept;
-        for _ in 0..groups {
-            let savings = saving.holding(amount, const { HOUSEHOLD_CASH.shape });
-            self.admit(cash, &savings, &ordinary);
-            ordinary = more;
-            saving = split.richer;
-            amount = left - kept;
+        let mut remainder = Holding::empty();
+        if extra > 0 {
+            remainder = Holding {
+                money: split
+                    .richer
+                    .holding(left - kept, const { HOUSEHOLD_CASH.shape }),
+                band: more,
+            };
+        }
+        Delivery {
+            ordinary: Holding {
+                money: split.poorer.holding(kept, const { HOUSEHOLD_CASH.shape }),
+                band: ordinary,
+            },
+            extra: remainder,
+        }
+    }
+}
+
+#[calculation]
+impl Cohorts {
+    pub(super) fn restock(
+        &mut self,
+        cash: &mut Spread,
+        money: &Layer,
+        band: &Cohort,
+        good: u32,
+        bought: u32,
+        price: u64,
+    ) {
+        let delivery = Delivery::new(money, band, good, bought, price);
+        self.admit(cash, &delivery.ordinary.money, &delivery.ordinary.band);
+        if delivery.extra.money.members > 0 {
+            self.admit(cash, &delivery.extra.money, &delivery.extra.band);
         }
     }
 }
@@ -766,6 +836,8 @@ pub(super) fn pay(
 
 #[cfg(test)]
 mod tests {
+    mod distributed;
+
     use super::*;
     use crate::{
         purses::{Means, SavingsPlan, Wallets, history, restore},

@@ -8,6 +8,7 @@ use super::square::{
 };
 use super::terms::{Fare, PriceOrder, Sharing};
 use super::trades::{Booked, Claimed, TradeBook};
+use crate::model::prelude::*;
 use crate::{
     Ticks, record,
     stream::{Counts, FieldSpan, Part, Parts, Record, RecordLoad, StreamStore, Strip},
@@ -26,7 +27,6 @@ use bad_econ_compute::{
     system::{AsBufferArg, Binding, Config, Members, Program, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
-use cubecl::prelude::*;
 use std::{
     cell::{OnceCell, RefCell},
     collections::BTreeSet,
@@ -263,7 +263,7 @@ impl LeavingHost {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct LeftInput {
     records: Words,
     by_owner: Words,
@@ -273,7 +273,7 @@ struct LeftInput {
 fn list_left(input: Config<LeftInput>, part: Part<Leaving>, members: Members) {
     let mut input = input.value;
     let part = part.value;
-    let words = comptime!(TICK_WORDS as u32);
+    let words = const { TICK_WORDS as u32 };
     let row = members.item;
     let owner = input.records.get(part.owners + row);
     let left = input.records.amount(part.amounts + row * words);
@@ -318,7 +318,7 @@ pub struct Remaining {
     unmet: u32,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct UnmetInput {
     wants: Words,
     unmet: Words,
@@ -693,7 +693,7 @@ impl MatchedTrades {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct RemainderInput {
     left: Words,
     flags: Words,
@@ -707,10 +707,10 @@ fn keep_remainders(input: Config<RemainderInput>, members: Members) {
     let row = members.item;
     if row < input.rows && input.flags.get(row) != 0 {
         let mut want = Want::load(&input.records, input.rows, row);
-        let left = input.left.amount(want.owner * comptime!(TICK_WORDS as u32));
+        let left = input.left.amount(want.owner * const { TICK_WORDS as u32 });
         want.amount = left;
         Want::store(&mut input.records, input.rows, row, want);
-        input.flags.set(row, u32::cast_from(!equal(left, zero())));
+        input.flags.set(row, (!equal(left, zero())) as u32);
     }
 }
 

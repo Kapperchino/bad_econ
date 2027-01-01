@@ -1,9 +1,10 @@
 use super::*;
+use crate::model::prelude::*;
 use crate::{
     bundle,
     index::Partition,
+    model,
     play::Play,
-    system,
     system::{Group, RowId, System},
     table,
     table::{At, Key, KeyCount, Link, Ref, TableName},
@@ -21,7 +22,6 @@ use bad_econ_compute::{
     },
     testing::device,
 };
-use cubecl::prelude::*;
 
 const TOWNS: usize = 7;
 const STREETS: usize = 1 << 20;
@@ -146,12 +146,12 @@ fn expected(rows: usize, fineness: Fineness) -> Vec<Vec<u32>> {
     }
 }
 
-#[system(over = Place)]
-fn take_places(mut place: PlaceRow, people: Persons) {
+#[model]
+fn take_places(place: &mut Place, people: Persons) {
     let person = people.at(Ref::<Person>::beside(place.id()));
     if person.joins() > 0 {
         for attribute in Household::ALL {
-            let at = At::<Each<Household>>::new(comptime!(attribute as u32));
+            let at = At::<Each<Household>>::new(const { attribute as u32 });
             place.set_traits(at, person.traits(at));
         }
         place.set_band(Link::<Band>::some(Ref::<Band>::new(0u32)));
@@ -234,7 +234,7 @@ fn bands_never_mix_towns_and_stay_within_their_number() {
     });
 }
 
-#[system(over = Band)]
+#[model(Band)]
 fn share_wants(id: RowId, people: Persons, members: GroupMembers<Place>) {
     let first = members.first(id.row);
     let past = members.past(id.row);
@@ -308,7 +308,7 @@ pub struct Herds {
     position: RowId,
 }
 
-#[cube]
+#[calculation]
 impl Grouping for Herds {
     type Row = Flock;
     type Attribute = Breed;
@@ -322,9 +322,9 @@ impl Grouping for Herds {
     }
 
     fn place(groups: &Herds, row: u32, _turn: u32) -> f32 {
-        let shepherd = Self::value(groups, row, comptime!(Breed::Shepherd));
-        let wool = Self::value(groups, row, comptime!(Breed::Wool));
-        f32::cast_from(shepherd * 4 + wool) / 8.0f32
+        let shepherd = Self::value(groups, row, const { Breed::Shepherd });
+        let wool = Self::value(groups, row, const { Breed::Wool });
+        ((shepherd * 4 + wool) as f32) / 8.0f32
     }
 
     fn lot(groups: &Herds) -> u32 {
@@ -332,37 +332,37 @@ impl Grouping for Herds {
     }
 
     fn loss_floor(groups: &Herds, row: u32, _other: u32) -> f32 {
-        f32::cast_from(groups.flocks.at(Ref::<Flock>::new(row)).estimate())
+        groups.flocks.at(Ref::<Flock>::new(row)).estimate() as f32
     }
 
     fn loss(groups: &Herds, row: u32, other: u32, lot: u32) -> f32 {
         let alike = alike::<Herds>(groups, row, other, Tie::Loose);
         let extra = groups.flocks.at(Ref::<Flock>::new(row)).surcharge();
         Self::loss_floor(groups, row, other)
-            + f32::cast_from(extra)
+            + extra as f32
             + select(alike, 0.0f32, 1.0f32)
             + select(lot == 2, 0.0f32, 0.5f32)
     }
 
     fn strain(_herds: &Herds, _row: u32) -> f32 {
-        0.0f32.runtime()
+        0.0f32
     }
 
     fn members(groups: &Herds, row: u32) -> u32 {
         groups.flocks.at(Ref::<Flock>::new(row)).sheep()
     }
 
-    fn value(groups: &Herds, row: u32, #[comptime] attribute: Breed) -> u32 {
+    fn value(groups: &Herds, row: u32, #[fixed] attribute: Breed) -> u32 {
         groups
             .flocks
             .at(Ref::<Flock>::new(row))
-            .traits(At::<Each<Breed>>::new(comptime!(attribute as u32)))
+            .traits(At::<Each<Breed>>::new(const { attribute as u32 }))
     }
 }
 
-#[system(over = Flock)]
+#[model]
 fn note_moves(
-    mut flock: FlockRow,
+    flock: &mut Flock,
     transfers: Sums<Transfers<Herds>>,
     engagements: Sums<Engagements<Herds>>,
 ) {
@@ -584,8 +584,8 @@ pub struct Poll {
     found: u32,
 }
 
-#[system(over = Poll)]
-fn ask_around(id: RowId, mut poll: PollRow) {
+#[model]
+fn ask_around(id: RowId, poll: &mut Poll) {
     let draw = mix(id.row + 1);
     poll.set_came(turnout(draw, poll.people(), poll.odds(), poll.whole()));
     poll.set_found(picked(draw, poll.chosen(), poll.marked(), poll.people()));
@@ -682,8 +682,8 @@ impl Key for Neighbour {
     const COUNT: KeyCount = KeyCount::Fixed(100);
 }
 
-#[cube]
-fn known_purses(purse: &PurseRow, #[comptime] portrait: Portrait) -> Spread {
+#[calculation]
+fn known_purses(purse: &PurseRow, #[fixed] portrait: Portrait) -> Spread {
     let mut spread = Spread::empty(portrait);
     for member in 0..purse.crowd() {
         spread.admit(&Layer::alike(
@@ -694,7 +694,7 @@ fn known_purses(purse: &PurseRow, #[comptime] portrait: Portrait) -> Spread {
     spread
 }
 
-#[cube]
+#[calculation]
 fn pay(row: u32, mut spread: Spread, purse: &mut PurseRow) {
     let lot = mix(row);
     purse.set_missing(spread.missing(purse.least(), lot));
@@ -704,47 +704,43 @@ fn pay(row: u32, mut spread: Spread, purse: &mut PurseRow) {
     purse.set_members(spread.members());
 }
 
-#[system(over = Purse)]
-fn pay_from_purses(id: RowId, mut purse: PurseRow) {
+#[model]
+fn pay_from_purses(id: RowId, purse: &mut Purse) {
     pay(
         id.row,
-        known_purses(&purse, comptime!(MANY_POOR)),
+        known_purses(&purse, const { MANY_POOR }),
         &mut purse,
     );
 }
 
-#[system(over = Purse)]
-fn pay_as_few_rich(id: RowId, mut purse: PurseRow) {
+#[model]
+fn pay_as_few_rich(id: RowId, purse: &mut Purse) {
+    pay(id.row, known_purses(&purse, const { FEW_RICH }), &mut purse);
+}
+
+#[model]
+fn pay_as_one_long_tail(id: RowId, purse: &mut Purse) {
     pay(
         id.row,
-        known_purses(&purse, comptime!(FEW_RICH)),
+        known_purses(&purse, const { ONE_LONG_TAIL }),
         &mut purse,
     );
 }
 
-#[system(over = Purse)]
-fn pay_as_one_long_tail(id: RowId, mut purse: PurseRow) {
+#[model]
+fn pay_as_one_poor_end(id: RowId, purse: &mut Purse) {
     pay(
         id.row,
-        known_purses(&purse, comptime!(ONE_LONG_TAIL)),
+        known_purses(&purse, const { ONE_POOR_END }),
         &mut purse,
     );
 }
 
-#[system(over = Purse)]
-fn pay_as_one_poor_end(id: RowId, mut purse: PurseRow) {
+#[model]
+fn pay_as_two_kinds(id: RowId, purse: &mut Purse) {
     pay(
         id.row,
-        known_purses(&purse, comptime!(ONE_POOR_END)),
-        &mut purse,
-    );
-}
-
-#[system(over = Purse)]
-fn pay_as_two_kinds(id: RowId, mut purse: PurseRow) {
-    pay(
-        id.row,
-        known_purses(&purse, comptime!(TWO_KINDS)),
+        known_purses(&purse, const { TWO_KINDS }),
         &mut purse,
     );
 }
@@ -761,32 +757,28 @@ pub struct Month {
     members: u32,
 }
 
-#[system(over = Month)]
-fn live_through_a_month(id: RowId, mut month: MonthRow) {
+#[model]
+fn live_through_a_month(id: RowId, month: &mut Month) {
     let crowd = month.crowd();
-    let mut spread = Spread::empty(comptime!(MANY_POOR));
+    let mut spread = Spread::empty(const { MANY_POOR });
     for member in 0..crowd {
         let cash = month.cash(At::<Neighbour>::new(member));
         spread.admit(&Layer::alike(1u32, cash));
     }
     let mut lot = mix(id.row);
-    for _ in 0..comptime!(DAYS) {
-        let paid = spread.amount() + month.wage() * u64::cast_from(crowd);
-        spread.settle(crowd, paid, comptime!(LOAF).runtime(), lot);
-        let shoppers = turnout(mix(lot + 1), crowd, 1u32, comptime!(BASKET as u32));
+    for _ in 0..const { DAYS } {
+        let paid = spread.amount() + month.wage() * (crowd as u64);
+        spread.settle(crowd, paid, const { LOAF }, lot);
+        let shoppers = turnout(mix(lot + 1), crowd, 1u32, const { BASKET as u32 });
         let mut visit = spread.depart(shoppers, mix(lot + 6));
-        let bill = visit.affordable(
-            comptime!(BASKET * LOAF).runtime(),
-            comptime!(LOAF).runtime(),
-            mix(lot + 2),
-        );
-        month.set_loaves(month.loaves() + quotient(bill, comptime!(LOAF).runtime()));
-        visit.spend(bill, comptime!(LOAF).runtime(), mix(lot + 3));
+        let bill = visit.affordable(const { BASKET * LOAF }, const { LOAF }, mix(lot + 2));
+        month.set_loaves(month.loaves() + quotient(bill, const { LOAF }));
+        visit.spend(bill, const { LOAF }, mix(lot + 3));
         spread.join(&visit);
         month.set_unpaid(month.unpaid() + crowd - spread.charge(1u64, mix(lot + 4)));
         lot = mix(lot + 5);
     }
-    month.set_broke(crowd - spread.reaching(comptime!(LOAF).runtime(), mix(lot)));
+    month.set_broke(crowd - spread.reaching(const { LOAF }, mix(lot)));
     month.set_left(spread.amount());
     month.set_members(spread.members());
 }
@@ -919,9 +911,9 @@ pub struct Aid {
     left: u32,
 }
 
-#[system(over = Aid)]
-fn help_and_part(id: RowId, mut aid: AidRow) {
-    let mut spread = Spread::empty(comptime!(MANY_POOR));
+#[model]
+fn help_and_part(id: RowId, aid: &mut Aid) {
+    let mut spread = Spread::empty(const { MANY_POOR });
     for member in 0..aid.crowd() {
         spread.admit(&Layer::alike(1u32, aid.cash(At::<Neighbour>::new(member))));
     }
@@ -1122,12 +1114,12 @@ fn a_spread_lives_through_a_month_as_its_members_would_on_gpu() -> Result<()> {
     })
 }
 
-#[system(over = Purse)]
-fn price_whole_loaves(mut purse: PurseRow) {
-    let money = Layer::alike(purse.crowd(), purse.least() * u64::cast_from(purse.crowd()));
-    let price = comptime!(LOAF).runtime();
-    purse.set_left(money.spendable(price, 0u32, comptime!(Shape::Alike)));
-    purse.set_missing(money.affordable(2u64 * price, price, 0u32, comptime!(Shape::Alike)));
+#[model]
+fn price_whole_loaves(purse: &mut Purse) {
+    let money = Layer::alike(purse.crowd(), purse.least() * (purse.crowd() as u64));
+    let price = const { LOAF };
+    purse.set_left(money.spendable(price, 0u32, const { Shape::Alike }));
+    purse.set_missing(money.affordable(2u64 * price, price, 0u32, const { Shape::Alike }));
 }
 
 #[test]
@@ -1152,13 +1144,13 @@ fn identical_shoppers_pay_only_for_whole_loaves_on_gpu() -> Result<()> {
     Ok(())
 }
 
-#[system(over = Purse)]
-fn shop_every_day(id: RowId, mut purse: PurseRow) {
-    let mut spread = known_purses(&purse, comptime!(MANY_POOR));
+#[model]
+fn shop_every_day(id: RowId, purse: &mut Purse) {
+    let mut spread = known_purses(&purse, const { MANY_POOR });
     let mut lot = mix(id.row);
-    for _ in 0..comptime!(DAYS) {
-        let bill = spread.spendable(comptime!(LOAF).runtime(), lot);
-        spread.spend(bill, comptime!(LOAF).runtime(), mix(lot + 1));
+    for _ in 0..const { DAYS } {
+        let bill = spread.spendable(const { LOAF }, lot);
+        spread.spend(bill, const { LOAF }, mix(lot + 1));
         lot = mix(lot + 2);
     }
     purse.set_reached(spread.reaching(purse.least(), lot));
@@ -1209,10 +1201,10 @@ fn people_too_poor_for_a_loaf_keep_their_change_on_gpu() -> Result<()> {
     Ok(())
 }
 
-#[system(over = Purse)]
-fn share_a_haul(id: RowId, mut purse: PurseRow) {
-    let mut spread = known_purses(&purse, comptime!(MANY_POOR));
-    spread.spend(purse.least(), comptime!(LOAF).runtime(), mix(id.row));
+#[model]
+fn share_a_haul(id: RowId, purse: &mut Purse) {
+    let mut spread = known_purses(&purse, const { MANY_POOR });
+    spread.spend(purse.least(), const { LOAF }, mix(id.row));
     purse.set_reached(spread.reaching(1u64, mix(id.row)));
     purse.set_left(spread.amount());
     purse.set_members(spread.members());
@@ -1355,9 +1347,9 @@ pub struct Party {
     units: u64,
 }
 
-#[cube]
+#[calculation]
 fn held(wallet: &mut WalletRow) -> Spread {
-    let mut spread = Spread::resuming(wallet.broke(), comptime!(MANY_POOR));
+    let mut spread = Spread::resuming(wallet.broke(), const { MANY_POOR });
     for tier in 0..3u32 {
         let at = At::<Tier>::new(tier);
         spread.restore(&Layer {
@@ -1369,7 +1361,7 @@ fn held(wallet: &mut WalletRow) -> Spread {
     spread
 }
 
-#[cube]
+#[calculation]
 fn hold(wallet: &mut WalletRow, spread: &Spread) {
     wallet.set_broke(spread.broke());
     for tier in 0..3u32 {
@@ -1381,46 +1373,46 @@ fn hold(wallet: &mut WalletRow, spread: &Spread) {
     }
 }
 
-#[cube]
+#[calculation]
 fn buy(wallet: &mut WalletRow, visit: u32) {
     let units = wallet.units();
     if !(units + visit).is_multiple_of(3) {
-        let price = wallet.price() * u64::cast_from(visit + 1);
+        let price = wallet.price() * ((visit + 1) as u64);
         let mut spread = held(wallet);
         spread.sell(units, price, price * 2, mix(mix(wallet.id().row()) + visit));
         hold(wallet, &spread);
     }
 }
 
-#[system(over = Wallet)]
-fn open_wallets(mut wallet: WalletRow) {
+#[model]
+fn open_wallets(wallet: &mut Wallet) {
     let row = wallet.id().row();
-    let mut spread = Spread::empty(comptime!(MANY_POOR));
+    let mut spread = Spread::empty(const { MANY_POOR });
     for member in 0..wallet.crowd() {
-        let cash = u64::cast_from(mix(mix(row) + member) >> 18);
+        let cash = (mix(mix(row) + member) >> 18) as u64;
         spread.admit(&Layer::alike(1u32, cash));
     }
     hold(&mut wallet, &spread);
 }
 
-#[cube]
+#[calculation]
 fn share_haul(party: &PartyRow, wallets: &Wallets, group: &Group) {
-    let first = party.id().row() * comptime!(CREW as u32);
-    let past = first + comptime!(CREW as u32);
-    for visit in 0..comptime!(VISITS) {
+    let first = party.id().row() * const { CREW as u32 };
+    let past = first + const { CREW as u32 };
+    for visit in 0..const { VISITS } {
         let mut wanted = 0u64;
         for row in group.split(first, past) {
             let wallet = wallets.at(Ref::<Wallet>::new(row));
-            wanted += wallet.wanted() >> u64::cast_from(visit);
+            wanted += wallet.wanted() >> (visit as u64);
         }
         let wanted = narrowed(group.sum64(wanted));
         let mut split = Split::new(narrowed(party.units()), wanted);
-        for start in range_stepped(first, past, group.width()) {
-            let row = start + group.lane();
+        for round in group.rounds(first, past) {
+            let row = round.index;
             let mut wanted = zero();
-            if row < past {
+            if round.active {
                 let wallet = wallets.at(Ref::<Wallet>::new(row));
-                wanted = narrowed(wallet.wanted() >> u64::cast_from(visit));
+                wanted = narrowed(wallet.wanted() >> (visit as u64));
             }
             let part = split.next_across(wanted, group);
             if !equal(part, zero()) {
@@ -1432,22 +1424,22 @@ fn share_haul(party: &PartyRow, wallets: &Wallets, group: &Group) {
     }
 }
 
-#[system(over = Wallet)]
-fn buy_alone(mut wallet: WalletRow) {
-    for visit in 0..comptime!(VISITS) {
+#[model]
+fn buy_alone(wallet: &mut Wallet) {
+    for visit in 0..const { VISITS } {
         if wallet.received(At::<Visit>::new(visit)) > 0 {
             buy(&mut wallet, visit);
         }
     }
 }
 
-#[system(over = Party)]
-fn share_in_turn(party: PartyRow, wallets: Wallets) {
+#[model]
+fn share_in_turn(party: &Party, wallets: Wallets) {
     share_haul(&party, &wallets, &Group::alone());
 }
 
-#[system(over = Party, lanes = Search)]
-fn share_together(party: PartyRow, wallets: Wallets, group: Group) {
+#[model]
+fn share_together(party: &Party, wallets: Wallets, group: Group) {
     share_haul(&party, &wallets, &group);
 }
 

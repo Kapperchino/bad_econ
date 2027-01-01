@@ -1,4 +1,4 @@
-use super::{LaneMode, Lanes, StandIns, SystemParam, Unit};
+use super::{Group, LaneMode, Lanes, StandIns, SystemParam, Unit};
 use crate::storage::layout::WORD_BYTES;
 use crate::{
     Device,
@@ -36,6 +36,22 @@ pub struct Members {
 
 #[cube]
 impl Members {
+    pub fn workgroup(&self) -> Group {
+        Group::over(self.clone(), comptime!(LaneMode::Shared))
+    }
+
+    pub fn shared_words(&self, #[comptime] count: usize) -> Shared<[u32]> {
+        Shared::<[u32]>::new_slice(count)
+    }
+
+    pub fn shared_counters(&self, #[comptime] count: usize) -> Shared<[Atomic<u32>]> {
+        Shared::<[Atomic<u32>]>::new_slice(count)
+    }
+
+    pub fn barrier(&self) {
+        sync_cube();
+    }
+
     pub fn of(space: &Partitioning, unit: &Region) -> Members {
         let launched = comptime!(space.levels()[0].dimensions().collect::<Vec<_>>());
         let work = comptime!(launched[0]);

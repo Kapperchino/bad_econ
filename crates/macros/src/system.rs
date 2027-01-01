@@ -19,6 +19,7 @@ use syn::{
     parse_quote, parse2,
     punctuated::Punctuated,
     spanned::Spanned,
+    visit_mut::VisitMut,
 };
 
 struct DrawAlias {
@@ -55,6 +56,11 @@ struct SystemArguments {
     per: Option<Type>,
     lanes: Option<Expr>,
     filter: Option<Path>,
+}
+
+fn tiled(lanes: &Option<Expr>) -> bool {
+    matches!(lanes, Some(Expr::Call(call))
+        if matches!(call.func.as_ref(), Expr::Path(path) if path.path.is_ident("Tile")))
 }
 
 impl Parse for Over {
@@ -106,15 +112,19 @@ impl Parse for SystemArguments {
             (None, Form::Threads) => Ok(Over::Dispatched),
             (None, Form::Rows) => Err(input.error("a system needs over = ...")),
         }?;
-        match (&filter, &over, &per, &lanes) {
-            (None, ..) | (Some(_), Over::Table(_), None, None) => Ok(Self {
+        let whole = lanes.is_none() || (matches!(form, Form::Rows) && tiled(&lanes));
+        match (&filter, &over, &per, whole) {
+            (None, ..) | (Some(_), Over::Table(_), None, true) => Ok(Self {
                 form,
                 over,
                 per,
                 lanes,
                 filter,
             }),
-            _ => Err(input.error("a filter picks whole rows of one table, without per or lanes")),
+            _ => {
+                Err(input
+                    .error("a filter requires whole table rows with one thread or tile per row"))
+            }
         }
     }
 }
@@ -690,7 +700,12 @@ pub(crate) fn partition_row(item: &ItemFn) -> Result<Option<Ident>> {
     )
 }
 
-pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> {
+pub enum Source {
+    Rule,
+    Device,
+}
+
+pub fn expand(arguments: TokenStream, item: TokenStream, source: Source) -> Result<TokenStream> {
     let arguments = parse2(arguments)?;
     let mut item: ItemFn = parse2(item)?;
     let context = crate::syntax::marked(&item.attrs, "model_context");
@@ -702,6 +717,14 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
         }
         None => crate::model::system_summary(&item)?,
     };
+    if matches!(source, Source::Rule) && !context {
+        for parameter in &mut item.sig.inputs {
+            if let FnArg::Typed(arg) = parameter {
+                crate::model::calculation::optional(&mut arg.ty);
+            }
+        }
+        crate::model::calculation::Calculation.visit_block_mut(&mut item.block);
+    }
     let targets = item
         .attrs
         .iter()

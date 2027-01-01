@@ -2,6 +2,7 @@ use super::{
     Revisions, TableStore, World,
     incremental::{Action, Subject, Work, record},
 };
+use crate::model::prelude::*;
 use crate::{
     fault::{ArithmeticOverflow, FaultId, Faults, FaultsLaunch},
     filter::Log,
@@ -20,19 +21,18 @@ use bad_econ_compute::{
     system::{AsBufferArg, Config, Journal, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
-use cubecl::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct Previous {
     dirty: Words,
     partial: Words,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct ColumnSumInput {
-    previous: ComptimeOption<Previous>,
+    previous: Option<Previous>,
     table: Words,
     partial: Words,
     faults: Faults,
@@ -41,7 +41,7 @@ struct ColumnSumInput {
     rows: u32,
     groups: u32,
     target: u32,
-    #[cube(comptime)]
+    #[fixed]
     span: ColumnSpan,
 }
 
@@ -51,27 +51,26 @@ fn sum_column(input: Config<ColumnSumInput>, members: Members) {
     let mut partial = input.partial;
     let outer = members.group / input.groups;
     let block = members.group % input.groups;
-    #[comptime]
     let refresh = match &input.previous {
-        ComptimeOption::Some(previous) => {
+        Some(previous) => {
             let dirty = previous.dirty.get(block) != 0;
-            if !dirty && members.unit == 0 && outer < comptime!(input.span.outer) {
-                let at = members.group * comptime!(TICK_WORDS as u32);
+            if !dirty && members.unit == 0 && outer < const { input.span.outer } {
+                let at = members.group * const { TICK_WORDS as u32 };
                 partial.set_amount(input.target + at, previous.partial.amount(at));
             }
             dirty
         }
-        ComptimeOption::None => true.runtime(),
+        None => true,
     };
     if refresh {
         let mut row = block * members.width + members.unit;
         let mut tree = TickTree::new(zero(), &members);
         let mut total = zero();
-        while outer < comptime!(input.span.outer) && row < input.rows {
-            for inner in 0..comptime!(input.span.inner) {
-                let key = outer * comptime!(input.span.inner) + inner;
+        while outer < const { input.span.outer } && row < input.rows {
+            for inner in 0..const { input.span.inner } {
+                let key = outer * const { input.span.inner } + inner;
                 let at = cell_word(input.span, input.base, input.stride, row, key);
-                let value = match comptime!(input.span.words) {
+                let value = match const { input.span.words } {
                     1 => ticks(input.table.get(at), 0),
                     _ => input.table.amount(at),
                 };
@@ -84,21 +83,21 @@ fn sum_column(input: Config<ColumnSumInput>, members: Members) {
         }
         tree.values[members.unit as usize] = total;
         WorkgroupTree::reduce::<TickTree>(&mut tree, &members);
-        if members.unit == 0 && outer < comptime!(input.span.outer) {
+        if members.unit == 0 && outer < const { input.span.outer } {
             let mut faults = input.faults;
             faults.raise(
-                comptime!(FaultId::of::<ArithmeticOverflow>()),
+                const { FaultId::of::<ArithmeticOverflow>() },
                 !tree.faults.is_empty(),
             );
             partial.set_amount(
-                input.target + members.group * comptime!(TICK_WORDS as u32),
+                input.target + members.group * const { TICK_WORDS as u32 },
                 tree.values[0],
             );
         }
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct PartialSumInput {
     partial: Words,
     faults: Faults,
@@ -118,18 +117,18 @@ fn sum_partials(input: Config<PartialSumInput>, members: Members) {
     let mut value = zero();
     if channel < input.channels && at < input.blocks {
         value = partial
-            .amount(input.source + (channel * input.blocks + at) * comptime!(TICK_WORDS as u32));
+            .amount(input.source + (channel * input.blocks + at) * const { TICK_WORDS as u32 });
     }
     let mut tree = TickTree::new(value, &members);
     WorkgroupTree::reduce::<TickTree>(&mut tree, &members);
     if members.unit == 0 && channel < input.channels {
         let mut faults = input.faults;
         faults.raise(
-            comptime!(FaultId::of::<ArithmeticOverflow>()),
+            const { FaultId::of::<ArithmeticOverflow>() },
             !tree.faults.is_empty(),
         );
         partial.set_amount(
-            input.target + members.group * comptime!(TICK_WORDS as u32),
+            input.target + members.group * const { TICK_WORDS as u32 },
             tree.values[0],
         );
     }

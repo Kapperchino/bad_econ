@@ -1,3 +1,4 @@
+use crate::model::prelude::*;
 use crate::{
     Buffer, system,
     table::ColumnId,
@@ -9,7 +10,7 @@ use bad_econ_compute::{
     storage::{layout::LOW_WORD, tiles::Words},
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
-use cubecl::{prelude::*, storage::ManagedResource};
+use cubecl::storage::ManagedResource;
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -54,7 +55,7 @@ enum Pass {
     Copy,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct Project {
     source: Words,
     previous: Words,
@@ -65,31 +66,29 @@ struct Project {
     previous_rows: u32,
     visible: u32,
     stride: u32,
-    #[cube(comptime)]
+    #[fixed]
     fields: Arc<[Field]>,
-    #[cube(comptime)]
+    #[fixed]
     pass: Pass,
 }
 
-#[cube]
+#[calculation]
 impl Project {
     fn write(&mut self, row: u32, offset: u32) {
         let mut changed = row >= self.previous_rows;
         let mut slot = offset;
-        #[unroll]
-        for index in 0..comptime!(self.fields.len()) {
-            let field = comptime!(self.fields[index]);
-            let start = comptime!(field.offset) + row * comptime!(field.stored);
-            #[unroll]
-            for word in 0..comptime!(field.width) {
+        for index in const { 0..const { self.fields.len() } } {
+            let field = const { self.fields[index] };
+            let start = const { field.offset } + row * const { field.stored };
+            for word in const { 0..const { field.width } } {
                 let mut value = 0u32;
-                #[comptime]
-                if comptime!(field.stored == field.width) {
+                #[fixed]
+                if const { field.stored == field.width } {
                     value = self.source.get(start + word);
-                } else if word == comptime!(LOW_WORD as u32) {
+                } else if word == const { LOW_WORD as u32 } {
                     value = self.source.get(start);
                 }
-                match comptime!(self.pass) {
+                match const { self.pass } {
                     Pass::Compare => {
                         if row < self.previous_rows {
                             changed = changed || self.previous.get(slot) != value;
@@ -101,9 +100,9 @@ impl Project {
                 slot += 1;
             }
         }
-        #[comptime]
-        if comptime!(self.pass == Pass::Compare) {
-            self.positions.set(row, u32::cast_from(changed));
+        #[fixed]
+        if const { self.pass == Pass::Compare } {
+            self.positions.set(row, changed as u32);
         }
     }
 }
@@ -113,7 +112,7 @@ fn project(input: Config<Project>, members: Members) {
     let mut p = input.value;
     let row = members.item;
     if row < p.rows {
-        match comptime!(p.pass) {
+        match const { p.pass } {
             Pass::Compare => p.write(row, row * (p.stride - 1)),
             Pass::All => {
                 if row == 0 {
@@ -125,7 +124,7 @@ fn project(input: Config<Project>, members: Members) {
             }
             Pass::Visible => {
                 let show = p.source.get(p.visible + row) != 0;
-                p.positions.set(row, u32::cast_from(show));
+                p.positions.set(row, show as u32);
             }
             Pass::Copy => {
                 let place = p.positions.get(row);

@@ -1,4 +1,5 @@
 use super::{ColumnMarker, Domain, IndexId, IndexStore, OrderPlace, SortColumns, TableStore};
+use crate::model::prelude::*;
 use crate::{
     model::query::{Order, Ranking},
     system,
@@ -9,7 +10,6 @@ use bad_econ_compute::{
     storage::tiles::Words,
     system::{AsBufferArg, Config, Members, RankOrder, Tiling, dispatch},
 };
-use cubecl::prelude::*;
 use std::marker::PhantomData;
 
 pub struct Lowest<C, Gate, const K: usize>(PhantomData<(C, Gate)>);
@@ -92,7 +92,7 @@ enum Pass {
     Repair,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[value(settings)]
 struct Tournament {
     source: Words,
     tree: Words,
@@ -102,17 +102,17 @@ struct Tournament {
     end: u32,
     items: u32,
     nodes: u32,
-    #[cube(comptime)]
+    #[fixed]
     limit: u32,
-    #[cube(comptime)]
+    #[fixed]
     order: RankOrder,
-    #[cube(comptime)]
+    #[fixed]
     layer: Layer,
-    #[cube(comptime)]
+    #[fixed]
     pass: Pass,
 }
 
-#[cube]
+#[calculation]
 impl Tournament {
     fn admitted(&self, row: u32) -> bool {
         let mut eligible = true;
@@ -123,7 +123,7 @@ impl Tournament {
     }
 
     fn improves(&self, key: u32, row: u32, previous: u32, other: u32) -> bool {
-        let better = match comptime!(self.order) {
+        let better = match const { self.order } {
             RankOrder::Lowest => key < previous,
             RankOrder::Highest => key > previous,
         };
@@ -131,9 +131,9 @@ impl Tournament {
     }
 
     fn changed(&self, node: u32, at: u32) -> bool {
-        let k = comptime!(self.limit);
+        let k = const { self.limit };
         let mut dirty = false;
-        match comptime!(self.layer) {
+        match const { self.layer } {
             Layer::Rows => {
                 for slot in 0u32..k {
                     let row = self.tree.get(at + slot);
@@ -169,18 +169,18 @@ impl Tournament {
     }
 
     fn refresh(&mut self, node: u32, at: u32) {
-        let k = comptime!(self.limit);
-        let mut ranking = match comptime!(self.order) {
+        let k = const { self.limit };
+        let mut ranking = match const { self.order } {
             RankOrder::Lowest => {
-                Ranking::new(comptime!(self.limit as usize), comptime!(Order::Ascending))
+                Ranking::new(const { self.limit as usize }, const { Order::Ascending })
             }
             RankOrder::Highest => {
-                Ranking::new(comptime!(self.limit as usize), comptime!(Order::Descending))
+                Ranking::new(const { self.limit as usize }, const { Order::Descending })
             }
         };
         let mut next = node;
         while next < self.items {
-            match comptime!(self.layer) {
+            match const { self.layer } {
                 Layer::Rows => {
                     if self.admitted(next) {
                         ranking.insert(next, self.source.get(self.keys + next));
@@ -198,19 +198,19 @@ impl Tournament {
             }
             next += self.nodes;
         }
-        let mut changed = comptime!(self.pass == Pass::Build).runtime();
+        let mut changed = const { self.pass == Pass::Build };
         let mut count = 0u32;
         for slot in 0u32..k {
             let choice = ranking.entry(slot);
-            if comptime!(self.pass == Pass::Repair) {
+            if const { self.pass == Pass::Repair } {
                 changed |= choice.index != self.tree.get(at + slot)
                     || choice.key != self.tree.get(at + k + slot);
             }
             self.tree.set(at + slot, choice.index);
             self.tree.set(at + k + slot, choice.key);
-            count += u32::cast_from(choice.index != u32::MAX);
+            count += (choice.index != u32::MAX) as u32;
         }
-        self.tree.set(at + 2 * k, u32::cast_from(changed));
+        self.tree.set(at + 2 * k, changed as u32);
         if self.nodes == 1 {
             self.tree.set(0u32, count);
         }
@@ -222,15 +222,15 @@ fn rank_blocks(input: Config<Tournament>, members: Members) {
     let mut stage = input.value;
     let node = members.item;
     if node < stage.nodes {
-        let at = stage.end + node * comptime!(2 * stage.limit + 1);
-        let dirty = match comptime!(stage.pass) {
-            Pass::Build => true.runtime(),
+        let at = stage.end + node * const { 2 * stage.limit + 1 };
+        let dirty = match const { stage.pass } {
+            Pass::Build => true,
             Pass::Repair => stage.changed(node, at),
         };
         if dirty {
             stage.refresh(node, at);
         } else {
-            stage.tree.set(at + comptime!(2 * stage.limit), 0u32);
+            stage.tree.set(at + const { 2 * stage.limit }, 0u32);
         }
     }
 }
