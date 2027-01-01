@@ -505,7 +505,7 @@ impl Chain {
         match (&self.reduction, &self.candidates) {
             (reduction, _) if reduction.serial() && self.pulls() => Traversal::PullFold,
             _ if self.pulls() => Traversal::Pull,
-            (Reduction::Each, Some(source)) => Traversal::Candidates(source),
+            (_, Some(source)) => Traversal::Candidates(source),
             (Reduction::Each | Reduction::Reduce(_), _) if !self.ordered.is_empty() => {
                 Traversal::Rounds(&self.ordered)
             }
@@ -749,7 +749,13 @@ impl Chain {
                         && call.turbofish.is_some()
                         && candidates.is_none()
                         && ordered.is_empty()
-                        && terminal.method == "for_each"
+                        && (terminal.method == "for_each"
+                            || (filters.is_empty()
+                                && adapters.is_empty()
+                                && matches!(
+                                    terminal.method.to_string().as_str(),
+                                    "min_by" | "min_by_key" | "max_by" | "max_by_key"
+                                )))
                         && matches!(source, Source::Range { .. }) =>
                 {
                     candidates = Some(call.clone());

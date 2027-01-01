@@ -83,26 +83,31 @@ fn emit(stages: Stages<'_>, body: &syn::Block, compiler: &mut Compiler<'_>) -> R
         }) => {
             let share = params.next();
             let total = params.next();
-            let capacity = capacity(&range)?;
-            let fallback = fallback(alt);
+            let Weights {
+                storage,
+                store,
+                fallback,
+                read,
+            } = Weights::plan(&range, &claim, alt, compiler)?;
             let include = add(compiler, &parse_quote!(__total), &parse_quote!(__claim));
             quote! {
-                let mut __weights = cubecl::prelude::Array::<u64>::new(comptime!(const { #capacity }));
+                #storage
                 let mut __total = 0u64;
                 for __position in 0u32..__size {
                     #input
                     #step
                     let __claim: u64 = #claim;
-                    __weights[__position as usize] = __claim;
+                    #store
                     #include
                 }
                 #fallback
                 let mut __shares = ::bad_econ_core::model::query::Allocation::new(#amount, __whole);
                 for __position in 0u32..__size {
                     #input
+                    let __weight: u64 = #read;
                     let #item = __query_entry;
                     let #total = __total;
-                    let #share = __shares.share(__weights[__position as usize]);
+                    let #share = __shares.share(__weight);
                     #body
                 }
             }
@@ -122,22 +127,86 @@ fn emit(stages: Stages<'_>, body: &syn::Block, compiler: &mut Compiler<'_>) -> R
     parse2(quote!({ #bounds #start #program }))
 }
 
-fn fallback(alt: Option<Fallback<'_>>) -> proc_macro2::TokenStream {
-    match alt {
-        Some(Fallback {
-            total,
-            weight: value,
-        }) => quote! {
-                let mut __whole = __total;
-                if __total == 0 {
-                    __whole = #total;
+struct Weights {
+    storage: proc_macro2::TokenStream,
+    store: proc_macro2::TokenStream,
+    fallback: proc_macro2::TokenStream,
+    read: proc_macro2::TokenStream,
+}
+
+impl Weights {
+    fn direct(value: &Expr) -> bool {
+        match value {
+            Expr::Lit(_) => true,
+            Expr::Path(path) => {
+                path.path.is_ident("__query_entry") || path.path.is_ident("__query_index")
+            }
+            Expr::Cast(cast) => Self::direct(&cast.expr),
+            Expr::Paren(paren) => Self::direct(&paren.expr),
+            _ => false,
+        }
+    }
+
+    fn plan(
+        range: &Range<'_>,
+        claim: &Expr,
+        alt: Option<Fallback<'_>>,
+        compiler: &mut Compiler<'_>,
+    ) -> Result<Self> {
+        let mut weights = match Self::direct(claim)
+            && alt.as_ref().is_none_or(|f| Self::direct(&f.weight))
+        {
+            true => {
+                compiler
+                    .sources
+                    .spaces
+                    .decisions
+                    .push("streamed distribution weights".into());
+                Self {
+                    storage: quote!(),
+                    store: quote!(),
+                    fallback: quote!(let __whole = __total;),
+                    read: quote!(#claim),
+                }
+            }
+            false => {
+                let capacity = capacity(range)?;
+                Self {
+                    storage: quote!(let mut __weights = cubecl::prelude::Array::<u64>::new(comptime!(const { #capacity }));),
+                    store: quote!(__weights[__position as usize] = __claim;),
+                    fallback: quote!(let __whole = __total;),
+                    read: quote!(__weights[__position as usize]),
+                }
+            }
+        };
+        if let Some(Fallback { total, weight }) = alt {
+            let fill = match Self::direct(&weight) {
+                true => {
+                    let read = weights.read;
+                    weights.read = quote!(if __total == 0 { #weight } else { #read });
+                    compiler
+                        .sources
+                        .spaces
+                        .decisions
+                        .push("streamed fallback weights".into());
+                    quote!()
+                }
+                false => quote! {
                     for __position in 0u32..__size {
                         let __query_index = __position;
                         let __query_entry = __first + __position;
-                        __weights[__position as usize] = #value;
+                        __weights[__position as usize] = #weight;
                     }
+                },
+            };
+            weights.fallback = quote! {
+                let mut __whole = __total;
+                if __total == 0 {
+                    __whole = #total;
+                    #fill
                 }
-        },
-        None => quote!(let __whole = __total;),
+            };
+        }
+        Ok(weights)
     }
 }

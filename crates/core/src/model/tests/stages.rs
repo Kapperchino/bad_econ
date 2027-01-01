@@ -9,6 +9,7 @@ mod parcels {
         pub code: u64,
         pub planned: u64,
         pub split: u64,
+        pub even: u64,
     }
 
     impl Bag {
@@ -16,12 +17,20 @@ mod parcels {
             let mut code = 0u64;
             let shares = (0u32..4u32)
                 .take(self.size)
-                .allocate(10_000_000_000u64, self.size, |_| 1u64)
-                .allocate(10u64, 10_000_000_000, |_, scaled| scaled);
-            for (_, _, share) in shares {
+                .allocate((0u64, 10_000_000_000u64), self.size, |_| 1u64)
+                .allocate(10u64, 10_000_000_000, |_, empty, scaled| empty + scaled);
+            for (_, _, _, share) in shares {
                 code = code * 10 + share;
             }
             self.split = code;
+        }
+
+        fn equal_shares(&mut self) {
+            let mut code = 0u64;
+            for (_, amount, _) in (0u32..self.size).distribute(10u64, |_| 1u64) {
+                code = code * 10 + amount;
+            }
+            self.even = code;
         }
 
         fn divide(&mut self) {
@@ -53,6 +62,13 @@ fn ordered_distribution_uses_exclusive_prefixes_and_falls_back_only_for_zero_tot
     let mut world = game.open(7)?;
     world.advance()?;
     let bags = world.entities::<Bag>()?;
+    let plan = world.execution_plan()?;
+    assert!(
+        plan.contains("streamed distribution weights")
+            && plan.contains("streamed fallback weights"),
+        "{plan}"
+    );
+    assert_eq!([bags[0].even, bags[1].even, bags[2].even], [334, 2323, 0]);
     assert_eq!(bags[0].code, 39);
     assert_eq!(bags[0].planned, 4);
     assert_eq!(bags[1].code, 3333);

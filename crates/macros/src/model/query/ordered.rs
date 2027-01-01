@@ -1,8 +1,5 @@
-use super::{Compiler, Input, Sources};
-use crate::model::ir::{
-    Effect,
-    ordered::{Ordered, Step},
-};
+use super::{Compiler, Input, packing::reusable};
+use crate::model::ir::ordered::{Ordered, Step};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{Expr, Ident, parse_quote};
@@ -11,22 +8,6 @@ use syn::{Expr, Ident, parse_quote};
 pub(super) enum Walk<'a> {
     Serial,
     Rounds(&'a Expr),
-}
-
-fn reusable(weight: &Expr, sources: &Sources<'_>) -> Option<Ident> {
-    let Expr::Call(call) = weight else { None? };
-    let Expr::Path(path) = &*call.func else { None? };
-    let helper = sources
-        .model
-        .analysis_types
-        .function(path, call.args.len())?;
-    (helper.effect <= Effect::Checked
-        && helper.columns.is_empty()
-        && call
-            .args
-            .iter()
-            .all(|arg| super::packing::safe(arg, None, sources)))
-    .then_some(path.path.segments.last()?.ident.clone())
 }
 
 #[derive(Default)]
@@ -40,18 +21,18 @@ impl Program {
     pub fn compile(ordered: &Ordered, compiler: &mut Compiler<'_>, walk: Walk<'_>) -> Self {
         let engine = quote!(::bad_econ_core::model::query);
         let mut code = Self::default();
-        let mut previous = None;
         for (i, step) in ordered.steps.iter().enumerate() {
-            let weight = match step {
-                Step::Scan(weight) | Step::Allocate { weight, .. } => weight,
-            };
+            let weight = step.weight();
             let binding = format_ident!("__weight_{i}");
-            let compute = match previous.replace(weight) {
-                Some(prior)
-                    if weight == prior
-                        && let Some(name) = reusable(weight, &compiler.sources) =>
-                {
-                    let prior = format_ident!("__weight_{}", i - 1);
+            let prior = ordered.steps[..i]
+                .iter()
+                .enumerate()
+                .rev()
+                .take(3)
+                .find_map(|(at, step)| (step.weight() == weight).then_some(at));
+            let compute = match prior {
+                Some(at) if let Some(name) = reusable(weight, &compiler.sources) => {
+                    let prior = format_ident!("__weight_{at}");
                     compiler
                         .sources
                         .spaces
@@ -92,12 +73,18 @@ impl Program {
                 }
                 Step::Allocate { amounts, total, .. } => {
                     let sum = format_ident!("__total_weight_{i}");
+                    let prefix = format_ident!("__prefix_{i}");
                     if amounts.len() > 1 {
-                        compiler
-                            .sources
-                            .spaces
-                            .decisions
-                            .push(format!("shared weights for {} allocations", amounts.len()));
+                        let cursor = format_ident!("__allocator_{}", code.values.len());
+                        let span = match walk {
+                            Walk::Serial => quote!(#cursor.count(#binding)),
+                            Walk::Rounds(_) => quote!(#cursor.interval(&__query_group, #binding)),
+                        };
+                        code.advance.extend(quote!(let #prefix = #span;));
+                        compiler.sources.spaces.decisions.push(format!(
+                            "shared weights for {} allocations with one prefix",
+                            amounts.len()
+                        ));
                     }
                     code.begin.extend(quote!(let #sum = #total;));
                     for amount in amounts {
@@ -107,9 +94,11 @@ impl Program {
                         code.begin.extend(
                             quote!(let mut #state = #engine::Allocation::new(#amount, #sum);),
                         );
-                        let next = match walk {
-                            Walk::Serial => quote!(#state.share(#binding)),
-                            Walk::Rounds(_) => quote!(#state.next(&__query_group, #binding)),
+                        let next = match (amounts.len(), walk) {
+                            (1, Walk::Serial) => quote!(#state.share(#binding)),
+                            (1, Walk::Rounds(_)) => quote!(#state.next(&__query_group, #binding)),
+                            (_, Walk::Serial) => quote!(#state.give(#prefix)),
+                            (_, Walk::Rounds(_)) => quote!(#state.within(&#prefix)),
                         };
                         code.advance.extend(quote!(let #output = #next;));
                         code.values.push(output);

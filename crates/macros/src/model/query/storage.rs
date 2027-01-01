@@ -101,49 +101,77 @@ fn collected(stmt: &Stmt) -> Option<(&Ident, &syn::ExprMethodCall)> {
         .then_some((&pat.ident, call))
 }
 
+fn simple(chain: &Chain, table: Option<&Ident>, sources: &Sources<'_>) -> bool {
+    let safe = |value| packing::safe(value, table, sources);
+    chain.cursor.is_none()
+        && chain.grouping.is_none()
+        && chain.candidates.is_none()
+        && chain.ordered.is_empty()
+        && chain.filters.iter().all(safe)
+        && chain
+            .adapters
+            .iter()
+            .all(|a| matches!(a, Adapter::Map(e) | Adapter::Filter(e) if safe(e)))
+        && chain.value.as_ref().is_none_or(safe)
+}
+
 fn stream(
     consumer: &mut Stmt,
     name: &Ident,
     producer: &syn::ExprMethodCall,
-    array: &syn::TypeArray,
     chain: &Chain,
-    sources: &Sources,
-) -> Option<()> {
-    let capacity = execution::constant(&array.len)?;
-    let count = execution::bound(&chain.source)?;
-    (capacity > 0
-        && count <= capacity
-        && !chain.pulls()
-        && chain.grouping.is_none()
-        && matches!(chain.source, Source::Range { .. })
-        && chain
-            .filters
-            .iter()
-            .all(|f| packing::safe(f, None, sources))
-        && chain.adapters.iter().all(
-            |a| matches!(a, Adapter::Map(e) | Adapter::Filter(e) if packing::safe(e,None,sources)),
-        ))
-    .then_some(())?;
+    sources: &Sources<'_>,
+) -> Option<Ident> {
+    let table = match (&chain.reduction, &chain.source) {
+        (Reduction::Collect(array), Source::Range { .. }) => {
+            let capacity = execution::constant(&array.len)?;
+            (capacity > 0
+                && execution::bound(&chain.source)? <= capacity
+                && matches!(
+                    crate::columns::type_name(&array.elem).as_str(),
+                    "u32" | "u64"
+                ))
+            .then_some(())?;
+            None
+        }
+        (Reduction::Vector(ty), Source::Rows(list) | Source::Related { list, .. })
+            if matches!(ty.to_string().as_str(), "u32" | "u64")
+                && chain.adapters.iter().any(|a| matches!(a, Adapter::Map(_))) =>
+        {
+            Some(sources.population(list)?.entity())
+        }
+        _ => None?,
+    };
+    simple(chain, table, sources).then_some(())?;
     let Stmt::Local(local) = consumer else { None? };
-    let Expr::MethodCall(sum) = &mut *local.init.as_mut()?.expr else {
-        None?
-    };
-    let Expr::MethodCall(iter) = &*sum.receiver else {
-        None?
-    };
-    let Some(syn::GenericArgument::Type(item)) = sum.turbofish.as_ref()?.args.first() else {
-        None?
-    };
-    (sum.method == "sum"
-        && sum.args.is_empty()
-        && item == &*array.elem
-        && matches!(crate::columns::type_name(item).as_str(), "u32" | "u64")
-        && iter.method == "iter"
-        && iter.args.is_empty()
-        && matches!(&*iter.receiver,Expr::Path(p) if p.path.is_ident(name)))
+    let expr = &mut *local.init.as_mut()?.expr;
+    let read = Chain::parse(expr, |n| sources.storage(n)).ok()??;
+    (matches!(&read.source, Source::Rows(list) if list == name)
+        && matches!(
+            read.reduction,
+            Reduction::Sum
+                | Reduction::WideSum
+                | Reduction::Count
+                | Reduction::Any
+                | Reduction::All
+        )
+        && simple(&read, None, sources)
+        && !super::Query::new(local, read)
+            .ok()?
+            .depends_on(&syn::parse_quote!(__query_index)))
     .then_some(())?;
-    sum.receiver = producer.receiver.clone();
-    Some(())
+    let Expr::MethodCall(terminal) = &mut *local.init.as_mut()?.expr else {
+        None?
+    };
+    let mut step = &mut *terminal;
+    while !matches!(&*step.receiver, Expr::MethodCall(call) if call.method == "iter") {
+        let Expr::MethodCall(next) = &mut *step.receiver else {
+            None?
+        };
+        step = next;
+    }
+    step.receiver.clone_from(&producer.receiver);
+    Some(terminal.method.clone())
 }
 
 impl StoragePlan {
@@ -193,14 +221,14 @@ impl StoragePlan {
             if let Some(chain) = Chain::parse(&expr, |n| sources.storage(n))? {
                 let chain = sources.indexed(chain);
                 match &chain.reduction {
-                    Reduction::Collect(array)
-                        if span.uses == 1
-                            && span.last == span.start + 1
-                            && let Some(next) = tail.first_mut()
-                            && stream(next, &name, producer, array, &chain, sources).is_some() =>
+                    _ if span.uses == 1
+                        && span.last == span.start + 1
+                        && let Some(next) = tail.first_mut()
+                        && let Some(method) = stream(next, &name, producer, &chain, sources) =>
                     {
                         removed.insert(span.start);
-                        plan.decisions.push(format!("streamed {name} into sum"));
+                        plan.decisions
+                            .push(format!("streamed {name} into {method}"));
                     }
                     Reduction::Vector(ty) => {
                         let allocated = slots.len();

@@ -378,9 +378,27 @@ impl Allocation {
         }
     }
 
+    pub fn count(&mut self, weight: u64) -> crate::Ticks {
+        self.shares.count(weight, comptime!(self.bits))
+    }
+
+    pub fn give(&mut self, count: crate::Ticks) -> u64 {
+        self.shares.give(count, comptime!(self.bits))
+    }
+
+    pub fn interval(&mut self, group: &Group, weight: u64) -> crate::proof::Allocation {
+        self.shares
+            .interval(crate::storage::words::narrowed(weight), group)
+    }
+
+    pub fn within(&self, interval: &crate::proof::Allocation) -> u64 {
+        crate::storage::words::native(self.shares.within(interval))
+    }
+
     pub fn share(&mut self, weight: u64) -> u64 {
         if comptime!(self.bits == 32) {
-            self.shares.next_count(weight)
+            let count = self.count(weight);
+            self.give(count)
         } else {
             crate::storage::words::native(self.shares.next(crate::storage::words::narrowed(weight)))
         }

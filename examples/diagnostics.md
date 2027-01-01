@@ -132,6 +132,11 @@ Use the same source profile to inspect backend rewrites with `SELECT * FROM comp
 | `reused_quotient` | A preceding division by a known nonzero divisor supplies the quotient for a remainder. |
 | `record_projection` | A field read can use the value passed to its constructor. |
 | `unchanged_local_store` | A thread would have stored an unchanged value back into the same element of a private array. |
+| `private_arrays_analyzed` | One fixed local array passed the private access checks. This counts candidates. |
+| `private_words_reused` | A new array reused one 32-bit word of an earlier array's storage. This adds the sizes of reused arrays across compilations. |
+| `private_load_forwarded` | A recent store supplied the value of a read from the same element. |
+| `private_load_delayed` | A private load moved closer to its single use. |
+| `private_store_dead` | An overwrite or the absence of any read made a store unnecessary. |
 | `commuted_integer_expression` | Reversing the operands of a commutative integer operation finds an existing result. |
 | `common_branch_integer` | Both arms share an unsigned expression moved before the branch. |
 | `branch_and_continuation_integer` | An expression needed in a branch and later in its parent block moves before the branch. |
@@ -163,6 +168,20 @@ GROUP BY system, kind ORDER BY system, kind;
 ```
 
 Each shader gets at most 128 sites. The entry comes first, followed by blocks with logarithms, loop bodies, then the largest remaining branches. `line` and `lines` identify the starting line and span in the original generated Metal source. `logs` counts direct log operations in the block prefix. Match sites only within the same shader version. The probe needs a free Metal buffer slot at index 30.
+
+Use `calculation_costs` for branch and loop counts by site. For a loop, `evaluations` counts lanes arriving at the header. Each such arrival executes zero, one or at least two iterations. For an `if`, `rejected` counts arrivals that skipped the body. Unavailable counters are null. The raw counters for each dispatch are in `gpu_calculations`.
+
+```sql
+SELECT system, shader, line, kind, evaluations, lane_visits,
+       empty_loops, single_loops, longer_loops, rejected,
+       division_sites_visited, statement_sites_visited
+FROM calculation_costs
+WHERE run_id = (SELECT max(run_id) FROM gpu_calculations)
+  AND evaluations > 0
+ORDER BY lane_visits DESC LIMIT 20;
+```
+
+The last two estimates multiply lane visits by the number of division or remainder operators and statement terminators in the straight-line prefix before the first brace. They describe generated source. Hardware instructions, register spills and execution time require separate measurements. Sites can nest, so adding all the counts does not give the number of rows or the duration of a dispatch.
 
 ## Tune workload packing
 

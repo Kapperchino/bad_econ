@@ -4,6 +4,37 @@ Commands use the current [DuckDB workflow](diagnostics.md). For comparisons, set
 
 The Apple M5 Pro has 20 GPU cores and 64 GB of unified system memory. These release runs used Metal, workgroups of 64, one million population groups and 41,666 firm rows. Four warmup days preceded measurements of days 5–24. Most comparisons use two measured trials per build. The window includes both scheduled reviews and full audits on days 10, 20 and 24. All other days ran incremental conservation checks.
 
+## Streaming collections and cooperative search
+
+The [query compiler](../crates/macros/src/model/query/scan.rs) shares eligible calculations across reductions. Weighted allocations can share a cumulative count. The [fuel search](../crates/markets/src/households/consumption.rs) now asks for the best eligible sample with `min_by`. The engine distributes those positions across the available lanes. The rule still checks both fuels, affordability, distance and the earlier offer on a tie.
+
+| Release | Trial 1 mean ms/day | Trial 2 mean ms/day | Median ms/day | Mean ms/day |
+| --- | ---: | ---: | ---: | ---: |
+| Control `503ed46e` | 702.660 | 702.938 | 724.200 | 702.799 |
+| Streaming collections and cooperative search | 689.460 | 689.726 | 708.762 | 689.593 |
+| Repeated control `503ed46e` | 699.816 | 699.377 | 721.049 | 699.597 |
+
+The new build was faster on 40 of 40 days paired by trial and day with the first control. It saved 13.205 ms/day on average (1.88%), with a fastest day of 549.146 ms. The purchase phase fell from 407.550 to 394.251 ms/day. Work payment rose from 72.613 to 74.568 ms/day and was slower on every paired day. Against the repeated control the new build saved 10.003 ms/day (1.43%) and was faster on 38 of 40 paired days. The repeated control averaged 406.597 ms/day for purchases and 72.422 ms/day for work payment. Both controls used the same executable. All three replays ran with builds and other tests idle.
+
+### Day 11 GPU work
+
+Separate profiles with source collection enabled measured the following times. Both used the same audit schedule and workgroup size. No batch was lost or timed on the host. Inclusive time includes work that overlapped other dispatches. Exclusive time counts intervals attributed to just that system.
+
+| System | Launches | Control inclusive ms | Updated inclusive ms | Control exclusive ms | Updated exclusive ms |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `deliver_baskets` | 12 | 102.463 | 92.454 | 94.763 | 85.621 |
+| `find_customers` | 20 | 58.330 | 53.537 | 57.694 | 52.919 |
+
+In the [instrumented profiles](diagnostics.md#measure-active-metal-lanes), the fuel search shader had 5,120,000 lane entries in both builds. The main search loop went from 287,030,144 lane visits to 20,480,000. Each lane now took four turns through the loop. The mask lookup loop went from 293,177,984 visits to 21,076,540. These counts reflect sample positions and mask lookups. They include repeated visits by a lane. Timings above exclude the lane probes.
+
+The 275 sampled `for` sites in basket delivery saw the same 40,122,419 arrivals and 181,491,825 lane visits in both builds. A separate million-wallet run verified every row. Its savings-only delivery measurement was 47.96 ms compared with 47.58 ms on the control. The updated wallet run overlapped a build, so the full replay is the timing comparison.
+
+A development profile with a cold shader cache recorded 1,066 private arrays analyzed, 3,634 words reused, 947 delayed loads, 70 dead stores and four forwarded loads. These are compilation totals across shaders. The final warmed source profile reused cached shaders. Pre-optimization peak live words stayed at 64 for delivery and 116 for customer search. No hardware register or spill count was measured.
+
+### Verification
+
+The 369 selected GPU library tests and 11 integration cases passed. Saved trajectories matched for 12 household days and 30 grouped-firm days. Both measured trials matched the first control on starting state, audit modes, phase order, event counts, frontier depths and final state hash `f7d9260ea7118c373a13d3d0199747a6dce5aefc5d4909ff475c17eeea75a518`. Each trial read back 246,191,936 bytes.
+
 ## Shared indexes and incremental model rules
 
 The compiler recognizes [derived amounts and eligibility](../crates/core/README.md#following-changes-through-a-model) and [shared ranking queries](../crates/core/README.md#ranking-and-grouping). The engine also tracks changes through required references, reuses clean audit blocks and exposes its decisions in [DuckDB](diagnostics.md#inspect-incremental-work).

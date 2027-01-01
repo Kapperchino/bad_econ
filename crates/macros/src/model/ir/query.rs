@@ -279,6 +279,7 @@ impl Query {
                     && !prev.chain.pulls()
                     && !self.chain.reduction.isolated()
                     && !prev.chain.reduction.isolated()
+                    && self.chain.candidates == prev.chain.candidates
                     && self.chain.source == prev.chain.source
                     && self.chain.before_join == prev.chain.before_join
                     && self.result != prev.result

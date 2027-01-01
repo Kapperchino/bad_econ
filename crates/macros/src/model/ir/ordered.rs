@@ -13,6 +13,14 @@ pub(in crate::model) enum Step {
     Scan(Expr),
 }
 
+impl Step {
+    pub fn weight(&self) -> &Expr {
+        match self {
+            Self::Scan(value) | Self::Allocate { weight: value, .. } => value,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(in crate::model) struct Ordered {
     pub steps: Vec<Step>,

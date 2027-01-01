@@ -1139,7 +1139,7 @@ impl Compiler<'_> {
                     query.chain.reduction = bounded;
                 }
             }
-            let scan = Scan::compile(pending, self.inputs, &self.sources, sample)?;
+            let scan = Scan::compile(pending, self.inputs, &mut self.sources, sample)?;
             let first = &pending[0];
             let iter = first.chain.traversal();
             result.extend(self.expand(plan, read, scan, iter, short)?.stmts);
@@ -1220,7 +1220,9 @@ impl Compiler<'_> {
                     let mut __query_pos = __query_group.first #ty (#choices);
                     while __query_pos < __query_count {
                         let __query_index = #index;
-                        #body
+                        if __query_group.includes #ty (#choices, __query_pos) {
+                            #body
+                        }
                         __query_pos = __query_group.following #ty (#choices, __query_pos);
                     }
                 }

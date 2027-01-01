@@ -313,6 +313,18 @@ where
         func_passes.add_pass(CanonicalizePass::default());
         func_passes.add_pass(DCEPass);
 
+        func_passes.add_pass(cubecl_opt::passes::private::PrivateStorage::new(
+            |ctx, op| {
+                use cubecl_core::ir::prelude::OperationPtrExt;
+                op.as_op::<crate::shared::operation::DeclareLocalOp>(ctx)
+                    .is_some_and(|local| {
+                        local
+                            .initializer(ctx)
+                            .is_some_and(|attr| attr.is::<cubecl_core::ir::attributes::ZeroAttr>())
+                    })
+            },
+        ));
+        func_passes.add_pass(DCEPass);
         func_passes.add_pass(PromoteBitwisePass);
         func_passes.add_pass(PromoteUnsupportedTypesPass::default());
 

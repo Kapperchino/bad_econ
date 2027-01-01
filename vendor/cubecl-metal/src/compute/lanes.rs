@@ -11,6 +11,7 @@ use objc2_metal::{
 use std::{
     borrow::Cow,
     cmp::Reverse,
+    collections::BTreeMap,
     fmt::Write,
     sync::{Arc, OnceLock},
 };
@@ -18,12 +19,18 @@ use std::{
 const SLOT: usize = 30;
 const STRIPES: usize = 256;
 const LIMIT: usize = 128;
-const FIELDS: usize = 4;
+const FIELDS: usize = 10;
 
 const HELPER: &str = r#"inline void count_lane_word(device atomic_uint *p, uint amount) {
     uint old = atomic_fetch_add_explicit(p, amount, memory_order_relaxed);
     if (old + amount < old) {
         atomic_fetch_add_explicit(p + 1u, 1u, memory_order_relaxed);
+    }
+}
+inline void count_lane_total(device atomic_uint *p, uint amount) {
+    uint n = simd_sum(amount);
+    if (simd_is_first() && n != 0u) {
+        count_lane_word(p, n);
     }
 }
 inline void count_lane_visit(device atomic_uint *p) {
@@ -37,13 +44,20 @@ inline void count_lane_visit(device atomic_uint *p) {
 
 #[derive(Debug)]
 struct Site {
+    header: Option<usize>,
     line: usize,
     lines: usize,
     kind: &'static str,
     logs: usize,
+    divisions: usize,
+    statements: usize,
 }
 
 impl Site {
+    fn trips(&self) -> bool {
+        self.header.is_some() && matches!(self.kind, "for" | "while")
+    }
+
     fn kind(line: &str) -> Option<&'static str> {
         match line.trim() {
             s if s.contains("[[kernel]]") => Some("entry"),
@@ -56,6 +70,7 @@ impl Site {
     }
 
     fn select(lines: &[&str], entry: usize) -> Vec<Self> {
+        let mut headers = BTreeMap::new();
         let mut stack = Vec::new();
         let mut sites = Vec::new();
         for (at, line) in lines.iter().enumerate().skip(entry) {
@@ -63,20 +78,36 @@ impl Site {
                 match ch {
                     b'{' => stack.push(at),
                     b'}' if let Some(start) = stack.pop()
-                        && lines[start].trim_end().ends_with('{')
-                        && let Some(kind) = Self::kind(lines[start]) =>
+                        && lines[start].trim_end().ends_with('{') =>
                     {
-                        let logs = lines[start + 1..=at]
-                            .iter()
-                            .take_while(|s| !s.contains(['{', '}']))
-                            .map(|s| s.matches(" log(").count())
-                            .sum();
-                        sites.push(Self {
-                            line: start,
-                            lines: at - start + 1,
-                            kind,
-                            logs,
-                        });
+                        if lines[start].trim() == "while([&]{" {
+                            headers.insert(at, start);
+                        }
+                        if let Some(kind) = Self::kind(lines[start]) {
+                            let header = match kind {
+                                "if" | "for" => Some(start),
+                                "while" => headers.remove(&start),
+                                _ => None,
+                            };
+                            let prefix = lines[start + 1..=at]
+                                .iter()
+                                .take_while(|s| !s.contains(['{', '}']));
+                            let logs = prefix.clone().map(|s| s.matches(" log(").count()).sum();
+                            let divisions = prefix
+                                .clone()
+                                .map(|s| s.matches(" / ").count() + s.matches(" % ").count())
+                                .sum();
+                            let statements = prefix.map(|s| s.matches(';').count()).sum();
+                            sites.push(Self {
+                                header,
+                                line: start,
+                                lines: at - start + 1,
+                                kind,
+                                logs,
+                                divisions,
+                                statements,
+                            });
+                        }
                     }
                     _ => (),
                 }
@@ -168,8 +199,25 @@ impl Probe {
             .and_then(|(prefix, _)| prefix.split_whitespace().last())
             .map_or_else(|| "0u".to_owned(), |name| format!("{name}.x"));
         let mut source = String::with_capacity(original.len() + 8192);
+        let headers = sites
+            .iter()
+            .enumerate()
+            .filter_map(|(index, site)| site.header.map(|line| (line, index)))
+            .collect::<BTreeMap<_, _>>();
         let mut remaining = sites.iter().enumerate().peekable();
         for (at, line) in lines.iter().enumerate() {
+            let site = remaining.next_if(|(_, site)| site.line == at);
+            if let Some(&index) = headers.get(&at) {
+                writeln!(
+                    source,
+                    "count_lane_total(lane_records + lane_stripe + {}u, 1u);",
+                    index * FIELDS + 4
+                )
+                .unwrap();
+                if sites[index].kind != "if" {
+                    writeln!(source, "uint lane_iteration_{index} = 0u;").unwrap();
+                }
+            }
             if at == entry {
                 source.push_str(HELPER);
                 writeln!(
@@ -186,7 +234,20 @@ impl Probe {
             } else {
                 writeln!(source, "{line}").unwrap();
             }
-            if let Some((index, _)) = remaining.next_if(|(_, site)| site.line == at) {
+            if let Some((index, site)) = site
+                && site.trips()
+            {
+                for trip in 0..2 {
+                    let offset = index * FIELDS + 6 + 2 * trip;
+                    writeln!(source, "count_lane_total(lane_records + lane_stripe + {offset}u, uint(lane_iteration_{index} == {trip}u));").unwrap();
+                }
+                writeln!(
+                    source,
+                    "lane_iteration_{index} = min(lane_iteration_{index} + 1u, 2u);"
+                )
+                .unwrap();
+            }
+            if let Some((index, _)) = site {
                 writeln!(
                     source,
                     "count_lane_visit(lane_records + lane_stripe + {}u);",
@@ -266,6 +327,7 @@ impl Counters {
             .enumerate()
             .map(|(at, site)| {
                 let records = rows.iter().skip(at).step_by(self.sites.len());
+                let sum = |slot: usize| records.clone().map(|r| value(r[slot], r[slot + 1])).sum();
                 LaneCount {
                     tag: self.tag,
                     shader: self.shader.clone(),
@@ -274,8 +336,13 @@ impl Counters {
                     lines: site.lines,
                     logs: site.logs,
                     kind: site.kind,
-                    active: records.clone().map(|r| value(r[0], r[1])).sum(),
-                    visits: records.map(|r| value(r[2], r[3])).sum(),
+                    active: sum(0),
+                    visits: sum(2),
+                    reached: site.header.map(|_| sum(4)),
+                    first: site.trips().then(|| sum(6)),
+                    second: site.trips().then(|| sum(8)),
+                    divisions: site.divisions,
+                    statements: site.statements,
                 }
             })
             .collect()

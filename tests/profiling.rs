@@ -65,6 +65,12 @@ fn duckdb_preserves_gpu_recordings_and_accounts_for_shared_passes_on_gpu() -> Re
     let mut sim = simulate(&town()?)?;
     let recording = sim.record(Lens::default().faults(), 1)?;
     let first = db.trace(Report::Debug, &recording, &recording.timeline())?;
+    #[cfg(target_os = "macos")]
+    let _capture = bad_econ_core::world::LaneCapture::select(&[
+        "find_customers".into(),
+        "deliver_baskets".into(),
+    ])
+    .expect("exclusive Metal profile");
     let profile = sim.profile(1)?;
     let second = db.trace(
         Report::Profile,
@@ -87,6 +93,16 @@ fn duckdb_preserves_gpu_recordings_and_accounts_for_shared_passes_on_gpu() -> Re
         (SELECT elapsed_ns = idle_ns+single_pass_ns+shared_pass_ns+concurrent_ns+bridged_ns AND bridged_ns>=0
             FROM gpu_time WHERE run_id={second})",
         recording.entries.len()
+    );
+    #[cfg(target_os = "macos")]
+    let sql = format!(
+        "{sql} AND
+        (SELECT count(*) > 0 AND sum(longer_loops) > 0 AND
+            bool_and(evaluations=empty_loops+single_loops+longer_loops
+                AND lane_visits>=single_loops+2*longer_loops)
+         FROM calculation_costs WHERE run_id={second} AND kind IN ('for','while')) AND
+        (SELECT count(*) > 0 AND bool_and(evaluations=lane_visits+rejected)
+         FROM calculation_costs WHERE run_id={second} AND kind='if')"
     );
     let query = duckdb()
         .arg("-readonly")

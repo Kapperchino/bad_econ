@@ -1348,7 +1348,13 @@ mod aisles {
                 .map(|lot| lot.item as u64)
                 .collect::<Vec<u64>>();
             let high = rest.iter().sum::<u64>();
-            self.remaining = high;
+            let count = rest.iter().count();
+            let tail = lots
+                .related(|lot| lot.aisle)
+                .map(|lot| lot.item)
+                .collect::<Vec<u32>>();
+            let matched = tail.iter().filter(|item| item >= 300u32).count();
+            self.remaining = high + (count - matched) as u64;
             self.sum = raw;
             self.scaled = scaled;
             self.listed = listed;
@@ -1385,6 +1391,7 @@ fn dynamic_collections_resize_with_linked_populations_and_restore_on_gpu() -> Re
         plan.lines().any(|line| line.contains("Aisle::display")
             && line.contains("Vector<u64")
             && line.contains("reused vector slot 0 for rest")
+            && line.contains("streamed tail into count")
             && line.contains("Grouped owned")
             && line.contains("lots[*].item")),
         "{plan}"
@@ -2049,8 +2056,42 @@ mod batches {
         pub selected: u32,
         pub check: u32,
         pub small: u32,
+        pub doubled: u64,
+        pub valid: bool,
+        pub packed: u32,
+        pub combined: u32,
+        pub copied: u32,
+    }
+    fn adjust(i: u32) -> u32 {
+        i * i + 1u32
     }
     impl Batch {
+        fn copies(&mut self) {
+            let at = (self.size % 8u32) as usize;
+            let mut original = [0u32; 8usize];
+            original[at] = self.size + 1u32;
+            let mut changed = original;
+            changed[at] = self.size + 2u32;
+            let mut value = changed[at];
+            if self.size % 3u32 == 0u32 {
+                value += original[at] * 100u32;
+            }
+            let mut fresh = [0u32; 8usize];
+            fresh[((self.size + 1u32) % 8u32) as usize] = 999u32;
+            self.copied = value + fresh[at];
+        }
+
+        fn adjusted(&mut self) {
+            let squares = (0u32..64u32)
+                .map(|i| adjust(i))
+                .filter(|v| v <= 10u32)
+                .sum::<u32>();
+            let larger = (0u32..64u32)
+                .map(|i| adjust(i))
+                .filter(|v| v > 10u32)
+                .count();
+            self.combined = squares + larger;
+        }
         fn small_ranges(&mut self) {
             let offset = self.size;
             let empty = (5u32..5u32).count();
@@ -2065,6 +2106,16 @@ mod batches {
             let last = (0u32..128u32).filter(|i| i >= 96u32).count();
             let values = (0u32..8u32).map(|i| i * 2u32).collect::<[u32; 8]>();
             let total = values.iter().sum::<u32>();
+            let even = (0u32..8u32).filter(|i| i >= 3u32).collect::<[u32; 8]>();
+            let doubled = even
+                .iter()
+                .filter(|i| i < 6u32)
+                .map(|i| (i * 2u32) as u64)
+                .sum::<u64>();
+            let checks = (0u32..8u32).map(|i| i * 2u32).collect::<[u32; 8]>();
+            let valid = checks.iter().all(|i| i < 16u32);
+            let selected_rows = (0u32..8u32).filter(|i| i >= 5u32).collect::<[u32; 8]>();
+            let packed = selected_rows.iter().map(|i| i.index()).sum::<u32>();
             let limit = last + offset;
             let selected = (0u32..128u32).filter(|i| i < limit).count();
             self.first = first;
@@ -2072,6 +2123,9 @@ mod batches {
             self.total = total;
             self.limit = limit;
             self.selected = selected;
+            self.doubled = doubled;
+            self.valid = valid;
+            self.packed = packed;
         }
 
         fn compute(&mut self) {
@@ -2142,6 +2196,16 @@ fn independent_traversals_share_work_and_keep_consumers_after_their_inputs_on_gp
             .sum::<u32>();
         assert_eq!(batch.check, expected);
         assert_eq!(batch.small, n + 21);
+        assert_eq!(batch.doubled, 24);
+        assert!(batch.valid);
+        assert_eq!(batch.packed, 3);
+        assert_eq!(batch.combined, 78);
+        let retained = if n.is_multiple_of(3) {
+            (n + 1) * 100
+        } else {
+            0
+        };
+        assert_eq!(batch.copied, n + 2 + retained);
         assert_eq!(
             [
                 batch.first,
@@ -2158,6 +2222,10 @@ fn independent_traversals_share_work_and_keep_consumers_after_their_inputs_on_gp
         plan.contains("ledger_close_part_1")
             && plan.contains("one traversal for first, last")
             && plan.contains("streamed values into sum")
+            && plan.contains("streamed even into sum")
+            && plan.contains("streamed checks into all")
+            && plan.contains("shared adjust across 2 reductions")
+            && !plan.contains("streamed selected_rows")
             && plan.contains("expanded 0 entries for empty")
             && plan.contains("expanded 1 entries for single")
             && plan.contains("expanded 4 entries for few"),

@@ -748,7 +748,7 @@ impl Spread {
     fn replace(&mut self, other: &Spread) {
         self.layers = other.layers;
         self.broke = other.broke;
-        for slot in 0..comptime!(self.portrait.layers) {
+        for slot in 0..other.layers {
             self.place(slot, &other.slot(slot));
         }
     }

@@ -108,6 +108,26 @@ SELECT run_id, unnest(json_transform_strict(payload->'lanes',
        "logs":"UBIGINT","active":"UBIGINT","visits":"UBIGINT"}]'), recursive:=true)
 FROM incoming;
 
+CREATE TABLE IF NOT EXISTS gpu_calculations (
+    run_id BIGINT, tag UBIGINT, system VARCHAR, shader VARCHAR, line UBIGINT, kind VARCHAR,
+    active UBIGINT, reached UBIGINT, first_trip UBIGINT, second_trip UBIGINT,
+    divisions UBIGINT, statements UBIGINT
+);
+INSERT INTO gpu_calculations
+SELECT run_id, unnest(json_transform_strict(payload->'lanes',
+    '[{"tag":"UBIGINT","system":"VARCHAR","shader":"VARCHAR","line":"UBIGINT","kind":"VARCHAR",
+       "active":"UBIGINT","reached":"UBIGINT","first":"UBIGINT","second":"UBIGINT",
+       "divisions":"UBIGINT","statements":"UBIGINT"}]'), recursive:=true)
+FROM incoming;
+
+CREATE OR REPLACE VIEW calculation_costs AS
+SELECT run_id,system,shader,line,kind,count(*) AS launches,
+    sum(reached) AS evaluations, sum(active) AS lane_visits,
+    sum(reached-first_trip) AS empty_loops, sum(first_trip-second_trip) AS single_loops,
+    sum(second_trip) AS longer_loops, sum(CASE WHEN kind='if' THEN reached-active END) AS rejected,
+    sum(active*divisions) AS division_sites_visited, sum(active*statements) AS statement_sites_visited
+FROM gpu_calculations GROUP BY ALL;
+
 CREATE OR REPLACE VIEW gpu_lane_sites AS
 SELECT run_id, system, shader, line, kind, lines, logs, width, count(*) AS launches,
        sum(active) AS lane_visits, sum(visits) AS group_visits,

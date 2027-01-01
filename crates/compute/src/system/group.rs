@@ -245,7 +245,16 @@ impl Group {
     }
 
     pub fn following<C: Candidates>(&self, choices: &C, current: u32) -> u32 {
-        self.seek::<C>(choices, current + self.width())
+        let remaining = comptime!(u32::MAX).runtime() - current;
+        self.seek::<C>(choices, current + min(self.width(), remaining))
+    }
+
+    pub fn includes<C: Candidates>(&self, choices: &C, current: u32) -> bool {
+        if self.width() == 1 {
+            true
+        } else {
+            choices.next(current) == current
+        }
     }
 
     pub fn block(&self, count: u32) -> Chunk {

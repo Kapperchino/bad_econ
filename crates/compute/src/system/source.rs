@@ -168,6 +168,7 @@ impl RuleSource {
             true => cubecl_opt::passes::unsigned::Unsigned::counts()
                 .into_iter()
                 .chain(cubecl_opt::passes::ranges::RangePass::counts())
+                .chain(cubecl_opt::passes::private::PrivateStorage::counts())
                 .chain(cubecl_opt::passes::simple_cse::SimpleCSEPass::counts())
                 .chain(cubecl_opt::passes::simple_cse::StructuredMotion::counts())
                 .collect(),

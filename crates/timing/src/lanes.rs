@@ -46,4 +46,9 @@ pub struct LaneCount {
     pub logs: usize,
     pub active: u64,
     pub visits: u64,
+    pub reached: Option<u64>,
+    pub first: Option<u64>,
+    pub second: Option<u64>,
+    pub divisions: usize,
+    pub statements: usize,
 }

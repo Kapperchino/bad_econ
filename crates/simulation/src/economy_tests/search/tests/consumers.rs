@@ -10,7 +10,7 @@ use bad_econ_core::{
 use bad_econ_economy::market::{
     eligibility::{Marketplace, Trader},
     purses,
-    search::quotes::{QuoteSamples, ShopQuote, ShopQuoteMirror, ShopQuotes},
+    search::quotes::{AvailableQuotes, QuoteSamples, ShopQuote, ShopQuoteMirror, ShopQuotes},
 };
 use bad_econ_world::tables::{Actor, Actors, Firms};
 
@@ -116,6 +116,7 @@ pub struct Offer {
 #[table]
 pub struct Search {
     found: u32,
+    first: u32,
 }
 
 #[parameters]
@@ -205,6 +206,13 @@ fn indexed_quotes_refresh_from_funded_suppliers_on_gpu() -> Result<()> {
 fn sampled_offers(search: &mut Search, quotes: ShopQuotes, sampling: Sampling) {
     let rotation = QuoteSamples::new(quotes.count(), sampling.origin);
     let samples = rotation.count();
+    let choices = AvailableQuotes::new(&rotation, &quotes, const { sampling.source });
+    let first = (0u32..samples)
+        .candidates::<AvailableQuotes<'_>>(&choices)
+        .min_by(|i| {
+            let quote = quotes.at(Ref::<ShopQuote>::new(rotation.member(i)));
+            select(quote.primary() | quote.secondary() > 0, 0u32, u32::MAX)
+        });
     let mut next = rotation.next(&quotes, search.id().row(), const { sampling.source });
     let mut found = samples;
     while next < samples && found == samples {
@@ -215,6 +223,7 @@ fn sampled_offers(search: &mut Search, quotes: ShopQuotes, sampling: Sampling) {
         next = rotation.next(&quotes, next + 1, const { sampling.source });
     }
     search.found = found;
+    search.first = select(first.key == 0, first.index, samples);
 }
 
 #[test]
@@ -258,7 +267,10 @@ fn quote_masks_preserve_each_next_funded_sample_and_wrapping_on_gpu() -> Result<
                         .play()
                         .tune(Sampling { origin, source })
                         .run(sampled_offers);
-                    searches.download(&device)
+                    let values = searches.download(&device)?;
+                    let report = SearchMirror::from(values.clone());
+                    assert_eq!(report.first(0), report.found(0));
+                    Ok::<_, anyhow::Error>(values)
                 };
                 assert_eq!(
                     found(QuoteSource::Masked)?,

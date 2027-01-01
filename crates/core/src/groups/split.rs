@@ -38,13 +38,29 @@ impl Split {
         part
     }
 
-    pub(crate) fn next_count(&mut self, weight: u64) -> u64 {
-        let total = native(self.whole) as u32;
-        let before = native(self.counted) as u32;
-        let count = before + min(weight, u64::cast_from(total - before)) as u32;
-        let through = portion(native(self.amount), count, total);
+    pub(crate) fn count(&mut self, weight: u64, #[comptime] bits: u32) -> Ticks {
+        if comptime!(bits == 32) {
+            let total = native(self.whole) as u32;
+            let before = native(self.counted) as u32;
+            let count = before + min(weight, u64::cast_from(total - before)) as u32;
+            self.counted = ticks(count, 0);
+        } else {
+            self.counted = advance(self.counted, narrowed(weight), self.whole).through;
+        }
+        self.counted
+    }
+
+    pub(crate) fn give(&mut self, count: Ticks, #[comptime] bits: u32) -> u64 {
+        let through = if comptime!(bits == 32) {
+            portion(
+                native(self.amount),
+                native(count) as u32,
+                native(self.whole) as u32,
+            )
+        } else {
+            native(self.reached(count))
+        };
         let share = through - native(self.given);
-        self.counted = ticks(count, 0);
         self.given = narrowed(through);
         share
     }
@@ -57,25 +73,33 @@ impl Split {
         }
     }
 
-    pub fn next_across(&mut self, weight: Ticks, group: &Group) -> Ticks {
+    pub(crate) fn interval(&mut self, weight: Ticks, group: &Group) -> crate::proof::Allocation {
         let before = advance(
             self.counted,
             narrowed(group.before64(native(weight))),
             self.whole,
         )
         .through;
-        let mut part = zero();
-        if !equal(weight, zero()) {
-            let through = advance(before, weight, self.whole).through;
-            part = allocate(before, through, self.amount, self.whole).share;
-        }
         self.counted = advance(
             self.counted,
             narrowed(group.sum64(native(weight))),
             self.whole,
         )
         .through;
+        advance(before, weight, self.whole)
+    }
+
+    pub(crate) fn within(&self, interval: &crate::proof::Allocation) -> Ticks {
+        let mut part = zero();
+        if !equal(interval.share, zero()) {
+            part = allocate(interval.before, interval.through, self.amount, self.whole).share;
+        }
         part
+    }
+
+    pub fn next_across(&mut self, weight: Ticks, group: &Group) -> Ticks {
+        let interval = self.interval(weight, group);
+        self.within(&interval)
     }
 }
 

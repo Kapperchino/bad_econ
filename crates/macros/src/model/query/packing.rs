@@ -29,6 +29,19 @@ pub(super) fn safe(expr: &Expr, source: Option<&Ident>, sources: &Sources<'_>) -
     }
 }
 
+pub(super) fn reusable(weight: &Expr, sources: &Sources<'_>) -> Option<Ident> {
+    let Expr::Call(call) = weight else { None? };
+    let Expr::Path(path) = &*call.func else { None? };
+    let helper = sources
+        .model
+        .analysis_types
+        .function(path, call.args.len())?;
+    (helper.effect <= Effect::Checked
+        && helper.columns.is_empty()
+        && call.args.iter().all(|arg| safe(arg, None, sources)))
+    .then_some(path.path.segments.last()?.ident.clone())
+}
+
 fn plain(query: &Query, sources: &Sources<'_>) -> bool {
     let table = match &query.chain.source {
         Source::Rows(list) | Source::Related { list, .. } => {

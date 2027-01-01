@@ -17,70 +17,116 @@ impl Scan {
     pub fn compile(
         queries: &mut [Query],
         inputs: &mut BTreeSet<Input>,
-        sources: &super::Sources<'_>,
+        sources: &mut super::Sources<'_>,
         sample: Option<&Expr>,
     ) -> Result<Self> {
         let mut scan = Self {
             before_join: queries[0].chain.before_join.clone(),
             ..Self::default()
         };
-        for same in queries.chunk_by_mut(|a, b| {
-            a.chain.filters == b.chain.filters && a.chain.adapters == b.chain.adapters
+        for group in queries.chunk_by_mut(|a, b| {
+            a.chain.filters == b.chain.filters
+                && a.chain.adapters.first() == b.chain.adapters.first()
         }) {
-            let mut step = shared_values(same);
-            for query in same.iter() {
-                if let Some(cursor) = &query.chain.cursor {
-                    let cursor = &cursor.position;
-                    if query.chain.nested_cursor() {
-                        scan.resume = Some(quote::format_ident!("{cursor}_inner"));
-                    }
-                    scan.begin.extend(quote!(__query_pos = #cursor;));
-                    scan.finish.extend(quote!(#cursor = __query_pos;));
-                }
-                if query
-                    .chain
-                    .adapters
-                    .iter()
-                    .any(|a| matches!(a, super::Adapter::Window { .. }))
+            let first = &group[0].chain;
+            let shared = match first.adapters.first() {
+                Some(super::Adapter::Map(expr))
+                    if first.filters.is_empty()
+                        && group
+                            .iter()
+                            .any(|query| query.chain.adapters != first.adapters)
+                        && let Some(name) = super::packing::reusable(expr, sources) =>
                 {
-                    inputs.insert(Input::QueryFaults);
+                    sources
+                        .spaces
+                        .decisions
+                        .push(format!("shared {name} across {} reductions", group.len()));
+                    Some(expr.clone())
                 }
-                let fold = Fold::compile(&query.chain, &query.result, inputs, sources)?;
-                scan.begin.extend(fold.begin);
-                step.extend(fold.update);
-                scan.finish.extend(fold.finish);
+                _ => None,
+            };
+            let mut updates = TokenStream::new();
+            for same in group.chunk_by_mut(|a, b| a.chain.adapters == b.chain.adapters) {
+                updates.extend(scan.step(
+                    same,
+                    inputs,
+                    sources,
+                    sample,
+                    usize::from(shared.is_some()),
+                )?);
             }
-            if let Some(count) = sample
-                && same[0].chain.filtered()
-            {
-                let kept = quote::format_ident!("__kept_{}", same[0].result);
-                inputs.insert(Input::Selectivity);
-                scan.begin.extend(quote!(let mut #kept = 0u32;));
-                step.extend(quote!(#kept += 1;));
-                scan.finish
-                    .extend(quote!(__selectivity.report(&__query_group, #count, #kept);));
-            }
-            let step = same[0].chain.adapters.iter().enumerate().rev().fold(
-                step,
-                |inner, (at, adapter)| {
-                    super::lazy::wrap(
-                        adapter,
-                        at,
-                        same[0].chain.cursor.as_ref(),
-                        &mut scan.begin,
-                        inner,
-                    )
-                },
-            );
-            let update = same[0]
-                .chain
-                .filters
-                .iter()
-                .rev()
-                .fold(step, |inner, condition| quote!(if #condition { #inner }));
-            scan.update.extend(update);
+            scan.update.extend(match shared {
+                Some(value) => quote!({ let __query_entry = #value; #updates }),
+                None => updates,
+            });
         }
         Ok(scan)
+    }
+
+    fn step(
+        &mut self,
+        same: &mut [Query],
+        inputs: &mut BTreeSet<Input>,
+        sources: &super::Sources<'_>,
+        sample: Option<&Expr>,
+        skip: usize,
+    ) -> Result<TokenStream> {
+        let mut step = shared_values(same);
+        for query in same.iter() {
+            if let Some(cursor) = &query.chain.cursor {
+                let cursor = &cursor.position;
+                if query.chain.nested_cursor() {
+                    self.resume = Some(quote::format_ident!("{cursor}_inner"));
+                }
+                self.begin.extend(quote!(__query_pos = #cursor;));
+                self.finish.extend(quote!(#cursor = __query_pos;));
+            }
+            if query
+                .chain
+                .adapters
+                .iter()
+                .any(|a| matches!(a, super::Adapter::Window { .. }))
+            {
+                inputs.insert(Input::QueryFaults);
+            }
+            let fold = Fold::compile(&query.chain, &query.result, inputs, sources)?;
+            self.begin.extend(fold.begin);
+            step.extend(fold.update);
+            self.finish.extend(fold.finish);
+        }
+        if let Some(count) = sample
+            && same[0].chain.filtered()
+        {
+            let kept = quote::format_ident!("__kept_{}", same[0].result);
+            inputs.insert(Input::Selectivity);
+            self.begin.extend(quote!(let mut #kept = 0u32;));
+            step.extend(quote!(#kept += 1;));
+            self.finish
+                .extend(quote!(__selectivity.report(&__query_group, #count, #kept);));
+        }
+        let step = same[0]
+            .chain
+            .adapters
+            .iter()
+            .enumerate()
+            .skip(skip)
+            .rev()
+            .fold(step, |inner, (at, adapter)| {
+                super::lazy::wrap(
+                    adapter,
+                    at,
+                    same[0].chain.cursor.as_ref(),
+                    &mut self.begin,
+                    inner,
+                )
+            });
+        let update = same[0]
+            .chain
+            .filters
+            .iter()
+            .rev()
+            .fold(step, |inner, condition| quote!(if #condition { #inner }));
+        Ok(update)
     }
 }
 

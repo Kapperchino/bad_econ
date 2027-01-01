@@ -55,6 +55,11 @@ struct Lanes {
     logs: usize,
     active: u64,
     visits: u64,
+    reached: Option<u64>,
+    first: Option<u64>,
+    second: Option<u64>,
+    divisions: usize,
+    statements: usize,
 }
 
 #[derive(Serialize, Default)]
@@ -253,6 +258,11 @@ impl SubmissionReport {
                         logs: record.logs,
                         active: record.active,
                         visits: record.visits,
+                        reached: record.reached,
+                        first: record.first,
+                        second: record.second,
+                        divisions: record.divisions,
+                        statements: record.statements,
                     })
                 })
                 .collect(),

@@ -4,7 +4,7 @@ use crate::{
     market::{
         eligibility::{Marketplace, Trader},
         purses::PurseRule,
-        search::quotes::{QuoteSamples, QuoteSource, Shops},
+        search::quotes::{AvailableQuotes, QuoteSamples, QuoteSource, Shops},
     },
     *,
 };
@@ -69,6 +69,11 @@ pub(crate) struct Tip {
 
 #[calculation]
 impl Tip {
+    fn fuel_score(&self) -> u32 {
+        let units = select(self.good == good_word(Good::Coal), 2u32, 1u32);
+        select(self.price > 0, self.price * (2 / units), u32::MAX)
+    }
+
     pub fn none() -> Tip {
         Tip {
             good: 0u32,
@@ -305,51 +310,63 @@ impl<'a, 'b> HouseholdPurchase<'a, 'b> {
     fn preferred_fuel(&self, good: u32, #[fixed] quotes: QuoteSource) -> Tip {
         let market = self.market;
         let shops = self.shops;
-        let config = market.config;
         let household = &self.buyer.actor;
         let samples = QuoteSamples::new(
             shops.firms.total(),
             self.parameters.day + market.profiles.at(Ref::beside(household.id())).sequence(),
         );
-        let cash = household.cash();
+        let choices = AvailableQuotes::new(&samples, shops.quotes, const { quotes });
+        let best = (0u32..samples.count())
+            .candidates::<AvailableQuotes<'_>>(&choices)
+            .min_by(|sample| {
+                self.fuel_at(samples.member(sample), const { quotes })
+                    .fuel_score()
+            });
         let mut selected = Tip { good, price: 0u32 };
-        let mut best = const { u32::MAX };
-        let mut sample = samples.next(shops.quotes, 0, const { quotes });
-        while sample < samples.count() {
-            let place = samples.member(sample);
-            let seller = shops.keeper(place);
-            for output in const { [Good::Coal as u32, Good::Wood as u32] } {
-                let price = match const { quotes } {
-                    QuoteSource::Indexed | QuoteSource::Masked => {
-                        let quote = shops.quote(place);
-                        select(
-                            output == Good::Wood as u32,
-                            quote.secondary(),
-                            quote.primary(),
-                        )
-                    }
-                    QuoteSource::Posted => pricing::offered_price(market, &seller, output),
-                };
-                if price > 0
-                    && household_seller(config, &seller.actor)
-                    && !lt(cash, ticks(price, 0))
-                {
-                    let household_at = market.profiles.at(Ref::beside(household.id())).location();
-                    let seller_at = market
-                        .profiles
-                        .at(Ref::beside(seller.actor.id()))
-                        .location();
-                    let trip = household_at.distance(&seller_at);
-                    let units = select(output == good_word(Good::Coal), 2u32, 1u32);
-                    let score = price * (2 / units);
-                    if trip <= config.search_radius && score < best {
-                        selected.good = output;
-                        selected.price = price;
-                        best = score;
-                    }
+        if best.found() && best.key < u32::MAX {
+            let winner = self.fuel_at(samples.member(best.index), const { quotes });
+            selected.good = winner.good;
+            selected.price = winner.price;
+        }
+        selected
+    }
+
+    fn fuel_at(&self, place: u32, #[fixed] quotes: QuoteSource) -> Tip {
+        let market = self.market;
+        let shops = self.shops;
+        let config = market.config;
+        let household = &self.buyer.actor;
+        let cash = household.cash();
+        let mut selected = Tip::none();
+        let seller = shops.keeper(place);
+        for output in const { [Good::Coal as u32, Good::Wood as u32] } {
+            let price = match const { quotes } {
+                QuoteSource::Indexed | QuoteSource::Masked => {
+                    let quote = shops.quote(place);
+                    select(
+                        output == Good::Wood as u32,
+                        quote.secondary(),
+                        quote.primary(),
+                    )
+                }
+                QuoteSource::Posted => pricing::offered_price(market, &seller, output),
+            };
+            let offer = Tip {
+                good: output,
+                price,
+            };
+            if price > 0 && household_seller(config, &seller.actor) && !lt(cash, ticks(price, 0)) {
+                let household_at = market.profiles.at(Ref::beside(household.id())).location();
+                let seller_at = market
+                    .profiles
+                    .at(Ref::beside(seller.actor.id()))
+                    .location();
+                let trip = household_at.distance(&seller_at);
+                if trip <= config.search_radius && offer.fuel_score() < selected.fuel_score() {
+                    selected.good = output;
+                    selected.price = price;
                 }
             }
-            sample = samples.next(shops.quotes, sample + 1, const { quotes });
         }
         selected
     }
