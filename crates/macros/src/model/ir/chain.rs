@@ -47,6 +47,7 @@ pub(in crate::model) enum Reduction {
     Last,
     Minimum,
     BoundedMinimum(Box<Expr>),
+    BoundedMaximum(Box<Expr>),
     Maximum,
     Sum,
     WideSum,

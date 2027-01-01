@@ -1,5 +1,6 @@
 mod sum;
 use super::{ActiveInput, ActiveInputLaunch, FilterPlan};
+use crate::world::incremental::{Action, Subject, Work, record};
 use crate::{
     Buffer,
     gift::AtomicWords,
@@ -55,10 +56,10 @@ pub struct Entries {
 }
 
 #[cube]
-fn allocate(words: &AtomicWords, count: u32, span: u32, population: u32) -> u32 {
+fn allocate(words: &AtomicWords, count: u32, span: u32, population: u32, dense_at: u32) -> u32 {
     let start = words[0].fetch_add(count);
     let end = start + count;
-    let dense = population > 0 && end >= population - population / 4;
+    let dense = population > 0 && end >= dense_at;
     let groups = ceildiv(select(dense, population, end), span);
     words[1].fetch_max(min(groups, comptime!(DISPATCH_GROUPS)));
     words[2].fetch_max(ceildiv(groups, comptime!(DISPATCH_GROUPS)));
@@ -96,7 +97,7 @@ impl<C: 'static, S: 'static> Notify<C, S> {
 impl Entries {
     fn record_row(&self, row: u32) {
         if admit(&self.words, 4u32, row) {
-            let at = allocate(&self.words, 1u32, self.span, 0u32);
+            let at = allocate(&self.words, 1u32, self.span, 0u32, 0u32);
             self.words[(at + ceildiv(self.rows, 32u32) + 4) as usize].store(row);
         }
     }
@@ -289,6 +290,7 @@ struct Destination {
     counts: AtomicWords,
     flags: ComptimeOption<AtomicWords>,
     population: u32,
+    dense_at: u32,
     span: u32,
 }
 
@@ -301,14 +303,20 @@ impl Destination {
             ComptimeOption::None => true,
         };
         if fresh {
-            let first = allocate(&self.counts, 1u32, self.span, self.population);
-            if self.population == 0 || first + 1 < self.population - self.population / 4 {
+            let first = allocate(
+                &self.counts,
+                1u32,
+                self.span,
+                self.population,
+                self.dense_at,
+            );
+            if self.population == 0 || first + 1 < self.dense_at {
                 self.rows.set(first, row);
             }
         }
     }
 
-    fn related(&mut self, index: &IndexInput, row: u32) {
+    fn related(&mut self, index: &IndexInput, row: u32, parents: u32) {
         let count = index.held(row);
         if count > 0 {
             let start = index.first(row);
@@ -320,9 +328,23 @@ impl Destination {
                     }
                 }
                 ComptimeOption::None => {
-                    let first = allocate(&self.counts, count, self.span, self.population);
-                    for item in 0u32..count {
-                        self.rows.set(first + item, index.row(start + item));
+                    let first = allocate(
+                        &self.counts,
+                        count,
+                        self.span,
+                        self.population,
+                        self.dense_at,
+                    );
+                    let base = index.row(start);
+                    let contiguous = parents == 1
+                        && self.population > 0
+                        && index.row(start + count - 1) - base == count - 1;
+                    if contiguous {
+                        self.counts[4].store(base + 1);
+                    } else if self.population == 0 || first + count < self.dense_at {
+                        for item in 0u32..count {
+                            self.rows.set(first + item, index.row(start + item));
+                        }
                     }
                 }
             }
@@ -383,7 +405,7 @@ fn propagate(input: Config<Propagation>, members: Members) {
         };
         #[comptime]
         match &input.links {
-            ComptimeOption::Some(index) => input.output.related(index, row),
+            ComptimeOption::Some(index) => input.output.related(index, row, count),
             ComptimeOption::None =>
             {
                 #[comptime]
@@ -402,9 +424,11 @@ struct Active {
     flags: Option<Buffer>,
     span: u32,
     population: u32,
+    dense_at: u32,
 }
 
 enum Destinations {
+    Local,
     Unique,
     Overlapping,
 }
@@ -418,8 +442,13 @@ impl Active {
         destinations: Destinations,
     ) -> Self {
         let device = &world.device;
+        let dense_at = match (population, &destinations) {
+            (0, _) => 0,
+            (n, Destinations::Local) => n - n / 2,
+            (n, _) => n - n / 4,
+        };
         let flags = match destinations {
-            Destinations::Unique => None,
+            Destinations::Local | Destinations::Unique => None,
             Destinations::Overlapping => {
                 let flags = device.empty(rows.div_ceil(32).max(1));
                 device.clear(&flags);
@@ -427,8 +456,16 @@ impl Active {
             }
         };
         Self {
-            rows: device.empty(rows.max(1).next_multiple_of(span as usize)),
-            counts: Counts::new(device, 1),
+            rows: device.empty(
+                match dense_at {
+                    0 => rows,
+                    _ => dense_at as usize,
+                }
+                .max(1)
+                .next_multiple_of(span as usize),
+            ),
+            counts: Counts::new(device, 2),
+            dense_at,
             flags,
             span,
             population,
@@ -438,6 +475,7 @@ impl Active {
     fn launch(&self) -> DestinationLaunch {
         DestinationLaunch {
             population: self.population,
+            dense_at: self.dense_at,
             rows: self.rows.buffer_arg(),
             counts: self.counts.words.buffer_arg(),
             span: self.span,
@@ -667,8 +705,23 @@ impl Changes {
             }
             *last = Revisions::of(world, &[input.source]);
         }
+        let subject = Subject::Rule(filter.name);
         match ready && !lists.is_empty() {
             false => {
+                record(
+                    world,
+                    subject,
+                    Action::Rebuild,
+                    || {
+                        if ready {
+                            "no usable journal".into()
+                        } else {
+                            "opening or invalidated layout".into()
+                        }
+                    },
+                    world.table(filter.table).rows,
+                    Work::All,
+                );
                 if let Some(sum) = &self.sum {
                     sum.reset(filter, world);
                 }
@@ -691,10 +744,40 @@ impl Changes {
                     _ => rows as u32,
                 };
                 let destinations = match lists.as_slice() {
+                    [path]
+                        if path.owner.is_none()
+                            && path.links.is_empty()
+                            && self.outputs.iter().filter(|c| !c.name.is_empty()).count() == 1 =>
+                    {
+                        Destinations::Local
+                    }
                     [path] if path.owner.is_none() => Destinations::Unique,
                     _ => Destinations::Overlapping,
                 };
                 let active = Active::new(world, rows, span, population, destinations);
+                record(
+                    world,
+                    subject,
+                    match cache {
+                        Some(_) => Action::Difference,
+                        None => Action::Refresh,
+                    },
+                    || {
+                        lists
+                            .iter()
+                            .map(|input| input.source.to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    },
+                    rows,
+                    Work::Rows {
+                        counts: &active.counts.words,
+                        dense_at: match active.dense_at {
+                            0 => usize::MAX,
+                            n => n as usize,
+                        },
+                    },
+                );
                 for input in lists {
                     let updates = self
                         .sum
@@ -709,6 +792,7 @@ impl Changes {
                         rows: active.rows.buffer_arg(),
                         counts: active.counts.words.buffer_arg(),
                         count_word: 0,
+                        dense_at: active.dense_at,
                         population,
                     },
                 ));

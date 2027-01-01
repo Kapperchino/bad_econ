@@ -25,6 +25,7 @@ impl Fold {
         let group = quote!(__query_group);
         let order = match chain.reduction {
             Reduction::Maximum
+            | Reduction::BoundedMaximum(_)
             | Reduction::Ranked {
                 order: Ranking::Top,
                 ..
@@ -310,9 +311,14 @@ impl Fold {
                         update: quote!(if #value { #index = __query_index; __pull = false; }),
                         finish: quote!(let #result = #engine::first(&#group, #index);),
                     },
-                    Reduction::Minimum | Reduction::BoundedMinimum(_) | Reduction::Maximum => {
+                    Reduction::Minimum
+                    | Reduction::BoundedMinimum(_)
+                    | Reduction::BoundedMaximum(_)
+                    | Reduction::Maximum => {
                         let (empty, comparison) = match chain.reduction {
-                            Reduction::Maximum => (quote!(0u32), quote!(>)),
+                            Reduction::Maximum | Reduction::BoundedMaximum(_) => {
+                                (quote!(0u32), quote!(>))
+                            }
                             _ => (quote!(const { u32::MAX }), quote!(<)),
                         };
                         let consider = quote! {
@@ -323,12 +329,14 @@ impl Fold {
                             }
                         };
                         let update = match &chain.reduction {
-                            Reduction::BoundedMinimum(lower) => quote! {
-                                let __bound: u32 = #lower;
-                                if #index == u32::MAX || __bound < #state {
-                                    #consider
+                            Reduction::BoundedMinimum(lower) | Reduction::BoundedMaximum(lower) => {
+                                quote! {
+                                    let __bound: u32 = #lower;
+                                    if #index == u32::MAX || __bound #comparison #state {
+                                        #consider
+                                    }
                                 }
-                            },
+                            }
                             _ => consider,
                         };
                         Self {

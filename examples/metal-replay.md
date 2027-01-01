@@ -4,6 +4,46 @@ Commands use the current [DuckDB workflow](diagnostics.md). For comparisons, set
 
 The Apple M5 Pro has 20 GPU cores and 64 GB of unified system memory. These release runs used Metal, workgroups of 64, one million population groups and 41,666 firm rows. Four warmup days preceded measurements of days 5–24. Most comparisons use two measured trials per build. The window includes both scheduled reviews and full audits on days 10, 20 and 24. All other days ran incremental conservation checks.
 
+## Shared indexes and incremental model rules
+
+The compiler recognizes [derived amounts and eligibility](../crates/core/README.md#following-changes-through-a-model) and [shared ranking queries](../crates/core/README.md#ranking-and-grouping). The engine also tracks changes through required references, reuses clean audit blocks and exposes its decisions in [DuckDB](diagnostics.md#inspect-incremental-work).
+
+### Full economy
+
+All 366 selected GPU library tests and 11 integration cases passed. Saved trajectories matched on each of 12 household days and 30 grouped-firm days. Each timed replay trial read back 246,191,936 bytes and produced the same final state hash as the control.
+
+| Release | Trial 1 mean ms/day | Trial 2 mean ms/day | Median ms/day | Mean ms/day |
+| --- | ---: | ---: | ---: | ---: |
+| Earlier control `356c697b` | 701.403 | 701.182 | 723.326 | 701.292 |
+| Shared indexes and incremental model rules | 702.660 | 702.938 | 724.200 | 702.799 |
+| Repeated control `356c697b` | 700.962 | 700.886 | 723.558 | 700.924 |
+
+The updated build averaged 1.875 ms/day slower than the repeated control (0.27%). It was faster on 14 of the 40 paired days. The fastest updated day took 555.071 ms. Both controls used the same executable. Each replay ran with other builds and tests idle. The shared index improvements below did not produce a speedup for the full economy.
+
+A separate day-11 profile recorded 189 index hits and five rebuilds. Reusing the same index several times counts as several hits. The profile contained no incremental ranking queries. The largest exclusive GPU costs were `deliver_baskets` at 94.763 ms and `find_customers` at 57.694 ms. The full trace took 616.608 ms, including 451.250 ms of single-operation passes, 141.751 ms of shared passes, 0.732 ms of concurrent passes, 2.246 ms of short gaps and 20.629 ms idle. The trace lost no batches.
+
+### Shared ranking
+
+A separate model selected the cheapest eligible bid from 16,384 bids with tied prices. One bid became unavailable each day. A direct `price` key used the shared index. An equivalent `price ^ 0u32` expression used the exhaustive traversal. The benchmark checked both execution plans and verified the winner and score for every consumer after each four-day batch. After two warmup batches the paths alternated order for ten measured batches. These medians include the readback of results.
+
+| Consumers | Scan ms/day | Shared ranking ms/day | Speedup |
+| ---: | ---: | ---: | ---: |
+| 1 | 0.224 | 0.086 | 2.62× |
+| 4,096 | 0.515 | 0.098 | 5.23× |
+
+### Stable order after a key change
+
+The GPU benchmark compared the order returned by the adaptive path with a fresh radix sort of one million required keys across 41,666 possible owners. Every row ID matched. Each median covers ten timed batches of twelve operations with the keys already on the GPU. The measurement excludes key loading and rebuilding the range table.
+
+| Changed keys | Adaptive ms | Full radix ms |
+| ---: | ---: | ---: |
+| 1 | 0.149 | 0.377 |
+| 8 | 0.144 | 0.368 |
+| 9 | 0.393 | 0.369 |
+| 1,000,000 | 0.394 | 0.369 |
+
+After eight changes the adaptive path switches to radix sorting and pays for the preceding key comparison and dispatch selection. The dense cases cost about 7% more on this workload. At 43,330 rows the sparse path was 1.43–1.53× faster, and the dense cases cost about 11% more.
+
 ## Incremental updates and compiler planning
 
 Both builds ran one untimed window and two timed windows in sequence, with other builds and GPU tests idle.

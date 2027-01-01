@@ -1,3 +1,4 @@
+mod dependencies;
 use super::{
     Cadence, ConfigSource, Driver, Gate, Gating, Node, Schedule, StageDeclaration, StageLaunch,
     graph::{Edge, EdgeReason, Graph, StageAccess},
@@ -10,6 +11,7 @@ use crate::{
 };
 use anyhow::{Result, anyhow};
 use bad_econ_compute::system::{AccessScope, Overlap, Settling, Standings, TallyUse};
+use dependencies::Dependencies;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::Write,
@@ -175,6 +177,7 @@ struct PlannedStep<C> {
 }
 
 pub struct CompiledSchedule<C = World> {
+    dependencies: Dependencies,
     stages: Vec<StageDeclaration<C>>,
     steps: Vec<PlannedStep<C>>,
     edges: Vec<Edge>,
@@ -267,7 +270,11 @@ fn same_rows(left: &[SystemInstance], right: &[SystemInstance]) -> bool {
         ([first], [second]) => {
             let a = &first.spec;
             let b = &second.spec;
-            a.form == Form::Rows
+            let derived = |spec: &crate::system::SystemSpec| {
+                spec.tracing.rule().and_then(|rule| rule.derived).is_some()
+            };
+            derived(a) == derived(b)
+                && a.form == Form::Rows
                 && b.form == Form::Rows
                 && a.lanes == Lanes::Single
                 && b.lanes == Lanes::Single
@@ -595,8 +602,10 @@ impl<C> Schedule<C> {
                 })
             })
             .collect::<Result<_>>()?;
+        let dependencies = Dependencies::compile(&steps, &graph);
         let edges = graph.edges;
         Ok(CompiledSchedule {
+            dependencies,
             stages: self.stages,
             steps,
             edges,
@@ -634,43 +643,10 @@ impl<C: Driver> CompiledSchedule<C> {
         context: &mut C,
         columns: &[crate::table::ColumnId],
     ) -> Result<()> {
-        let mut needed = columns.iter().copied().collect::<BTreeSet<_>>();
-        let mut stages = Vec::new();
-        for step in self.steps.iter().rev() {
-            let CompiledStep::Passes(passes) = &step.step else {
-                let access = self.stages[step.stages[0]].node.access();
-                match access.scope {
-                    AccessScope::Everything => needed.clear(),
-                    _ => needed.retain(|column| !access.written().contains(column)),
-                }
-                continue;
-            };
-            let access = StageAccess::of(
-                passes
-                    .iter()
-                    .flat_map(|pass| &pass.systems)
-                    .map(|system| system.spec.as_ref()),
-            );
-            let writes = access.written();
-            let requested = !writes.is_disjoint(&needed);
-            needed.retain(|column| !writes.contains(column));
-            let automatic = matches!(passes.as_slice(), [pass] if pass.configs.is_empty()
-                && (step.reuse.as_ref().is_some_and(|reuse|RuleSnapshot::available(context.world(),&reuse.settings)) || context.world().reusable(&pass.systems)));
-            if requested
-                && automatic
-                && step.cadence == Cadence::Daily
-                && step.gate.is_none()
-                && step.phase.is_none()
-                && access.scope == AccessScope::Listed
-            {
-                needed.extend(access.read().difference(&writes).copied());
-                stages.push(step);
-            }
-        }
-        stages
+        self.dependencies
+            .select(&self.steps, context.world(), columns)
             .into_iter()
-            .rev()
-            .try_for_each(|step| self.run_planned(step, context))
+            .try_for_each(|index| self.run_planned(&self.steps[index], context))
     }
 
     pub fn run(&self, context: &mut C) -> Result<()> {
@@ -685,10 +661,9 @@ impl<C: Driver> CompiledSchedule<C> {
             Scope::Phase,
             || phase.to_string(),
             |context| {
-                self.steps
-                    .iter()
-                    .filter(|planned| planned.phase == Some(phase))
-                    .try_for_each(|planned| self.run_planned(planned, context))
+                self.dependencies
+                    .phase(phase)
+                    .try_for_each(|index| self.run_planned(&self.steps[index], context))
             },
         )
     }
@@ -716,6 +691,21 @@ impl<C: Driver> CompiledSchedule<C> {
         match (planned.cadence.runs_on(context.world().moment.day), gated) {
             (Gating::Run, Gating::Run) => match &planned.reuse {
                 Some(reuse) if reuse.current(context.world()) => {
+                    use crate::world::incremental::{Action, Subject, Work, record};
+                    if let CompiledStep::Passes(passes) = &planned.step {
+                        for system in passes.iter().flat_map(|pass| &pass.systems) {
+                            if let Extent::Rows { table, .. } = system.spec.extent {
+                                record(
+                                    context.world(),
+                                    Subject::Rule(system.spec.name),
+                                    Action::Hit,
+                                    || "unchanged stage".into(),
+                                    context.world().table(table).rows,
+                                    Work::None,
+                                );
+                            }
+                        }
+                    }
                     reuse
                         .skips
                         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);

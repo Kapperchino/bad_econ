@@ -6,6 +6,7 @@ mod day;
 mod day_profile;
 mod growth;
 mod identity;
+pub(crate) mod incremental;
 mod inventory;
 mod launch;
 mod lifecycle;

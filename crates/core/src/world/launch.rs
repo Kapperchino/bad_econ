@@ -1,4 +1,5 @@
 mod derived;
+use super::incremental::{Action, Subject, Work, record};
 use super::{Recorder, World, audit::ClaimMarks, past::Past, store::Supply};
 use crate::{
     fault::{DoubleClaim, FaultId, Faults, FaultsLaunch},
@@ -617,10 +618,21 @@ impl World {
             .as_ref()
             .filter(|rule| configs.is_empty() && rule.available(self));
         let idle = |instance: &&SystemInstance| {
-            derived.is_some_and(|rule| rule.idle(self))
+            let current=derived.is_some_and(|rule| rule.idle(self))
                 || instance.spec.filter.as_ref().is_some_and(|filter| {
                     matches!(FilterPlan::of(filter), FilterPlan::Changed(changes) if changes.idle(filter,self))
-                })
+                });
+            if current && let Extent::Rows { table, .. } = instance.spec.extent {
+                record(
+                    self,
+                    Subject::Rule(instance.spec.name),
+                    Action::Hit,
+                    || "unchanged inputs".into(),
+                    self.table(table).rows,
+                    Work::None,
+                );
+            }
+            current
         };
         let vacant = || {
             instances.iter().all(|system| {

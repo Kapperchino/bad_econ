@@ -11,7 +11,7 @@ mod projection;
 pub(super) use projection::project;
 mod scalar;
 mod shared;
-pub(super) use graph::{Graph, Total};
+pub(super) use graph::{Contributions, Graph, Total};
 pub(super) use scalar::named;
 use std::collections::{BTreeMap, BTreeSet};
 use syn::{

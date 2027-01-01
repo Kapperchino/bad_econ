@@ -19,8 +19,8 @@ mod unit;
 
 pub use access::{
     AccessScope, ColumnId, Domain, Fault, FaultId, FilterTouch, Gathering, Gift, GiftKind, Grasp,
-    IndexId, KeyCount, NumericKey, Reach, Settling, Survey, SurveyKind, TallyId, TallyUse, TieKey,
-    Touch, View,
+    IndexId, KeyCount, NumericKey, RankOrder, Reach, Settling, Survey, SurveyKind, TallyId,
+    TallyUse, TieKey, Touch, View,
 };
 pub use argument::{ArgumentKey, Arguments, BoundArgument, StandIn};
 pub use bad_econ_macros::FrameArg;

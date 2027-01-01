@@ -1,3 +1,4 @@
+mod ranked;
 use crate::{
     rekey::{KeyedRows, KeyedRowsLaunch},
     system,
@@ -9,7 +10,7 @@ use anyhow::Result;
 use bad_econ_compute::{
     Device,
     parallel::{
-        group::{Grouped, GroupedOrder, KeyGroups, key_bits},
+        group::{Grouped, GroupedOrder, KeyGroups, SortRoute, key_bits},
         search::{SortedProbe, SortedProbeExpand, partition_point},
     },
     storage::tiles::Words,
@@ -17,6 +18,7 @@ use bad_econ_compute::{
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
+pub use ranked::{Highest, Lowest, Nonzero, Unfiltered};
 use std::marker::PhantomData;
 
 pub use bad_econ_compute::system::IndexId;
@@ -102,11 +104,28 @@ struct Digit {
     pass: RangePass,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Retained {
+    None,
+    Ranked(usize),
+    Required(usize),
+}
+
+impl Retained {
+    pub(crate) fn rows(self) -> Option<usize> {
+        match self {
+            Self::None => None,
+            Self::Ranked(n) | Self::Required(n) => Some(n),
+        }
+    }
+}
+
 pub struct IndexStore {
     pub(crate) order: CubeTensor,
     pub(crate) ranges: CubeTensor,
     pub(crate) place: OrderPlace,
     pub(crate) domain: usize,
+    pub(crate) retained: Retained,
 }
 
 impl IndexStore {
@@ -114,13 +133,43 @@ impl IndexStore {
         match id.domain {
             Domain::Rows(target) | Domain::Links(target) => world.table(target).rows.max(1),
             Domain::Codes(codes) => codes as usize,
-            Domain::Unbounded | Domain::Ordered { .. } => 1,
+            Domain::Unbounded | Domain::Ordered { .. } | Domain::Ranked { .. } => 1,
         }
     }
 
     pub fn build(device: &Device, table: &TableStore, id: IndexId, world: &World) -> Self {
+        Self::refresh(device, table, id, world, None)
+    }
+
+    pub(crate) fn refresh(
+        device: &Device,
+        table: &TableStore,
+        id: IndexId,
+        world: &World,
+        prior: Option<Self>,
+    ) -> Self {
+        match id.domain {
+            Domain::Ranked { order, limit, gate } => ranked::Selection {
+                column: id.column,
+                order,
+                limit,
+                gate,
+            }
+            .build(device, table, prior),
+            _ => Self::sort(device, table, id, world, prior),
+        }
+    }
+
+    fn sort(
+        device: &Device,
+        table: &TableStore,
+        id: IndexId,
+        world: &World,
+        prior: Option<Self>,
+    ) -> Self {
         let domain = Self::domain(id, world);
         let bits = match id.domain {
+            Domain::Ranked { .. } => unreachable!(),
             Domain::Unbounded | Domain::Ordered { .. } => u32::BITS,
             Domain::Rows(_) | Domain::Links(_) | Domain::Codes(_) => key_bits(domain),
         };
@@ -142,7 +191,17 @@ impl IndexStore {
                 }
             });
         };
+        let retained = match id.domain {
+            Domain::Rows(_) | Domain::Codes(_)
+                if groups.route(bits) == SortRoute::Groups
+                    && items.div_ceil(device.workgroup() as usize) <= u16::MAX as usize =>
+            {
+                Retained::Required(items)
+            }
+            _ => Retained::None,
+        };
         let sorted = match id.domain {
+            Domain::Ranked { .. } => unreachable!(),
             Domain::Unbounded | Domain::Ordered { .. } => {
                 let (key, tie) = match id.domain {
                     Domain::Ordered { key, tie } => (key, tie),
@@ -176,13 +235,33 @@ impl IndexStore {
             }
             Domain::Rows(_) | Domain::Links(_) | Domain::Codes(_) => {
                 launch(id.column, RangePass::Keys, 0);
-                let sorted = groups.sort(device, bits);
+                let sorted = match prior {
+                    Some(old)
+                        if old.retained == Retained::Required(items)
+                            && old.retained == retained
+                            && old.domain == domain =>
+                    {
+                        let choices = groups.repair_required(device, bits, &old.order);
+                        use crate::world::incremental::{Action, Subject, Work, record};
+                        record(
+                            world,
+                            Subject::Index(id),
+                            Action::Reorder,
+                            || "changed keys".into(),
+                            items,
+                            Work::Order(&choices),
+                        );
+                        groups.order(bits)
+                    }
+                    _ => groups.sort(device, bits),
+                };
                 launch(id.column, RangePass::Ranges, sorted.region);
                 sorted
             }
         };
         Self {
             order: groups.buffer,
+            retained,
             ranges,
             place: sorted.into(),
             domain,
@@ -191,7 +270,10 @@ impl IndexStore {
 
     pub fn read(&self, device: &Device) -> Result<Vec<Vec<u32>>> {
         let order = device.read(&self.order)?;
-        let ranges = device.read(&self.ranges)?;
+        let ranges = match self.retained {
+            Retained::Ranked(_) => vec![0, order[self.place.total as usize]],
+            _ => device.read(&self.ranges)?,
+        };
         let first = self.place.first as usize;
         Ok((0..self.domain)
             .map(|key| {

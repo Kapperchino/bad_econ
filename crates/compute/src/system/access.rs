@@ -30,7 +30,18 @@ pub struct TieKey {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum RankOrder {
+    Lowest,
+    Highest,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Domain {
+    Ranked {
+        order: RankOrder,
+        limit: u32,
+        gate: Option<ColumnId>,
+    },
     Ordered {
         key: NumericKey,
         tie: Option<TieKey>,
@@ -51,6 +62,7 @@ impl IndexId {
     pub fn columns(&self) -> impl Iterator<Item = ColumnId> {
         let tie = match self.domain {
             Domain::Ordered { tie, .. } => tie.map(|t| t.column),
+            Domain::Ranked { gate, .. } => gate,
             _ => None,
         };
         std::iter::once(self.column).chain(tie)

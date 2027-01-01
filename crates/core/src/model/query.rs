@@ -184,6 +184,10 @@ impl Ranking {
         }
     }
 
+    pub(crate) fn entry(&self, slot: u32) -> Match {
+        self.rows.at(slot)
+    }
+
     pub fn check_capacity(&self, group: &Group, faults: &mut Faults) {
         let limit = comptime!(self.rows.count as u32);
         faults.raise(

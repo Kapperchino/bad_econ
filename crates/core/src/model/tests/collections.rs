@@ -182,3 +182,128 @@ fn sorting_past_capacity_rewinds_on_gpu() -> Result<()> {
     assert_eq!(world.entities::<Board>()?, [Board::default()]);
     Ok(())
 }
+
+#[model]
+mod tenders {
+    pub struct Bid {
+        pub price: u32,
+        pub supply: u32,
+        pub fee: u32,
+    }
+
+    #[derive(Default)]
+    pub struct Market {
+        pub first: u32,
+        pub second: u32,
+        pub third: u32,
+        pub high: u32,
+        pub low: u32,
+        pub adjusted: u32,
+        pub masked: u32,
+    }
+
+    impl Bid {
+        fn revise(&mut self) {
+            if self.day() == 1 && self.index() == 1024 {
+                self.price = 0u32;
+            }
+            if self.day() == 2 && self.index() == 0 {
+                self.supply = 0u32;
+            }
+            if self.day() == 3 && self.index() > 0 {
+                self.supply = 0u32;
+            }
+            if self.day() == 4 && self.index() == 35 {
+                self.supply = 1u32;
+                self.price = u32::MAX;
+            }
+        }
+    }
+
+    impl Market {
+        fn choose(&mut self, bids: &[Bid]) {
+            let best = bids
+                .iter()
+                .filter(|b| b.supply > 0)
+                .bottom_k_by(|b| b.price, 3);
+            let high = bids.iter().filter(|b| b.supply > 0).max_by_key(|b| b.price);
+            let low = bids.iter().filter(|b| b.supply > 0).min_by_key(|b| b.price);
+            let adjusted = bids
+                .iter()
+                .min_by_key(|b| (b.price & 65535u32) + ((b.fee * b.fee + b.supply) & 255u32));
+            let masked = bids
+                .iter()
+                .max_by_key(|b| b.fee & ((b.fee * b.fee + b.supply) | 3u32));
+            self.masked = masked.index;
+            self.first = best.at(0).index;
+            self.second = best.at(1).index;
+            self.third = best.at(2).index;
+            self.high = high.index;
+            self.low = low.index;
+            self.adjusted = adjusted.key;
+        }
+    }
+}
+
+#[test]
+fn ranked_candidates_repair_ties_membership_and_empty_queries_on_gpu() -> Result<()> {
+    use tenders::{Bid, Market};
+    let mut builder = tenders::builder();
+    builder
+        .create(2051, |i| Bid {
+            price: i as u32,
+            supply: 1,
+            fee: i as u32 & 3,
+        })
+        .create(7, |_| Market::default());
+    let mut world = builder.open(11)?;
+    let missing = u32::MAX;
+    let cases = [
+        [0, 1, 2, 2050, 1],
+        [0, 1024, 1, 2050, 1],
+        [1024, 1, 2, 2050, 0],
+        [missing, missing, missing, missing, 0],
+        [35, missing, missing, 35, 0],
+    ];
+    let opening = world.checkpoint()?;
+    for (day, expected) in cases.into_iter().enumerate() {
+        if day == 1 {
+            let profile =
+                crate::world::DayProfile::of(&mut world, |world| world.advance().map(|_| ()))?;
+            let report = serde_json::to_value(profile.submissions(&world.device))?;
+            let actions = report["incremental"].as_array().unwrap();
+            assert_eq!(
+                actions.iter().filter(|a| a["action"] == "repair").count(),
+                2,
+                "{actions:?}"
+            );
+        } else {
+            world.advance()?;
+        }
+        for market in world.entities::<Market>()? {
+            assert_eq!(
+                [
+                    market.first,
+                    market.second,
+                    market.third,
+                    market.high,
+                    market.adjusted
+                ],
+                expected
+            );
+            assert_eq!(market.first, market.low);
+            assert_eq!(market.masked, 3);
+        }
+    }
+    let plan = world.execution_plan()?;
+    assert!(
+        plan.contains("incremental ranking for best")
+            && plan.contains("inferred score bound for adjusted")
+            && plan.contains("inferred score bound for masked"),
+        "{plan}"
+    );
+    world.restore(&opening)?;
+    world.run(3)?;
+    assert_eq!(world.entities::<Market>()?[0].first, 1024);
+    Ok(())
+}

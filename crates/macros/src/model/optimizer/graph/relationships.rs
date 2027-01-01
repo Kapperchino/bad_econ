@@ -1,4 +1,4 @@
-use super::{Column, Scalar, Schema, member, population, slice};
+use super::{Column, Schema, member, population, slice};
 use crate::model::ir::Relation;
 use std::collections::BTreeMap;
 use syn::{
@@ -34,6 +34,17 @@ pub(super) fn infer(schema: &Schema, owner: &Ident, method: &mut ImplItemFn) {
     }
 }
 
+fn clauses<'a>(expr: &'a Expr, terms: &mut Vec<&'a Expr>) {
+    match expr {
+        Expr::Paren(group) => clauses(&group.expr, terms),
+        Expr::Binary(and) if matches!(and.op, BinOp::And(_)) => {
+            clauses(&and.left, terms);
+            clauses(&and.right, terms);
+        }
+        term => terms.push(term),
+    }
+}
+
 impl Relationships<'_> {
     fn index(&self, expr: &Expr) -> Option<Expr> {
         let Expr::MethodCall(filter) = expr else {
@@ -58,21 +69,24 @@ impl Relationships<'_> {
             None?
         };
         let row = &row.ident;
-        let (link, flag) = match &*guard.body {
-            Expr::Binary(and) if matches!(and.op, BinOp::And(_)) => {
-                let terms = [(&and.left, &and.right), (&and.right, &and.left)];
-                terms.into_iter().find_map(|(eq, gate)| {
-                    let field = member(gate, row)?;
-                    (self.schema.scalar(&Column::new(table, &field)) == Some(Scalar::Bool))
-                        .then_some(())?;
-                    Some((member(Relation::key(eq)?, row)?, Some(field)))
-                })?
-            }
-            value => (member(Relation::key(value)?, row)?, None),
-        };
+        let mut terms = Vec::new();
+        clauses(&guard.body, &mut terms);
+        let at = terms
+            .iter()
+            .position(|term| Relation::key(term).is_some())?;
+        let link = member(Relation::key(terms.remove(at))?, row)?;
         (self.schema.links.get(&Column::new(table, &link)) == Some(self.owner)).then_some(())?;
-        Some(match flag {
-            Some(flag) => parse_quote!(#list.related(|#row| #row.#link).filter(|#row| #row.#flag)),
+        terms
+            .iter()
+            .try_for_each(|term| super::contributions::local(self.schema, table, row, term))?;
+        let predicate = terms
+            .into_iter()
+            .cloned()
+            .reduce(|a, b| parse_quote!((#a) && (#b)));
+        Some(match predicate {
+            Some(predicate) => {
+                parse_quote!(#list.related(|#row| #row.#link).filter(|#row| #predicate))
+            }
             None => parse_quote!(#list.related(|#row| #row.#link)),
         })
     }

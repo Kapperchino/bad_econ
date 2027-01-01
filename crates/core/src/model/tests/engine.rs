@@ -2334,3 +2334,118 @@ fn bounded_scores_skip_losing_ties_and_slot_edits_preserve_other_fields_on_gpu()
     }
     Ok(())
 }
+
+#[model]
+mod consumption {
+    pub struct Tariff {
+        pub price: u32,
+    }
+    pub struct Customer {
+        pub district: Ref<District>,
+        pub tariff: Ref<Tariff>,
+        pub quantity: u32,
+        pub cancelled: bool,
+    }
+    #[derive(Default)]
+    pub struct District {
+        pub demand: u64,
+        pub eligible: u32,
+        pub bill: u64,
+    }
+
+    impl Tariff {
+        fn raise(&mut self) {
+            if self.day() == 1 && self.index() == 0 {
+                self.price += 3;
+            }
+        }
+    }
+
+    impl Customer {
+        fn consume(&mut self) {
+            if self.day() == 1 && self.index() == 0 {
+                self.quantity += 1;
+            }
+            if self.day() == 2 && self.index() == 1 {
+                self.quantity = 7;
+                self.district = Ref::<District>::new(1);
+                self.tariff = Ref::<Tariff>::new(0);
+            }
+            if self.day() == 3 && self.index() == 0 {
+                self.cancelled = true;
+            }
+        }
+    }
+
+    impl District {
+        fn enroll(&mut self) {
+            if self.day() == 4 && self.index() == 1 {
+                self.spawn(Customer {
+                    district: Ref::<District>::new(1),
+                    tariff: Ref::<Tariff>::new(0),
+                    quantity: 4,
+                    cancelled: false,
+                });
+            }
+        }
+        fn measure(&mut self, customers: &[Customer]) {
+            self.demand = customers
+                .iter()
+                .filter(|c| c.district.row() == self.index() && c.quantity >= 3 && !c.cancelled)
+                .map(|c| c.quantity as u64 * 2u64)
+                .sum::<u64>();
+        }
+        fn count(&mut self, customers: &[Customer]) {
+            self.eligible = customers
+                .related(|c| c.district)
+                .filter(|c| c.quantity >= 3 && !c.cancelled)
+                .count();
+        }
+        fn total(&mut self, customers: &[Customer], tariffs: &[Tariff]) {
+            self.bill = customers
+                .related(|c| c.district)
+                .join(tariffs.iter(), |c| c.tariff)
+                .map(|(c, t)| c.quantity as u64 * t.price as u64)
+                .sum::<u64>();
+        }
+    }
+}
+
+#[test]
+fn computed_contributions_follow_predicates_and_joined_edits_on_gpu() -> Result<()> {
+    use consumption::{Customer, District, Tariff};
+    let mut game = consumption::builder();
+    game.create(2, |_| Tariff { price: 2 })
+        .create(1024, |i| Customer {
+            district: (i / 512) as u32,
+            tariff: (i % 2) as u32,
+            quantity: 2,
+            cancelled: false,
+        })
+        .create(2, |_| District::default());
+    let mut world = game.open(11)?;
+    let districts = projection!(District, |demand, eligible, bill| (demand, eligible, bill));
+    world.advance()?;
+    assert_eq!(districts.read(&world)?, [(0, 0, 2048); 2]);
+    let start = world.checkpoint()?;
+    world.advance()?;
+    assert_eq!(districts.read(&world)?, [(6, 1, 3589), (0, 0, 3584)]);
+    world.advance()?;
+    assert_eq!(districts.read(&world)?, [(6, 1, 3585), (14, 1, 3619)]);
+    world.advance()?;
+    let expected = [(0, 0, 3585), (14, 1, 3619)];
+    assert_eq!(districts.read(&world)?, expected);
+    let plan = world.execution_plan()?;
+    assert!(
+        plan.contains("linked Tariff::price")
+            && plan.matches("update totals by difference").count() >= 2
+            && plan.contains("update counts by difference"),
+        "{plan}"
+    );
+    world.run(2)?;
+    assert_eq!(districts.read(&world)?, [(0, 0, 3585), (22, 2, 3639)]);
+    world.restore(&start)?;
+    world.run(3)?;
+    assert_eq!(districts.read(&world)?, expected);
+    Ok(())
+}

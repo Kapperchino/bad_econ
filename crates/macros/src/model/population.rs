@@ -121,6 +121,13 @@ pub(super) enum Input {
         column: Ident,
         tie: Option<Ident>,
     },
+    Ranked {
+        entity: Ident,
+        column: Ident,
+        order: Ident,
+        gate: Option<Ident>,
+        limit: u32,
+    },
     Vector {
         entity: Ident,
         ty: Ident,
@@ -164,6 +171,23 @@ impl Input {
                 column,
                 tie: Some(tie),
             } => format_ident!("__paired_{}_{column}_{tie}", snake(entity)),
+            Self::Ranked {
+                entity,
+                column,
+                order,
+                gate,
+                limit,
+            } => {
+                let gate = gate
+                    .as_ref()
+                    .map(|g| format!("with_{g}"))
+                    .unwrap_or_else(|| "all".into());
+                format_ident!(
+                    "__ranking_{}_{column}_{}_{gate}_{limit}",
+                    snake(entity),
+                    snake(order)
+                )
+            }
             Self::Vector { slot, .. } => format_ident!("__space_{slot}"),
             Self::Selectivity => format_ident!("__selectivity"),
             Self::QueryGroup => format_ident!("__query_group"),
@@ -200,6 +224,22 @@ impl Input {
                     None => quote!(#module::#column),
                 };
                 quote!(#binding: ::bad_econ_core::index::SortedBy<#key>)
+            }
+            Self::Ranked {
+                entity,
+                column,
+                order,
+                gate,
+                limit,
+            } => {
+                let module = snake(entity);
+                let api = quote!(::bad_econ_core::index);
+                let gate = match gate {
+                    Some(name) => quote!(#api::Nonzero<#module::#name>),
+                    None => quote!(#api::Unfiltered),
+                };
+                let k = *limit as usize;
+                quote!(#binding: #api::SortedBy<#api::#order<#module::#column,#gate,#k>>)
             }
             Self::Vector {
                 entity,

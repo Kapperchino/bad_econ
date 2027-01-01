@@ -34,6 +34,7 @@ const LISTED: usize = 12;
 
 #[derive(Clone, Debug)]
 pub struct DayProfile {
+    incremental: Vec<super::incremental::Decision>,
     pub sources: Vec<bad_econ_compute::system::RuleSource>,
     pub trace: Trace,
     pub whole: Span,
@@ -75,8 +76,11 @@ fn section<T: fmt::Display>(
 impl DayProfile {
     pub fn of<C: Driver>(context: &mut C, work: impl FnOnce(&mut C) -> Result<()>) -> Result<Self> {
         let device = context.world().device.clone();
+        let capture = super::incremental::Capture::begin();
         let (outcome, trace) = Trace::of(&device, || work(context))?;
-        outcome.map(|()| Self {
+        outcome?;
+        Ok(Self {
+            incremental: capture.finish(&device)?,
             sources: context.world().sources(),
             claims: context.world().plans.claims.peak(),
             ..Self::new(trace)
@@ -97,6 +101,7 @@ impl DayProfile {
         let activity = Activity::of(&trace);
         let launched = Launched::all(&trace);
         Self {
+            incremental: Vec::new(),
             claims: None,
             sources: Vec::new(),
             whole,

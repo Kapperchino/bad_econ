@@ -7,6 +7,7 @@ mod lazy;
 pub(super) use helpers::{helpers, infer, methods};
 mod ordered;
 mod packing;
+mod ranking;
 mod reduction;
 mod scan;
 mod stages;
@@ -1009,7 +1010,16 @@ impl Compiler<'_> {
         let mut pending = Vec::new();
         let mut tail = Vec::new();
         for (at, step) in steps.into_iter().enumerate() {
-            if !step.compatible(&pending) {
+            let separate = match &step {
+                Step::Query { query, .. } if !pending.is_empty() => {
+                    ranking::index(&self.sources, query).is_some()
+                        || pending
+                            .first()
+                            .is_some_and(|q| ranking::index(&self.sources, q).is_some())
+                }
+                _ => false,
+            };
+            if separate || !step.compatible(&pending) {
                 self.flush(&mut pending, plan, &mut result)?;
             }
             match step {
@@ -1089,7 +1099,18 @@ impl Compiler<'_> {
                     });
                 }
             }
-            let read = self.sources.read(&first.chain.source, self.inputs, "range");
+            let mut read = self.sources.read(&first.chain.source, self.inputs, "range");
+            if pending.len() == 1
+                && let Some(input) = ranking::index(&self.sources, first)
+                && let Some(index) = ranking::binding(self.inputs, input)
+            {
+                read.count = parse_quote!(#index.count());
+                read.index = parse_quote!(#index.position(__query_pos));
+                self.sources
+                    .spaces
+                    .decisions
+                    .push(format!("incremental ranking for {}", first.result));
+            }
             if matches!(plan, Plan::Cooperative) && !read.present.is_empty() {
                 self.schedule = Schedule::Whole;
             }
@@ -1108,6 +1129,15 @@ impl Compiler<'_> {
                     .spaces
                     .decisions
                     .push(format!("expanded {count} entries for {}", first.result));
+            }
+            for query in pending.iter_mut() {
+                if let Some(bounded) = ranking::bound(&self.sources, query) {
+                    self.sources
+                        .spaces
+                        .decisions
+                        .push(format!("inferred score bound for {}", query.result));
+                    query.chain.reduction = bounded;
+                }
             }
             let scan = Scan::compile(pending, self.inputs, &self.sources, sample)?;
             let first = &pending[0];

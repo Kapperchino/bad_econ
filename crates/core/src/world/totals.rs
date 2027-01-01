@@ -1,4 +1,7 @@
-use super::{Revisions, TableStore, World};
+use super::{
+    Revisions, TableStore, World,
+    incremental::{Action, Subject, Work, record},
+};
 use crate::{
     fault::{ArithmeticOverflow, FaultId, Faults, FaultsLaunch},
     filter::Log,
@@ -48,50 +51,50 @@ fn sum_column(input: Config<ColumnSumInput>, members: Members) {
     let mut partial = input.partial;
     let outer = members.group / input.groups;
     let block = members.group % input.groups;
-    let mut row = block * members.width + members.unit;
-    let mut tree = TickTree::new(zero(), &members);
-    let mut total = zero();
     #[comptime]
-    match &input.previous {
+    let refresh = match &input.previous {
         ComptimeOption::Some(previous) => {
-            if previous.dirty.get(block) == 0 {
-                row = input.rows;
-                if members.unit == 0 && outer < comptime!(input.span.outer) {
-                    total = previous
-                        .partial
-                        .amount(members.group * comptime!(TICK_WORDS as u32));
-                }
+            let dirty = previous.dirty.get(block) != 0;
+            if !dirty && members.unit == 0 && outer < comptime!(input.span.outer) {
+                let at = members.group * comptime!(TICK_WORDS as u32);
+                partial.set_amount(input.target + at, previous.partial.amount(at));
             }
+            dirty
         }
-        ComptimeOption::None => (),
-    }
-    while outer < comptime!(input.span.outer) && row < input.rows {
-        for inner in 0..comptime!(input.span.inner) {
-            let key = outer * comptime!(input.span.inner) + inner;
-            let at = cell_word(input.span, input.base, input.stride, row, key);
-            let value = match comptime!(input.span.words) {
-                1 => ticks(input.table.get(at), 0),
-                _ => input.table.amount(at),
-            };
-            let sum = plus(total, value);
-            tree.faults.insert(sum.faults);
-            total = sum.value;
+        ComptimeOption::None => true.runtime(),
+    };
+    if refresh {
+        let mut row = block * members.width + members.unit;
+        let mut tree = TickTree::new(zero(), &members);
+        let mut total = zero();
+        while outer < comptime!(input.span.outer) && row < input.rows {
+            for inner in 0..comptime!(input.span.inner) {
+                let key = outer * comptime!(input.span.inner) + inner;
+                let at = cell_word(input.span, input.base, input.stride, row, key);
+                let value = match comptime!(input.span.words) {
+                    1 => ticks(input.table.get(at), 0),
+                    _ => input.table.amount(at),
+                };
+                let sum = plus(total, value);
+                tree.faults.insert(sum.faults);
+                total = sum.value;
+            }
+            let stride = input.groups * members.width;
+            row += min(stride, input.rows - row);
         }
-        let stride = input.groups * members.width;
-        row += min(stride, input.rows - row);
-    }
-    tree.values[members.unit as usize] = total;
-    WorkgroupTree::reduce::<TickTree>(&mut tree, &members);
-    if members.unit == 0 && outer < comptime!(input.span.outer) {
-        let mut faults = input.faults;
-        faults.raise(
-            comptime!(FaultId::of::<ArithmeticOverflow>()),
-            !tree.faults.is_empty(),
-        );
-        partial.set_amount(
-            input.target + members.group * comptime!(TICK_WORDS as u32),
-            tree.values[0],
-        );
+        tree.values[members.unit as usize] = total;
+        WorkgroupTree::reduce::<TickTree>(&mut tree, &members);
+        if members.unit == 0 && outer < comptime!(input.span.outer) {
+            let mut faults = input.faults;
+            faults.raise(
+                comptime!(FaultId::of::<ArithmeticOverflow>()),
+                !tree.faults.is_empty(),
+            );
+            partial.set_amount(
+                input.target + members.group * comptime!(TICK_WORDS as u32),
+                tree.values[0],
+            );
+        }
     }
 }
 
@@ -145,6 +148,7 @@ fn audit(column: ColumnId) -> Journal {
 }
 
 struct ColumnTotals {
+    blocks: usize,
     log: Option<Arc<Log>>,
     version: Revisions,
     words: CubeTensor,
@@ -177,6 +181,14 @@ impl ColumnTotals {
                     let log = total.log.as_ref()?;
                     (log.rows == table.rows && table.derived.retained(id, log)).then_some(())?;
                     let dirty = log.dirty(blocks as u32)?;
+                    record(
+                        world,
+                        Subject::Audit(span.column),
+                        Action::Audit,
+                        || "dirty blocks".into(),
+                        blocks,
+                        Work::Blocks(dirty),
+                    );
                     Some(PreviousLaunch {
                         dirty: dirty.buffer_arg(),
                         partial: total.words.buffer_arg(),
@@ -188,6 +200,16 @@ impl ColumnTotals {
             }
             _ => (None, None),
         };
+        if previous.is_none() {
+            record(
+                world,
+                Subject::Audit(span.column),
+                Action::Audit,
+                || "full reduction".into(),
+                blocks,
+                Work::All,
+            );
+        }
         let levels = std::iter::successors(Some(blocks), |&blocks| {
             (blocks > 1).then(|| blocks.div_ceil(width))
         })
@@ -233,6 +255,7 @@ impl ColumnTotals {
             target
         });
         Self {
+            blocks: levels[0],
             log,
             version: Revisions::of(world, &[span.column]),
             words,
@@ -311,6 +334,16 @@ impl World {
             let known = last.filter(|total| {
                 self.tables.partition(column).is_none() && total.version.matches(self, &[column])
             });
+            if let Some(total) = known {
+                record(
+                    self,
+                    Subject::Audit(column),
+                    Action::Hit,
+                    || "audit column".into(),
+                    total.blocks,
+                    Work::None,
+                );
+            }
             known.cloned().unwrap_or_else(|| {
                 Arc::new(self.column_totals(column, Tracking::Batch(last.map(Arc::as_ref))))
             })

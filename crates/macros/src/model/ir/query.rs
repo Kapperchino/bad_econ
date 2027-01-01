@@ -205,7 +205,9 @@ impl Query {
             .map(|expr| Filter::analyze(expr, &mut reads))
             .collect::<Result<Vec<_>>>()?;
         let mut body_cost = match &chain.reduction {
-            Reduction::BoundedMinimum(lower) => reads.inspect(lower)?,
+            Reduction::BoundedMinimum(lower) | Reduction::BoundedMaximum(lower) => {
+                reads.inspect(lower)?
+            }
             _ => 0usize,
         };
         for adapter in &chain.adapters {
@@ -261,6 +263,7 @@ impl Query {
                 | Reduction::Sum
                 | Reduction::Minimum
                 | Reduction::BoundedMinimum(_)
+                | Reduction::BoundedMaximum(_)
                 | Reduction::Maximum,
                 _,
             ) => 2,

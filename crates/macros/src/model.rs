@@ -50,6 +50,7 @@ struct Model {
     imports: query::Imports,
     changes: changes::Changes,
     graph: optimizer::Graph,
+    contributions: optimizer::Contributions,
     layout: optimizer::Layout,
     keys: materialize::Keys,
     quantities: BTreeSet<Ident>,
@@ -279,6 +280,7 @@ impl Model {
             }
         });
         let mut host = storage.clone();
+        self.contributions.include(&mut storage);
         let queues = queue::Queue::expand(&mut storage)?;
         for field in &mut host.fields {
             field.attrs.retain(|attr| attr.path().is_ident("doc"));
@@ -485,8 +487,10 @@ fn inline(arguments: TokenStream, module: ItemMod) -> Result<TokenStream> {
             query::infer(&mut items)?;
             model.changes = changes::Changes::collect(&mut items)?;
             model.keys = materialize::Keys::collect(&mut items)?;
+            model.contributions = optimizer::Contributions::expand(&mut items);
             model.analysis_types = ir::flow::Types::of(&items);
             model.graph = optimizer::Graph::compile(&mut items, &mut model.layout)?;
+            model.contributions.hide(&mut items);
             let (methods, declarations): (Vec<_>, Vec<_>) = items
                 .iter()
                 .cloned()

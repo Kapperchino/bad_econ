@@ -312,6 +312,10 @@ For an entire population, use `let by_price = offers.iter().sort_by_key(|o| o.pr
 - Use `.distinct_by(|p| p.team.row(), TEAMS)` for the first row of each key. `result.at(team)` is that team's match and `result.count()` counts occupied keys. Keys must fit in `0..TEAMS`.
 - Use `.partition(|p| p.ready).count()` to count both sets at once. `totals.at(0)` counts false and `totals.at(1)` counts true. Partition and `group_by` both support `find`, `any`, `all`, `min_by`, `max_by`, `count` and mapped `sum::<u64>()`. Empty groups give false for `any`, true for `all` and an absent match for `find`.
 
+A global search such as `bids.iter().filter(|b| b.supply > 0).min_by_key(|b| b.price)` can share the best bids across all consumers. The [ranking pass](../macros/src/model/query/ranking.rs) recognizes a direct `u32` key in another population, optionally filtered by a boolean field or a nonzero `u32` field. It supports minima, maxima and the best or worst one to eight rows. A larger compatible selection already bound in a method can answer a smaller one. The GPU retains the winners of each block. A change to price or eligibility triggers a key check and repairs affected blocks. A change to an unrelated field preserves the index.
+
+For computed scores the compiler can sometimes prove that an inexpensive part of the calculation rules out a candidate. For instance, `(b.price & 65535u32) + (penalty & 255u32)` cannot overflow a word. When both terms are supported row expressions, the first can bound the minimum from below. A possible overflow prevents that rewrite. Use `world.execution_plan()?` to check for `incremental ranking` and `inferred score bound`.
+
 ### Combining inputs
 
 Use `let pairs = orders.iter().join_by(offers.iter(), |o| o.item, |s| s.item);` for a many-to-many equality join. The right key is a single `u32` column. The engine indexes that column, finds each left key by binary search and streams matching right rows in original order. Duplicate keys produce every matching pair, and missing keys produce none. For example, `pairs.filter(|(o, s)| s.price <= o.limit).count()` counts affordable pairs. Left filters run before the lookup. A mutable cursor remembers both the left row and the next matching right row. Calling `next()` twice can return the same left index when two right rows match.
@@ -508,7 +512,7 @@ Declare a `#[settings]` struct in the model. Add it as a method parameter wherev
 
 ## Derived values and game views
 
-The compiler recognizes daily assignments with a read-only calculation and disjoint input and output fields. It can reuse a previously computed field in later expressions across unrelated assignments, until a dependency or that field changes. The scheduler can fuse a producer with its row-local consumers and track the combined inputs and outputs. The compiler follows dependencies through pure helpers, immutable locals and multiple assignments. Within an inline model it can follow a read-only method through scalar arguments, conditional results and calls to local functions. An unsigned bound established inside one branch applies only there. Shadowing a local starts a new binding. The scheduler can skip the dispatch while all input columns, output columns and population sizes remain current. This includes simple immutable reductions. A write invalidates the column revision. For subscribed named writers the GPU compares the old and new words and omits unchanged values from the row list. For inferred updates with at least three quarters of the rows active, the GPU visits all rows directly. Explicit change handlers still visit only the selected rows.
+The compiler recognizes daily assignments with a read-only calculation and disjoint input and output fields. It can reuse a previously computed field in later expressions across unrelated assignments, until a dependency or that field changes. The scheduler can fuse a producer with its row-local consumers and track the combined inputs and outputs. The compiler follows dependencies through pure helpers, immutable locals and multiple assignments. Within an inline model it can follow a read-only method through scalar arguments, conditional results and calls to local functions. An unsigned bound established inside one branch applies only there. Shadowing a local starts a new binding. The scheduler can skip the dispatch while all input columns, output columns and population sizes remain current. This includes simple immutable reductions. A write invalidates the column revision. For subscribed named writers the GPU compares the old and new words and omits unchanged values from the row list. For an eligible inferred update with a single local change path and one output, the GPU switches to direct traversal when half the rows are active. Other eligible updates switch at three quarters. Explicit change handlers always visit only the selected rows. A single changed parent whose dependents occupy consecutive rows can select the whole range by its first row and count.
 
 A rule can reuse settings supplied with `parameters` until the next `world.tune(...)`. A closure supplied with `world.supply` is evaluated dynamically. A per-play override runs with its own settings. Stateful updates, random draws and elapsed time keep their normal schedule. The compiler can lift a leading expensive immutable calculation or a multi-field eligibility test into an internal derived column. The body still runs each turn for every eligible row. Restore, rollback and population changes invalidate affected cached data.
 
@@ -550,6 +554,28 @@ The compiler sees that `Home::town` is a required reference to `Town`. It can lo
 When a daily rule writes a field conditionally, the compiler follows that field through eligible assignments. It records the affected row numbers on the GPU, follows required references in reverse and combines overlapping changes. In this example both town rules use one subtotal. The compiler can reuse a field that already stores the result or introduce an internal column when sharing a calculation saves enough work. A conflicting write ends that reuse.
 
 A direct `sum::<u64>()` of an unsigned or boolean field or a `count()` grouped by a required reference can use incremental updates. An optional boolean filter gives excluded members zero weight. When a member moves, the engine subtracts the previous contribution from the former group and adds the current contribution to the new one. This works even when the amount and filter change on the same day.
+
+The [customer example](src/model/tests/engine.rs) uses a compound predicate and a calculated amount. A second method joins customers to their current tariff.
+
+```rust,ignore
+impl District {
+    fn measure(&mut self, customers: &[Customer]) {
+        self.demand = customers.iter()
+            .filter(|c| c.district.row() == self.index() && c.quantity >= 3 && !c.cancelled)
+            .map(|c| c.quantity as u64 * 2u64)
+            .sum::<u64>();
+    }
+
+    fn total(&mut self, customers: &[Customer], tariffs: &[Tariff]) {
+        self.bill = customers.related(|c| c.district)
+            .join(tariffs.iter(), |c| c.tariff)
+            .map(|(c, t)| c.quantity as u64 * t.price as u64)
+            .sum::<u64>();
+    }
+}
+```
+
+Here both `district` and `tariff` are required references. The compiler creates internal fields for eligibility and amounts. Builders and spawn expressions still use the declared fields. A new tariff price invalidates the amounts of customers on that tariff. Moving a customer transfers the previous and new amounts between districts. The engine handles these updates using its ordinary change tracking. You can inspect the selections and fallbacks in [DuckDB](../../examples/diagnostics.md#inspect-incremental-work).
 
 The engine skips updates for unchanged contributions, including an inactive member moving between groups. Reactivating the member adds its current contribution to its current group. The cache sizes below exclude the change journals and the output columns.
 

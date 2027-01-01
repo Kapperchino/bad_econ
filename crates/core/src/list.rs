@@ -313,9 +313,11 @@ impl SortedProbe for FieldProbe {
         let stored = self.words.get(self.first + index);
         match comptime!(self.domain) {
             Domain::Links(_) => stored <= self.value,
-            Domain::Rows(_) | Domain::Codes(_) | Domain::Unbounded | Domain::Ordered { .. } => {
-                stored < self.value
-            }
+            Domain::Rows(_)
+            | Domain::Codes(_)
+            | Domain::Unbounded
+            | Domain::Ordered { .. }
+            | Domain::Ranked { .. } => stored < self.value,
         }
     }
 }

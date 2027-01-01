@@ -80,6 +80,10 @@ fn duckdb_preserves_gpu_recordings_and_accounts_for_shared_passes_on_gpu() -> Re
         (SELECT counted_dispatches > 0 AND operations = counted_dispatches + uncounted_dispatches + writes + copies
             AND operations = (SELECT sum(launch_count) FROM gpu_passes WHERE run_id={second})
             FROM gpu_work WHERE run_id={second}) AND
+        (SELECT count(*)>0 AND bool_and(population=visited+avoided AND unit IN ('rows','blocks'))
+            FROM incremental_work WHERE run_id={second}) AND
+        (SELECT sum(decisions)=(SELECT count(*) FROM incremental_work WHERE run_id={second})
+            FROM incremental_costs WHERE run_id={second}) AND
         (SELECT elapsed_ns = idle_ns+single_pass_ns+shared_pass_ns+concurrent_ns+bridged_ns AND bridged_ns>=0
             FROM gpu_time WHERE run_id={second})",
         recording.entries.len()

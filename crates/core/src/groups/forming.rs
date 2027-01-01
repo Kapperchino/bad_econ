@@ -387,9 +387,12 @@ pub(super) fn form<M: Member>(world: &World, size: GroupSize) -> TableStore {
     let groups =
         TableStore::numbered::<GroupOf<M>>(device, size.most_groups(members.rows, likeness.kinds));
     let index = seated::<M>(device, members, &likeness, size, groups.rows);
-    members
-        .derived
-        .index(Partition::<M::Group>::id(), groups.rows, || index);
+    members.derived.index(
+        Partition::<M::Group>::id(),
+        groups.rows,
+        members.rows,
+        |_| index,
+    );
     groups
 }
 
@@ -455,6 +458,7 @@ fn seated<M: Member>(
     launch(GroupPass::Seat, &likeness.spans, sorted.region);
     IndexStore {
         order: sorting.buffer,
+        retained: crate::index::Retained::None,
         ranges,
         place: sorted.into(),
         domain,

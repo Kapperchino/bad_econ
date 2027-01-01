@@ -252,12 +252,13 @@ pub struct ActiveInput {
     counts: Words,
     count_word: u32,
     population: u32,
+    dense_at: u32,
 }
 
 #[cube]
 impl ActiveInput {
     fn dense(&self, count: u32) -> bool {
-        self.population > 0 && count >= self.population - self.population / 4
+        self.population > 0 && count >= self.dense_at
     }
 
     pub fn count(&self) -> u32 {
@@ -266,11 +267,17 @@ impl ActiveInput {
     }
 
     pub fn row(&self, item: u32) -> u32 {
-        let mut row = item;
-        if !self.dense(self.counts.get(self.count_word)) {
-            row = self.rows.get(item);
+        let mut start = 0u32;
+        if self.population > 0 {
+            start = self.counts.get(4u32);
         }
-        row
+        if self.dense(self.counts.get(self.count_word)) {
+            item
+        } else if start != 0 {
+            start - 1 + item
+        } else {
+            self.rows.get(item)
+        }
     }
 }
 
@@ -340,6 +347,7 @@ impl ActiveSet {
                 counts: self.counts().words.buffer_arg(),
                 count_word: Counts::count_word(self.store().slot) as u32,
                 population: 0,
+                dense_at: 0,
             },
         )
     }

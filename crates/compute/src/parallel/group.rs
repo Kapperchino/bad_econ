@@ -1,3 +1,4 @@
+mod repair;
 use super::{
     ScanHierarchy,
     crew::{CREW, Chunk, DIGIT_BITS, RowPass, RowSorter, hand_over, one_crew},
@@ -12,6 +13,8 @@ use crate::{
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
+pub use repair::LIMIT as REPAIR_LIMIT;
+use repair::Repair;
 
 const HAND: u32 = 8;
 const TILE: u32 = CREW * HAND;
@@ -307,7 +310,7 @@ impl KeyGroups {
                     .enumerate()
                     .fold(Arranged::AsListed, |arranged, (word, &width)| {
                         load(word);
-                        self.sort_digits(device, width, arranged)
+                        self.sort_digits(device, width, arranged, None)
                     })
                     .region(),
             },
@@ -315,10 +318,28 @@ impl KeyGroups {
     }
 
     fn sort_by_groups(&self, device: &Device, key_bits: u32) {
-        self.sort_digits(device, key_bits, Arranged::AsListed);
+        self.sort_digits(device, key_bits, Arranged::AsListed, None);
     }
 
-    fn sort_digits(&self, device: &Device, key_bits: u32, arranged: Arranged) -> Arranged {
+    pub fn repair_required(
+        &self,
+        device: &Device,
+        key_bits: u32,
+        previous: &CubeTensor,
+    ) -> CubeTensor {
+        assert_eq!(self.route(key_bits), SortRoute::Groups);
+        let repair = Repair::prepare(device, self, previous, self.order(key_bits));
+        self.sort_digits(device, key_bits, Arranged::AsListed, Some(&repair));
+        repair.decisions().clone()
+    }
+
+    fn sort_digits(
+        &self,
+        device: &Device,
+        key_bits: u32,
+        arranged: Arranged,
+        repair: Option<&Repair>,
+    ) -> Arranged {
         let tiles = Self::tiles(self.items);
         (0..Self::group_passes(key_bits)).fold(arranged, |arranged, pass| {
             let sorted = arranged.next();
@@ -340,7 +361,13 @@ impl KeyGroups {
             dispatch(
                 device,
                 rank_digits,
-                Tiling::whole(tiles * CREW as usize, CREW).sharing(self.items),
+                {
+                    let grid = Tiling::whole(tiles * CREW as usize, CREW).sharing(self.items);
+                    match repair {
+                        Some(route) => route.tiles(grid),
+                        None => grid,
+                    }
+                },
                 input(),
             );
             scan(
@@ -349,7 +376,16 @@ impl KeyGroups {
                 4 * self.items + 1,
                 digits.bins() as usize * tiles,
             );
-            dispatch(device, scatter_digits, Tiling::items(self.items), input());
+            let grid = Tiling::items(self.items);
+            dispatch(
+                device,
+                scatter_digits,
+                match repair {
+                    Some(route) => route.rows(grid),
+                    None => grid,
+                },
+                input(),
+            );
             sorted
         })
     }

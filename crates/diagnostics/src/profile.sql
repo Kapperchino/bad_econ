@@ -113,3 +113,26 @@ SELECT run_id, system, shader, line, kind, lines, logs, width, count(*) AS launc
        sum(active) AS lane_visits, sum(visits) AS group_visits,
        100.0 * sum(active) / nullif(sum(visits * width), 0) AS active_percent
 FROM gpu_lanes GROUP BY ALL;
+
+CREATE TABLE IF NOT EXISTS incremental_work (
+    run_id BIGINT, decision BIGINT, day UBIGINT, subject VARCHAR, system VARCHAR, unit VARCHAR, action VARCHAR,
+    reason VARCHAR, population UBIGINT, range_start UBIGINT, selected UBIGINT, visited UBIGINT, avoided UBIGINT
+);
+INSERT INTO incremental_work
+WITH parsed AS (
+    SELECT run_id,json_transform_strict(payload->'incremental',
+        '[{"day":"UBIGINT","subject":"VARCHAR","system":"VARCHAR","unit":"VARCHAR","action":"VARCHAR","reason":"VARCHAR","population":"UBIGINT","range_start":"UBIGINT","selected":"UBIGINT","visited":"UBIGINT"}]') AS entries
+    FROM incoming
+), decisions AS (
+    SELECT run_id,generate_subscripts(entries,1) AS decision,unnest(entries,recursive:=true) FROM parsed
+)
+SELECT *,population - visited FROM decisions;
+
+CREATE OR REPLACE VIEW incremental_costs AS
+WITH totals AS (
+    SELECT run_id, system, unit, count(*) AS decisions, countif(action='hit') AS hits,
+        countif(action='rebuild') AS rebuilds, sum(population) AS population,
+        sum(visited) AS visited, sum(avoided) AS avoided
+    FROM incremental_work GROUP BY ALL
+)
+SELECT totals.*, launches, busy_ns, exclusive_ns FROM totals LEFT JOIN gpu_systems USING(run_id,system);

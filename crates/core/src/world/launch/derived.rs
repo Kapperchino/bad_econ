@@ -286,6 +286,65 @@ mod tests {
         dial.value = gauges.at(dial.gauge).reading();
     }
 
+    #[model]
+    fn change_dials(dial: &mut Dial) {
+        if dial.id().row() % 2048 == 0 {
+            dial.gauge = Ref::<Gauge>::new((dial.gauge.row() + 17) % 513);
+        }
+    }
+
+    #[model]
+    fn move_dials(dial: &mut Dial) {
+        dial.gauge = Ref::<Gauge>::new((dial.gauge.row() + 3) % 513);
+    }
+
+    #[test]
+    fn reverse_indexes_repair_sparse_moves_and_resort_dense_moves_on_gpu() -> Result<()> {
+        use crate::index::Partition;
+        type DialsByGauge = Partition<dial::gauge>;
+        let mut builder = WorldBuilder::default();
+        let rows = 16383;
+        builder
+            .populate::<Gauge>(513, |r, i| r.set_reading(i, i as u32))
+            .populate::<Dial>(rows, |r, i| r.set_gauge(i, (i % 513) as u32));
+        let mut world = builder.open(8)?;
+        let expected = |delta: u32, step: u32| {
+            let mut groups = vec![Vec::new(); 513];
+            for i in 0..rows as u32 {
+                let target = (i + delta + step * u32::from(i % 2048 == 0)) % 513;
+                groups[target as usize].push(i);
+            }
+            groups
+        };
+        assert_eq!(world.grouped::<DialsByGauge>()?, expected(0, 0));
+        let profile = crate::world::DayProfile::of(&mut world, |world| {
+            world.play().run(change_dials);
+            assert_eq!(world.grouped::<DialsByGauge>()?, expected(0, 17));
+            world.play().run(move_dials);
+            assert_eq!(world.grouped::<DialsByGauge>()?, expected(3, 17));
+            world.play().run(change_dials);
+            assert_eq!(world.grouped::<DialsByGauge>()?, expected(3, 34));
+            world.check()
+        })?;
+        let data = serde_json::to_value(profile.submissions(&world.device))?;
+        let decisions = data["incremental"].as_array().unwrap();
+        assert_eq!(
+            decisions
+                .iter()
+                .filter(|d| d["action"] == "reorder" && d["selected"] == 8)
+                .count(),
+            2,
+            "{decisions:?}"
+        );
+        assert!(
+            decisions
+                .iter()
+                .any(|d| d["reason"] == "too many changed keys"),
+            "{decisions:?}"
+        );
+        Ok(())
+    }
+
     pub struct Side;
 
     impl crate::table::Key for Side {
@@ -310,6 +369,94 @@ mod tests {
         if panel.id().row() % 7 == 0 {
             panel.level += 1;
         }
+    }
+
+    #[test]
+    fn demand_follows_pure_producers_across_phases_on_gpu() -> Result<()> {
+        use crate::table::ColumnMarker;
+        let mut builder = WorldBuilder::default();
+        builder.populate::<Gauge>(128, |rows, i| rows.set_reading(i, i as u32));
+        let mut world = builder.open(3)?;
+        let mut schedule = Schedule::<World>::default();
+        schedule.phases(["observe", "close"]);
+        schedule.stage("calibrate", calibrate).during("observe");
+        schedule.stage("display", display_reading).during("observe");
+        schedule.stage("alarm", alarm_level).during("close");
+        let compiled = schedule.compile(&world)?;
+        let requested = [gauge::alarm::ID];
+        compiled.evaluate(&mut world, &requested)?;
+        assert_eq!(
+            world.read::<Gauge>()?.alarm(5),
+            5,
+            "{:?}",
+            compiled.groups()
+        );
+        world.play().run(calibrate);
+        compiled.evaluate(&mut world, &requested)?;
+        assert_eq!(world.read::<Gauge>()?.alarm(5), 8);
+        compiled.run_phase("observe", &mut world)?;
+        let rows = world.read::<Gauge>()?;
+        assert_eq!(rows.alarm(5), 8);
+        assert_eq!(rows.display(5), 22);
+        world.check()
+    }
+
+    #[model]
+    fn reset_readings(gauge: &mut Gauge) {
+        if gauge.id().row() < 77 {
+            gauge.reading += 10;
+        }
+    }
+
+    #[test]
+    fn adaptive_refresh_profiles_contiguous_and_dense_work_on_gpu() -> Result<()> {
+        let mut builder = WorldBuilder::default();
+        builder
+            .populate::<Gauge>(128, |rows, i| rows.set_reading(i, i as u32))
+            .populate::<Dial>(2048, |rows, i| rows.set_gauge(i, (i / 16) as u32));
+        let mut world = builder.open(9)?;
+        world.play().run(synchronize);
+        let profile = crate::world::DayProfile::of(&mut world, |world| {
+            world
+                .play()
+                .run(calibrate)
+                .run(synchronize)
+                .run(synchronize)
+                .run(display_reading)
+                .run(reset_readings)
+                .run(display_reading);
+            world.check()
+        })?;
+        let dials = world.read::<Dial>()?;
+        for i in 0..2048 {
+            assert_eq!(dials.value(i), (i / 16) as u32 + u32::from(i / 16 == 5));
+        }
+        let gauges = world.read::<Gauge>()?;
+        for i in 0..128 {
+            let value = i as u32 + u32::from(i == 5) + 10 * u32::from(i < 77);
+            assert_eq!(gauges.display(i), 2 * value + 4 * u32::from(i % 13 == 5));
+        }
+        let data = serde_json::to_value(profile.submissions(&world.device))?;
+        let decisions = data["incremental"].as_array().unwrap();
+        assert!(
+            decisions
+                .iter()
+                .any(|d| d["selected"] == 16 && d["visited"] == 16 && d["range_start"] == 80),
+            "{decisions:?}"
+        );
+        assert!(
+            decisions
+                .iter()
+                .any(|d| d["selected"] == 77 && d["visited"] == 128),
+            "{decisions:?}"
+        );
+        assert!(
+            decisions
+                .iter()
+                .any(|d| d["action"] == "hit" && d["visited"] == 0),
+            "{decisions:?}"
+        );
+        Ok(())
     }
 
     #[test]

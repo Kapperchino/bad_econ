@@ -1,9 +1,11 @@
+mod contributions;
 mod relationships;
 use super::{Derivation, Derived, Functions, Optimizer, Scalar, population, slice};
 use crate::{
     columns::argument,
     model::ir::{Aggregate, Call, Op, Value, member},
 };
+pub(in crate::model) use contributions::Contributions;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use std::collections::{BTreeMap, BTreeSet};

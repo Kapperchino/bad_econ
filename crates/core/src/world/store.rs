@@ -1,3 +1,4 @@
+use super::incremental::{Action, Subject, Work, record};
 use super::{
     DayReport, Growth, Readings, Recorder, Rewound, Shortfall, Store, Tables, Version,
     archive::{Archive, Boundary},
@@ -11,7 +12,7 @@ use super::{
 use crate::{
     fault::{FaultKinds, column_mark},
     filter::ActiveSet,
-    index::{Index, IndexId, IndexStore},
+    index::{Index, IndexId, IndexStore, Retained},
     model::Entity,
     near::NearStore,
     operator::RowCopy,
@@ -487,6 +488,7 @@ pub(super) struct DerivedStores {
     journals: BTreeMap<bad_econ_compute::system::Journal, Arc<crate::filter::Log>>,
     summed: super::summary::CachedSums,
     indexes: BTreeMap<IndexId, Arc<IndexStore>>,
+    stale: BTreeMap<IndexId, Arc<IndexStore>>,
     surveys: BTreeMap<Survey, Arc<SurveyStore>>,
     active: BTreeMap<&'static str, Arc<ActiveSet>>,
     scratch: BTreeMap<Scratch, CubeTensor>,
@@ -640,10 +642,21 @@ impl Derived {
         &self,
         id: IndexId,
         domain: usize,
-        build: impl FnOnce() -> IndexStore,
+        rows: usize,
+        build: impl FnOnce(Option<IndexStore>) -> IndexStore,
     ) -> Arc<IndexStore> {
-        let fits = |index: &IndexStore| index.domain == domain;
-        self.known(|stores| &mut stores.indexes, id, fits, build)
+        let fits = |index: &IndexStore| {
+            index.domain == domain && index.retained.rows().is_none_or(|n| n == rows)
+        };
+        self.known(
+            |stores| &mut stores.indexes,
+            id,
+            fits,
+            || {
+                let previous = self.stores().stale.remove(&id).and_then(Arc::into_inner);
+                build(previous)
+            },
+        )
     }
 
     pub(crate) fn rekey(
@@ -654,6 +667,7 @@ impl Derived {
         let held = from.stores().indexes.clone();
         self.keeping().indexes = held
             .iter()
+            .filter(|(_, index)| !matches!(index.retained, Retained::Ranked(_)))
             .map(|(&id, index)| (id, rekey(id, index)))
             .collect();
     }
@@ -751,9 +765,14 @@ impl Derived {
                     past.echo == Echo::Fresh && kept.iter().any(|column| columns.contains(column))
                 })
                 .for_each(|(_, past)| past.echo = Echo::Spoiled);
-            stores
-                .indexes
-                .retain(|index, _| index.columns().all(|column| !columns.contains(&column)));
+            let DerivedStores { indexes, stale, .. } = &mut *stores;
+            indexes.retain(|id, index| {
+                let changed = id.columns().any(|column| columns.contains(&column));
+                if changed && index.retained != Retained::None {
+                    stale.insert(*id, index.clone());
+                }
+                !changed
+            });
             stores
                 .surveys
                 .retain(|survey, _| !columns.contains(&survey.column));
@@ -852,9 +871,43 @@ impl World {
 
     pub(crate) fn index(&self, id: IndexId) -> Arc<IndexStore> {
         let table = self.table(id.column.table);
-        table.derived.index(id, IndexStore::domain(id, self), || {
-            IndexStore::build(&self.device, table, id, self)
-        })
+        let mut action = Action::Hit;
+        let index = table
+            .derived
+            .index(id, IndexStore::domain(id, self), table.rows, |prior| {
+                action = match &prior {
+                    Some(old) if old.retained == Retained::Ranked(table.rows) => Action::Repair,
+                    Some(old)
+                        if old.retained == Retained::Required(table.rows)
+                            && old.domain == IndexStore::domain(id, self) =>
+                    {
+                        Action::Reorder
+                    }
+                    _ => Action::Rebuild,
+                };
+                IndexStore::refresh(&self.device, table, id, self, prior)
+            });
+        if !matches!(action, Action::Reorder) {
+            record(
+                self,
+                Subject::Index(id),
+                action,
+                || {
+                    match action {
+                        Action::Hit => "unchanged index",
+                        Action::Repair => "rank inputs changed",
+                        _ => "missing or invalidated index",
+                    }
+                    .into()
+                },
+                table.rows,
+                match action {
+                    Action::Hit => Work::None,
+                    _ => Work::All,
+                },
+            );
+        }
+        index
     }
 
     pub fn grouped<I: Index>(&self) -> Result<Vec<Vec<u32>>> {

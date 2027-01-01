@@ -38,6 +38,29 @@ The five components in the first query add up to elapsed time. A single active p
 
 Use `gpu_places` for phases, `queue_calls` for host activity, and `gpu_batches`, `gpu_passes` and `gpu_launches` for submission details. The raw `gpu_launches` rows include write and copy operations. Use `gpu_work` for counts. Join operations to passes on `(run_id, batch_id, pass_id)`. A shared pass has one duration for all its operations. For native profiling, `capture` records the tool invocation in `captures` and leaves the native trace in its requested directory.
 
+## Inspect incremental work
+
+The standard profile records `incremental_work` for rule refreshes, index lookups and checked reductions. Each decision has a day, subject, action and reason. A range selection has a zero-based `range_start`. The profiler reads counters in a batch after the timed trace. A normal simulation run does not perform this diagnostic readback.
+
+```sql
+SELECT day, subject, action, reason, unit, population, selected, range_start, visited, avoided
+FROM incremental_work
+WHERE run_id = (SELECT max(run_id) FROM profiles)
+ORDER BY decision;
+
+SELECT system, unit, decisions, hits, rebuilds, visited, avoided,
+       busy_ns / 1e6 AS busy_ms, exclusive_ns / 1e6 AS alone_ms
+FROM incremental_costs
+WHERE run_id = (SELECT max(run_id) FROM profiles)
+ORDER BY busy_ns DESC NULLS LAST;
+```
+
+`selected` counts changed rows or dirty blocks when a counter is available. A larger `visited` for a refresh indicates dense traversal. A hit visits zero entries. The `difference` action counts output groups and `reorder` reports changed keys. A repaired index still checks all input keys, so it records the full population as visited. An audit measures blocks. Keep units separate. Avoided entries are relative to doing each decision from scratch, so repeated hits can include the same table many times.
+
+The cost view groups decisions by run and system before joining `gpu_systems`. The time covers all launches of that system in the trace. A multi-pass algorithm can also use other systems, such as `propagate`, `compare_keys`, `rank_digits` or `sum_partials`. Fused or skipped rules can have no matching standalone timing. Use `gpu_time` for elapsed totals because systems can share a pass.
+
+## Inspect generated code
+
 Add `--sources` to `profile` for static operation counts before backend optimization. Each variant can run many times. These counts do not measure elapsed time.
 
 ```sql

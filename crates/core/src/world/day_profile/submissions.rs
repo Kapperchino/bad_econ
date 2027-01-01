@@ -8,6 +8,7 @@ use serde::Serialize;
 
 #[derive(Serialize)]
 pub struct SubmissionReport {
+    incremental: Vec<super::super::incremental::Decision>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     lanes: Vec<Lanes>,
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
@@ -255,6 +256,7 @@ impl SubmissionReport {
                     })
                 })
                 .collect(),
+            incremental: profile.incremental.clone(),
             compiler_counts: bad_econ_compute::system::RuleSource::compiler_counts(),
             sources: profile.sources.clone(),
             device: device.name.clone(),
