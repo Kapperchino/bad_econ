@@ -139,6 +139,14 @@ The compiler uses the following shortcuts only when it can preserve the original
 | Loop scheduling | [Repeated stream stages](src/pipeline/plan.rs) reuse the bound system sequence for compatible stream consumers within one execution. Dynamic steps keep their normal binding path. Empty-stream loops have two rounds in flight and use three status words independent of the iteration limit. The last three rounds omit readbacks whose answers could no longer shorten the loop. Longer loops still use host convergence checks. |
 | Execution plans | A [compiled pass](src/schedule/compile.rs) stores an alternative lane configuration for reuse when the adaptive planner chooses it again. The selected lane mode, system key and key count must agree. The engine rebinds runtime data at each launch. This is engine-level command reuse. The backend still submits GPU work normally. |
 
+### Updating a range of groups
+
+When an ordered population is divided into groups, changing the size of one group can move members across several boundaries. [Repartition](src/groups/spread.rs) tracks the first and last affected slots. A slot is unchanged when its starting offset and size are both unchanged. The two offsets are cumulative counts, so they can agree again after a later group absorbs the difference.
+
+For example, changing group sizes from `[2, 4, 4, 4, 4]` to `[2, 3, 4, 5, 4]` affects slots `1..4`. Slot 2 still holds four people but begins one person earlier. [Wallet alignment](../world/src/purses/cohorts.rs) reads and writes the cohort columns only within that range. Cash balances can change independently and still have their own writes. Use a full calculation if an operation changes the order of members or edits fields outside the range.
+
+[Ranked storage](../macros/src/model/storage.rs) shifts one field at a time, following nested columns recursively. The distribution operations that retain at most one layer for each input can reuse the consumed prefix of their own arrays. Each iteration reads the source layer before inserting its retained portion, so the insertion always finishes before the next unread slot. Operations that can retain multiple layers per input still use a separate output. Public layer reads within capacity return an empty layer for vacated slots.
+
 ## Exact weighted allocation
 
 The [ordered iterator compiler](../macros/src/model/query/ordered.rs) lowers serial loops and cooperative rounds from the same list of steps. A tuple of amounts shares one weight expression and one total. Each amount keeps its own cumulative result. Adjacent steps may also reuse an identical call to a resolved, read-only scalar helper with no column dependencies and simple immutable arguments. Opaque calls keep their original evaluations. The compiler reports these choices in the execution plan.

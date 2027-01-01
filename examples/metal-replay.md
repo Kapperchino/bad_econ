@@ -4,6 +4,80 @@ Commands use the current [DuckDB workflow](diagnostics.md). For comparisons, set
 
 The Apple M5 Pro has 20 GPU cores and 64 GB of unified system memory. These release runs used Metal, workgroups of 64, one million population groups and 41,666 firm rows. Four warmup days preceded measurements of days 5–24. Most comparisons use two measured trials per build. The window includes both scheduled reviews and full audits on days 10, 20 and 24. All other days ran incremental conservation checks.
 
+## Partial group updates and temporary storage
+
+We tested [group realignment](../crates/core/engine.md#updating-a-range-of-groups) and field-by-field ranked record operations against `d85a91c5`. A realignment scans the membership counts, finds the range whose boundaries moved and redistributes only the cohort records in that range. It still writes the cash distribution. A purchase that changes what a band owns can require a write even when membership stays fixed.
+
+### Full simulation
+
+Both releases completed one untimed 20-day window before measurement. The machine ran the releases sequentially with no builds, tests or other simulation runs active. The first control attempt overlapped compilation and we excluded it. We used unprimed and intermediate runs only for correctness checks.
+
+| Release | Trial 1 mean ms/day | Trial 2 mean ms/day | Median ms/day | Mean ms/day |
+| --- | ---: | ---: | ---: | ---: |
+| Control `d85a91c5` | 712.492 | 710.399 | 733.575 | 711.446 |
+| Partial group updates and field-by-field addition | 701.364 | 702.292 | 723.577 | 701.828 |
+
+All 40 pairs matched by trial and day were faster. Mean time fell by 9.618 ms/day (1.35%), with a median paired saving of 9.600 ms. Against the previous 709.055 ms/day measurement of the control, the mean saving was 7.227 ms/day (1.02%). The fastest updated day took 554.499 ms. The two releases matched on initial state, audit schedule, phase order, events, frontier depths and final state hash. Readback stayed at 246,191,936 bytes per trial.
+
+| Phase | Control ms/day | Updated ms/day |
+| --- | ---: | ---: |
+| Purchases | 411.882 | 407.740 |
+| Work payment | 76.599 | 72.392 |
+| Audit | 113.021 | 112.422 |
+| Commitment | 54.983 | 54.660 |
+| Observation | 32.190 | 31.876 |
+| Other phases and time outside the phase intervals | 22.771 | 22.738 |
+| Total | 711.446 | 701.828 |
+
+The final build passed 360 GPU library tests and 11 integration cases. A separate comparison against the archived GPU results for the two [historical fixture differences](#exact-allocation-and-ordered-iterators) matched every daily state and snapshot hash across 12 household days and 30 grouped-firm days.
+
+### GPU time
+
+In separate 20-day profiles, GPU busy time fell from 684.591 to 675.094 ms/day and idle time went from 36.963 to 37.086 ms/day. Both profiles recorded 114,650 dispatches and 501,168,187 known workgroups. Neither lost a batch or relied on host timing.
+
+| Matched launches running alone in both profiles | Launches | Control ms/day | Updated ms/day |
+| --- | ---: | ---: | ---: |
+| `deliver_baskets` | 240 | 124.386 | 123.343 |
+| `find_customers` | 335 | 55.998 | 55.879 |
+| `settle_wallet` | 40 | 25.426 | 23.655 |
+| `bank_crew_pay` | 20 | 21.454 | 20.563 |
+| `pay_households` | 20 | 18.846 | 17.610 |
+| `assess_households` | 20 | 18.096 | 16.244 |
+| `collect_household_rent` | 20 | 17.056 | 15.922 |
+
+We paired launches by system, location and position within that location, then checked their workgroup counts. The raw exclusive time for delivery rose from 124.809 to 126.379 ms/day. It included 241 launches in the control and 245 in the update. Of the 247 delivery launches, 240 ran alone in both profiles. Time in passes containing delivery, including shared passes, fell from 128.639 to 127.629 ms/day. These profiles show the combined effect of the changes. They cannot attribute a timing difference to register allocation.
+
+### Compiler measurements
+
+Both the control and the updated engine used the same [storage counters](diagnostics.md) in separate day 11 source profiles. Each captured 306 variants of 198 systems. Across those variants, declared local arrays fell from 32,928 to 24,192 words (26.5%). Expanded operations went from 2,669,824 to 2,649,277. Both versions had 23,142 global load sites and 8,108 global store sites. A shorter loop can execute a store fewer times without changing the number of sites.
+
+| System | Largest local array total before | After | Peak live words before | After |
+| --- | ---: | ---: | ---: | ---: |
+| `deliver_baskets` | 2,256 | 1,616 | 78 | 64 |
+| `move_people` | 4,744 | 3,464 | 83 | 61 |
+| `bank_crew_pay` | 2,184 | 1,544 | 54 | 37 |
+| `take_home` | 3,040 | 2,400 | 109 | 96 |
+| `settle_wallet` | 2,160 | 1,392 | 37 | 38 |
+| `collect_household_rent` | 2,224 | 1,136 | 55 | 55 |
+| `pay_households` | 2,128 | 1,136 | 46 | 46 |
+
+Each column takes its own maximum over the system's variants. The counts describe the expanded program before backend optimization. The array total includes allocations in different branches. Live words estimate the simultaneous storage of intermediate values. Hardware register allocation and spilling remain unknown on this device.
+
+In an intermediate build, changing shifts and removing temporary arrays left all four delivery peaks unchanged. At the peak, 48 words came from reading two full cohorts to merge their fields. Adding the second slot directly into the first reduced the estimates from 78, 77, 77 and 77 words to 56, 55, 55 and 64. The largest estimate anywhere in the workload remained 132 words.
+
+### Moving one person between adjacent bands
+
+The [wealth benchmark](../crates/world/examples/wealth_cost.rs) now includes the `realign` case. Run `cargo gpu-wealth` for a quick check or use `cargo run --locked --release -p bad_econ_world --example wealth_cost -- 64` for the release build. It prepares seven funded bands per wallet and moves one person across the boundary between the third and fourth. The result checks each funded band's membership and bread. The distribution of funds can change independently, so the wallet still saves its cash layers.
+
+For the comparison we ran the same isolated realignment case on both revisions, then the existing delivery case on both revisions. Each case used a million wallets and seven synchronized samples per invocation. We ran the control, the update, the update again and the control again. Each table entry is the median of 14 samples.
+
+| GPU workload | Control ms | Updated ms | Reduction |
+| --- | ---: | ---: | ---: |
+| Realign two adjacent bands | 4.847 | 1.860 | 61.6% |
+| Deliver a purchase from savings | 48.287 | 47.913 | 0.8% |
+
+Every row passed verification in each invocation. After combining the two workloads in the example, a separate release run measured 1.865 ms for realignment and 47.771 ms for delivery and verified all one million wallets. The first case changes two cohort records in every wallet. Delivery can split, reorder and merge many of the records, so it offers less opportunity to limit writes.
+
 ## Partial updates and incremental scheduling
 
 We compared `cf34780a` with the [record and scheduling changes](../crates/core/engine.md#record-updates-and-incremental-execution). Each release ran a complete priming window before the two timed trials. Both executables used the same starting state, seed 42, workgroup size 64 and audit schedule. Builds and GPU tests were idle during these timings.

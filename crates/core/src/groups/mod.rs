@@ -13,4 +13,4 @@ pub use chance::{picked, turnout};
 pub use forming::{Each, Fineness, GroupMembers, GroupSize, Groups, Member};
 pub use matching::{Engagements, Grouping, Regrouping, Role, Room, Transfers, alike, regroup};
 pub use split::{Adjustment, Split};
-pub use spread::{Layer, Parted, Portrait, Reach, Shape, Spread};
+pub use spread::{Layer, Parted, Portrait, Reach, Repartition, Shape, Spread};

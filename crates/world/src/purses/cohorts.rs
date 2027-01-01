@@ -11,7 +11,7 @@ use bad_econ_core::model::prelude::*;
 pub(super) use bad_econ_core::storage::words::portion;
 use bad_econ_core::storage::words::{Ticks, narrowed, native, portion32, quotient, quotient_up};
 use bad_econ_core::{
-    groups::{Layer, Spread},
+    groups::{Layer, Repartition, Spread},
     table::{At, Reading, Reads},
 };
 use bad_econ_domain::{Good, HOUSEHOLD_BANDS, TRIALS};
@@ -20,6 +20,7 @@ pub(super) const BANDS: u32 = HOUSEHOLD_BANDS as u32;
 
 #[value(mutable)]
 #[ranked(Cohorts, HOUSEHOLD_BANDS + 1)]
+#[additive]
 #[derive(Clone, Copy)]
 pub(super) struct Cohort {
     pub people: u32,
@@ -180,22 +181,6 @@ impl Cohort {
         self.wood += select(good == good_word(Good::Wood), units, 0u64);
     }
 
-    pub fn joined(&self, other: &Cohort) -> Cohort {
-        Cohort {
-            people: self.people + other.people,
-            working: self.working + other.working,
-            eaten: self.eaten + other.eaten,
-            warmed: self.warmed + other.warmed,
-            bread: self.bread + other.bread,
-            coal: self.coal + other.coal,
-            wood: self.wood + other.wood,
-            income: self.income + other.income,
-            arrears: self.arrears + other.arrears,
-            hunger: self.hunger.joined(&other.hunger),
-            cold: self.cold.joined(&other.cold),
-        }
-    }
-
     pub fn without(&self, other: &Cohort) -> Cohort {
         Cohort {
             people: self.people - other.people,
@@ -247,8 +232,7 @@ impl Cohorts {
     pub fn admit(&mut self, cash: &mut Spread, layer: &Layer, cohort: &Cohort) {
         let at = cash.insert(layer);
         if at == 0 {
-            let both = self.get(0u32).joined(cohort);
-            self.set(0u32, &both);
+            self.add_at(0u32, cohort);
         } else {
             self.insert(at, cash.bands() - 1, cohort);
         }
@@ -264,8 +248,7 @@ impl Cohorts {
                 least = min(least, cost);
             }
             cash.combine(joined - 1);
-            let both = self.get(joined).joined(&self.get(joined + 1));
-            self.set(joined, &both);
+            self.add_slot(joined, joined + 1);
             self.remove(joined + 1, const { BANDS });
         }
     }
@@ -295,12 +278,16 @@ impl Cohorts {
     }
 
     pub fn aligned(purse: &PurseView, cash: &Spread) -> Cohorts {
+        Self::aligned_range(purse, cash, 0u32, const { BANDS })
+    }
+
+    fn aligned_range(purse: &PurseView, cash: &Spread, first: u32, past: u32) -> Cohorts {
         let mut bands = Cohorts::empty();
-        let mut rank = 0u32;
+        let mut rank = first;
         let mut held = Cohort::empty();
-        for source in 0..const { BANDS } {
+        for source in first..past {
             let mut remaining = Cohort::at(purse, source);
-            while remaining.people > 0 && rank < const { BANDS } {
+            while remaining.people > 0 && rank < past {
                 let wanted = cash.band(rank).members - held.people;
                 let take = min(remaining.people, wanted);
                 let part = remaining.part(take);
@@ -313,7 +300,7 @@ impl Cohorts {
                 }
             }
         }
-        for next in rank..const { BANDS } {
+        for next in rank..past {
             held.people = cash.band(next).members;
             bands.set(next, &held);
             held = Cohort::empty();
@@ -361,13 +348,19 @@ impl Cohorts {
 
 #[calculation]
 pub(super) fn store_aligned(purse: &mut PurseRow, cash: &Spread) {
-    let mut changed = false;
+    let mut changed = Repartition::empty(const { BANDS });
     for rank in 0..const { BANDS } {
-        changed = changed || purse.people[At::<Band>::new(rank)] != cash.band(rank).members;
+        changed.include(
+            rank,
+            purse.people[At::<Band>::new(rank)],
+            cash.band(rank).members,
+        );
     }
-    if changed {
-        let bands = Cohorts::aligned(&purse.view(), cash);
-        bands.store(purse);
+    if changed.first < changed.past {
+        let bands = Cohorts::aligned_range(&purse.view(), cash, changed.first, changed.past);
+        for rank in changed.first..changed.past {
+            bands.get(rank).store(purse, rank);
+        }
     }
     store(purse, cash);
 }
@@ -786,6 +779,58 @@ mod tests {
     };
     use bad_econ_core::{storage::words::ticks, testing::device};
     use bad_econ_domain::PURSE_WORDS;
+
+    #[model]
+    fn regroup(purse: &mut Purse) {
+        let cash = stored(&purse.view());
+        if purse.id().row() % 2 == 0 {
+            store_aligned(&mut purse, &cash);
+        } else {
+            let all = Cohorts::aligned(&purse.view(), &cash);
+            all.store(&mut purse);
+            store(&mut purse, &cash);
+        }
+    }
+
+    #[test]
+    fn partial_realignment_matches_whole_bands_through_shifts_and_resizing_on_gpu() -> Result<()> {
+        let sizes = [
+            [2, 4, 4, 4, 4, 4, 4, 4],
+            [2, 4, 3, 4, 5, 4, 4, 4],
+            [0, 5, 5, 4, 4, 4, 4, 4],
+            [2, 4, 6, 4, 4, 4, 4, 4],
+            [2, 4, 3, 4, 4, 4, 4, 4],
+            [2, 4, 4, 4, 4, 4, 8, 0],
+        ];
+        let mut world = households(2 * sizes.len())?;
+        world.fill::<Purse>(|purse, row| {
+            let target = sizes[row / 2];
+            purse.set_broke(row, target[0]);
+            for (slot, &members) in target[1..].iter().enumerate() {
+                purse.set_members(row, slot, members);
+                purse.set_amount(row, slot, u64::from(members) * 100);
+                purse.set_height(row, slot, members.min(1) * 655_360);
+            }
+            for (slot, &members) in sizes[0].iter().enumerate() {
+                purse.set_people(row, slot, members);
+                purse.set_bread(row, slot, 17 * slot as u64);
+                purse.set_working(row, slot, members / 2);
+                purse.set_income(row, slot, (1u64 << 34) + slot as u64);
+                let trial = slot * TRIALS;
+                purse.set_sufferers(row, trial, members);
+                purse.set_suffered(row, trial, 19 * slot as u64 + 7);
+                purse.set_squared(row, trial, 41 * slot as u64 + 13);
+            }
+        });
+        world.play().run(regroup);
+        world.check()?;
+        let result = history(&world, Version::Live)?;
+        for (index, pair) in result.chunks_exact(2 * PURSE_WORDS).enumerate() {
+            let (partial, full) = pair.split_at(PURSE_WORDS);
+            assert_eq!(partial, full, "membership {:?}", sizes[index]);
+        }
+        Ok(())
+    }
 
     #[model]
     fn crowd(purse: &mut Purse) {

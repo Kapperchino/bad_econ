@@ -12,6 +12,7 @@ const PERSISTENCE: (u32, u32) = (7, 4);
 
 #[value(mutable)]
 #[columns(OrdealColumns)]
+#[additive]
 #[derive(Clone, Copy)]
 pub struct Ordeal {
     pub people: u32,
@@ -89,14 +90,6 @@ impl Ordeal {
         purse.sufferers[at] = self.people * (kept as u32);
         purse.suffered[at] = narrowed(self.days * kept);
         purse.squared[at] = narrowed(self.squares * kept);
-    }
-
-    pub fn joined(&self, other: &Ordeal) -> Ordeal {
-        Ordeal {
-            people: self.people + other.people,
-            days: self.days + other.days,
-            squares: self.squares + other.squares,
-        }
     }
 
     pub fn part(&self, people: u32, of: u32) -> Ordeal {

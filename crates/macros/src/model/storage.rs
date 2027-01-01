@@ -1,4 +1,4 @@
-use crate::syntax::attribute;
+use crate::syntax::{attribute, marked};
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{
@@ -38,14 +38,67 @@ pub(super) fn generate(item: &mut ItemStruct) -> Result<TokenStream> {
     }
 }
 
+#[derive(Default)]
+struct Addition {
+    joined: Vec<TokenStream>,
+    add: Vec<TokenStream>,
+    merge: Vec<TokenStream>,
+}
+
+impl Addition {
+    fn field(&mut self, id: &Ident) {
+        self.joined.push(quote!(#id: self.#id + other.#id));
+        self.add
+            .push(quote!(self.#id[target as usize] += value.#id;));
+        self.merge.push(quote! {
+            let term = self.#id[source as usize];
+            self.#id[target as usize] += term;
+        });
+    }
+
+    fn nested(&mut self, id: &Ident) {
+        self.joined.push(quote!(#id: self.#id.joined(&other.#id)));
+        self.add.push(quote!(self.#id.add_at(target, &value.#id);));
+        self.merge.push(quote!(self.#id.add_slot(target, source);));
+    }
+
+    fn methods(&self, record: &Ident) -> TokenStream {
+        let Self { add, merge, .. } = self;
+        quote! {
+            pub fn add_at(&mut self, target: u32, value: &#record) {
+                #(#add)*
+            }
+
+            pub fn add_slot(&mut self, target: u32, source: u32) {
+                #(#merge)*
+            }
+        }
+    }
+
+    fn record(&self, record: &Ident) -> TokenStream {
+        let fields = &self.joined;
+        quote! {
+            #[cube]
+            impl #record {
+                pub fn joined(&self, other: &#record) -> #record {
+                    #record { #(#fields,)* }
+                }
+            }
+        }
+    }
+}
+
 impl Layout {
     fn emit(self, item: &mut ItemStruct) -> Result<TokenStream> {
+        let mut addition = marked(&item.attrs, "additive").then(Addition::default);
+        item.attrs.retain(|attr| !attr.path().is_ident("additive"));
         let record = &item.ident;
         let vis = &item.vis;
         let mut fields = Vec::new();
         let mut create = Vec::new();
         let mut read = Vec::new();
         let mut write = Vec::new();
+        let mut shift = Vec::new();
         let (name, size, parameter, operations) = match self {
             Self::Columns(name) => (
                 name,
@@ -58,8 +111,7 @@ impl Layout {
                     pub fn insert(&mut self, at: u32, end: u32, value: &#record) {
                         let mut slot = end;
                         while slot > at {
-                            let previous = self.get(slot - 1);
-                            self.set(slot, &previous);
+                            self.copy_slot(slot - 1, slot);
                             slot -= 1;
                         }
                         self.set(at, value);
@@ -67,8 +119,7 @@ impl Layout {
 
                     pub fn remove(&mut self, at: u32, end: u32) {
                         for slot in at..end {
-                            let next = self.get(slot + 1);
-                            self.set(slot, &next);
+                            self.copy_slot(slot + 1, slot);
                         }
                     }
                 };
@@ -85,20 +136,31 @@ impl Layout {
             field.attrs.retain(|attr| !attr.path().is_ident("nested"));
             match nested {
                 Some(nested) => {
+                    if let Some(sum) = &mut addition {
+                        sum.nested(id);
+                    }
                     fields.push(quote!(#id: #nested));
                     create.push(quote!(#id: #nested::empty(comptime!(#size))));
                     read.push(quote!(#id: self.#id.get(slot)));
                     write.push(quote!(self.#id.set(slot, &value.#id);));
+                    shift.push(quote!(self.#id.copy_slot(source, target);));
                 }
                 None => {
+                    if let Some(sum) = &mut addition {
+                        sum.field(id);
+                    }
                     fields.push(quote!(#id: Array<#ty>));
                     create.push(quote!(#id: Array::<#ty>::new(comptime!(#size))));
                     read.push(quote!(#id: self.#id[slot as usize]));
                     write.push(quote!(self.#id[slot as usize] = value.#id;));
+                    shift.push(quote!(self.#id[target as usize] = self.#id[source as usize];));
                 }
             }
         }
+        let record_sum = addition.as_ref().map(|sum| sum.record(record));
+        let column_sums = addition.as_ref().map(|sum| sum.methods(record));
         Ok(quote! {
+            #record_sum
             #[derive(CubeType)]
             #vis struct #name { #(#fields,)* }
 
@@ -116,6 +178,11 @@ impl Layout {
                     #(#write)*
                 }
 
+                pub fn copy_slot(&mut self, source: u32, target: u32) {
+                    #(#shift)*
+                }
+
+                #column_sums
                 #operations
             }
         })

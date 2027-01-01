@@ -77,6 +77,27 @@ SELECT system, function_name, unnest(optimizations) AS decision
 FROM compiler_plans WHERE run_id = (SELECT max(run_id) FROM compiler_plans);
 ```
 
+The `compiler_storage` table covers the expanded GPU program for each variant. Use it to check whether an optimization removes temporary storage across helper calls.
+
+```sql
+SELECT system, variant, local_array_words, peak_value_words
+FROM compiler_storage
+WHERE run_id = (SELECT max(run_id) FROM compiler_storage)
+ORDER BY local_array_words DESC, peak_value_words DESC LIMIT 20;
+```
+
+Both columns use 32-bit words. `local_array_words` adds the declared sizes of fixed local arrays, including arrays on separate branches. `peak_value_words` estimates the largest set of temporary results held at once. It counts each sized operation result from its definition to the last use in a traversal of the expanded program, excluding constants and pointers. It omits block arguments and does not model loop back edges or backend scheduling. The figures measure different aspects of the program. Keep them separate. Hardware register allocation and spills depend on the backend. Measure elapsed time in a separate run with source collection disabled.
+
+For a specific peak, use `compiler_live_values`. Each row groups temporary values by the source location that produced them. The sum of `words` across origins equals `peak_value_words` for that variant. A missing peak location means that expansion supplied no source position for that operation. Values without their own position use the system definition.
+
+```sql
+SELECT system, variant, peak_location, origin, words
+FROM compiler_live_values
+WHERE run_id = (SELECT max(run_id) FROM compiler_live_values)
+  AND system = 'deliver_baskets'
+ORDER BY variant, words DESC;
+```
+
 Use the same source profile to inspect backend rewrites with `SELECT * FROM compiler_folds ORDER BY run_id DESC`. Counts cover compilations since process startup, including setup and skipped days. A shader loaded from the disk cache needs no compiler passes and contributes zero rewrites. The counters describe backend transformations. Several passes can rewrite the same expression. Use `source_lines` for the input to those passes and `gpu_time` for measured time.
 
 | `optimization` | What one rewrite means |

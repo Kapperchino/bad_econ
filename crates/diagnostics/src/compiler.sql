@@ -6,6 +6,8 @@ CREATE TEMP TABLE compiler_sources AS
 WITH parsed AS (
     SELECT run_id, json_transform_strict(payload->'sources',
         '[{"name":"VARCHAR","definition":"VARCHAR","lines":"JSON","reads":["VARCHAR"],"writes":["VARCHAR"],
+           "peak_location":"VARCHAR","live_origins":"JSON",
+           "local_array_words":"UBIGINT","peak_value_words":"UBIGINT",
            "functions":[{"name":"VARCHAR","result":"VARCHAR","blocks":"UBIGINT","definitions":"UBIGINT",
               "merges":"UBIGINT","uses":"UBIGINT","peak_live":"UBIGINT","escapes":"UBIGINT","aliases":"UBIGINT",
               "peak_words":"UBIGINT","optimizations":["VARCHAR"],"resolved":["VARCHAR"],"calls":["VARCHAR"],"effects":["VARCHAR"],"inputs":["VARCHAR"],"outputs":["VARCHAR"],
@@ -13,6 +15,19 @@ WITH parsed AS (
     FROM incoming
 )
 SELECT run_id,generate_subscripts(items,1) AS variant,unnest(items,recursive:=true) FROM parsed;
+
+CREATE TABLE IF NOT EXISTS compiler_storage (
+    run_id BIGINT, variant BIGINT, system VARCHAR, local_array_words UBIGINT, peak_value_words UBIGINT
+);
+INSERT INTO compiler_storage
+SELECT run_id,variant,name,local_array_words,peak_value_words FROM compiler_sources;
+
+CREATE TABLE IF NOT EXISTS compiler_live_values (
+    run_id BIGINT, variant BIGINT, system VARCHAR, peak_location VARCHAR, origin VARCHAR, words UBIGINT
+);
+INSERT INTO compiler_live_values
+SELECT run_id,variant,name,peak_location,source.key,source.value::UBIGINT
+FROM compiler_sources,json_each(live_origins) source;
 
 CREATE TABLE IF NOT EXISTS compiler_functions AS
 SELECT run_id,variant,name AS system,definition,entry.name AS function_name,entry.* EXCLUDE(name,peak_words,optimizations,resolved)

@@ -9,14 +9,14 @@ use bad_econ_core::{
     Ticks,
     groups::{Layer, Spread},
     model, table,
-    table::{At, Ref, TableName},
-    world::{Store, TableStore, World},
+    table::{At, ColumnMarker, Extents, Ref, Table, TableName},
+    world::{Store, TableStore, Version, World},
 };
 use bad_econ_domain::{Economy, Experiment, Good, GroupTarget, Scenario};
 use bad_econ_world::{
     kinds::good_word,
     purses::{HOUSEHOLD_CASH, PurchaseDraw, SavingsPlan, Wallets, purse_plot},
-    tables::{Band, Purse, PurseRow, Purses, Rank},
+    tables::{Actor, ActorRow, Band, Purse, PurseRow, Purses, Rank, actor, purse},
 };
 use std::time::Instant;
 
@@ -37,8 +37,14 @@ pub struct Sample {
     holdings: Ticks,
 }
 
-#[model]
-fn prepare(wallet: &mut Purse) {
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+enum Membership {
+    Aligned,
+    Shifted,
+}
+
+#[calculation]
+fn populate(wallet: &mut PurseRow, #[fixed] membership: Membership) {
     let seed = mix(wallet.id().row());
     wallet.broke = 0u32;
     let empty = At::<Band>::new(0);
@@ -49,18 +55,43 @@ fn prepare(wallet: &mut Purse) {
     wallet.income[empty] = ticks(0, 0);
     for rank in 0..const { Rank::ALL } {
         let at = At::<Rank>::new(rank);
-        let money = band(seed, rank);
-        let people = money.members;
-        wallet.members[at] = people;
+        let minimum = match const { membership } {
+            Membership::Aligned => 1u32,
+            Membership::Shifted => 2u32,
+        };
+        let money = band(seed, rank, minimum);
+        wallet.members[at] = money.members;
         wallet.amount[at] = narrowed(money.amount);
         wallet.height[at] = money.height;
         let band = At::<Band>::new(rank + 1);
+        let people = match const { membership } {
+            Membership::Aligned => money.members,
+            Membership::Shifted => {
+                money.members + select(rank == 2, 1, 0) - select(rank == 3, 1, 0)
+            }
+        };
         wallet.people[band] = people;
         wallet.working[band] = people / 2;
         wallet.bread[band] = ticks(people * 3, 0);
         wallet.coal[band] = ticks(people, 0);
         wallet.income[band] = ticks(people * 1_000_000, 0);
     }
+}
+
+#[model]
+fn prepare(wallet: &mut Purse) {
+    populate(&mut wallet, const { Membership::Aligned });
+}
+
+#[model]
+fn shift_membership(wallet: &mut Purse) {
+    populate(&mut wallet, const { Membership::Shifted });
+}
+
+#[model]
+fn realign(household: &Actor, wallets: Wallets) {
+    let fortune = wallets.look(&household.view());
+    wallets.close(&fortune);
 }
 
 #[model]
@@ -103,8 +134,8 @@ fn balance(wallet: &mut Sample, purses: Purses) {
 }
 
 #[calculation]
-fn band(seed: u32, rank: u32) -> Layer {
-    let people = 1 + (mix(seed + rank) & 255);
+fn band(seed: u32, rank: u32, minimum: u32) -> Layer {
+    let people = minimum + (mix(seed + rank) & 255);
     Layer {
         members: people,
         amount: ((people * (rank + 1) * 48) as u64),
@@ -118,7 +149,7 @@ fn allocate_bands(wallet: &mut Sample) {
     let mut amount = 0u64;
     let mut members = 0u32;
     for rank in 0..const { Rank::ALL } {
-        let money = band(seed, rank);
+        let money = band(seed, rank, 1u32);
         let rich = money
             .part(
                 (seed % 400 + 1) as u64,
@@ -139,8 +170,11 @@ fn count_buyers(wallet: &mut Sample) {
     let price = (seed % 400 + 1) as u64;
     let mut members = 0u32;
     for rank in 0..const { Rank::ALL } {
-        members +=
-            band(seed, rank).reaching(price, mix(seed + rank), const { HOUSEHOLD_CASH.shape });
+        members += band(seed, rank, 1u32).reaching(
+            price,
+            mix(seed + rank),
+            const { HOUSEHOLD_CASH.shape },
+        );
     }
     wallet.reached = members;
 }
@@ -150,7 +184,7 @@ fn make_change(wallet: &mut Sample) {
     let seed = mix(wallet.id().row());
     let mut cash = Spread::empty(const { HOUSEHOLD_CASH });
     for rank in 0..const { Rank::ALL } {
-        cash.restore(&band(seed, rank));
+        cash.restore(&band(seed, rank, 1u32));
     }
     let price = (seed % 200 + 1) as u64;
     let held = cash.amount();
@@ -181,7 +215,16 @@ fn main() -> Result<()> {
         42,
         Experiment::Baseline,
     )?;
-    let mut world = World::holding(&device, [TableStore::cleared::<Sample>(&device, ROWS)]);
+    let mut schema = Actor::schema();
+    schema.parts.clear();
+    schema
+        .columns
+        .retain(|column| matches!(column.id, actor::cash::ID | actor::living_members::ID));
+    let actors = TableStore::new(&device, schema.into(), &Extents::assumed(), ROWS);
+    let mut world = World::holding(
+        &device,
+        [TableStore::cleared::<Sample>(&device, ROWS), actors],
+    );
     world.keep(Store::laid(
         &device,
         Purse::NAME,
@@ -194,6 +237,8 @@ fn main() -> Result<()> {
         world.instance(prepare),
         world.instance(delivery),
         world.instance(balance),
+        world.instance(shift_membership),
+        world.instance(realign),
     ];
     for system in &systems {
         world.launch(std::slice::from_ref(system));
@@ -228,7 +273,18 @@ fn main() -> Result<()> {
         println!("{} median {:.3} ms", system.spec.name, times[SAMPLES / 2]);
     }
     let wallets = world.read::<Sample>()?;
+    let aligned = world
+        .read_columns(
+            Version::Live,
+            &[purse::people::ID, purse::members::ID, purse::bread::ID],
+        )?
+        .table::<Purse>();
     for row in 0..ROWS {
+        for slot in 0..Rank::ALL as usize {
+            let people = aligned.members(row, slot);
+            assert_eq!(aligned.people(row, slot + 1), people);
+            assert_eq!(aligned.bread(row, slot + 1), u64::from(people) * 3);
+        }
         let members = wallets.members(row);
         let cash = wallets.cash(row);
         assert!(members > 0);

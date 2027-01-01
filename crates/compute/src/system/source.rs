@@ -2,15 +2,17 @@ use cubecl::{
     ir::{
         AddressSpace,
         debug::leaf_line,
-        dialect::memory::{LoadOp, StoreOp},
+        dialect::memory::{DeclareVariableOp, LoadOp, StoreOp},
+        interfaces::TypedExt,
+        pliron::builtin::ops::ConstantOp,
         pliron::location::Location,
-        prelude::{Context, Op, Operation, OperationPtrExt, Ptr, Typed},
-        types::PointerType,
+        prelude::{Context, Op, Operation, OperationPtrExt, Ptr, Typed, Value},
+        types::{ArrayType, PointerType},
     },
     prelude::*,
 };
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct SourceWork {
@@ -100,11 +102,51 @@ impl std::fmt::Display for FunctionInfo {
     }
 }
 
+struct LiveValue {
+    remaining: usize,
+    words: usize,
+}
+
+#[derive(Default)]
+struct LiveWords {
+    values: HashMap<Value, LiveValue>,
+    current: usize,
+}
+
+impl LiveWords {
+    fn consume(&mut self, operand: Value) {
+        match self.values.get_mut(&operand) {
+            Some(value) if value.remaining == 1 => {
+                self.current -= value.words;
+                self.values.remove(&operand);
+            }
+            Some(value) => value.remaining -= 1,
+            None => (),
+        }
+    }
+
+    fn define(&mut self, ctx: &Context, result: Value) {
+        let remaining = result.num_uses(ctx);
+        if remaining > 0
+            && !result.get_type(ctx).deref(ctx).is::<PointerType>()
+            && let Some(bytes) = result.try_size(ctx)
+        {
+            let words = bytes.div_ceil(4);
+            self.current += words;
+            self.values.insert(result, LiveValue { remaining, words });
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct RuleSource {
     pub name: &'static str,
     pub definition: &'static str,
     pub lines: BTreeMap<String, SourceWork>,
+    pub local_array_words: usize,
+    pub peak_value_words: usize,
+    pub peak_location: Option<String>,
+    pub live_origins: BTreeMap<String, usize>,
     pub functions: Vec<FunctionInfo>,
     pub reads: Vec<String>,
     pub writes: Vec<String>,
@@ -147,15 +189,23 @@ impl RuleSource {
             name: spec.name,
             definition: spec.location,
             lines: BTreeMap::new(),
+            local_array_words: 0,
+            peak_value_words: 0,
+            peak_location: None,
+            live_origins: BTreeMap::new(),
             functions: functions.to_vec(),
             reads: Vec::new(),
             writes: Vec::new(),
         };
-        summary.record(scope.ctx(), scope.state().entry_func.get_operation());
+        summary.record(
+            scope.ctx(),
+            scope.state().entry_func.get_operation(),
+            &mut LiveWords::default(),
+        );
         summary
     }
 
-    fn record(&mut self, ctx: &Context, op: Ptr<Operation>) {
+    fn record(&mut self, ctx: &Context, op: Ptr<Operation>, live: &mut LiveWords) {
         let operation = op.deref(ctx);
         let key =
             Self::position(ctx, operation.loc()).unwrap_or_else(|| self.definition.to_owned());
@@ -175,12 +225,42 @@ impl RuleSource {
             counts.global_loads += usize::from(load);
             counts.global_stores += usize::from(store);
         }
+        if op.is_op::<DeclareVariableOp>(ctx)
+            && let Some(pointer) = operation
+                .get_result(0)
+                .get_type(ctx)
+                .deref(ctx)
+                .downcast_ref::<PointerType>()
+            && pointer.address_space == AddressSpace::Local
+            && pointer.inner.deref(ctx).is::<ArrayType>()
+            && let Some(bytes) = pointer.inner.try_size(ctx)
+        {
+            self.local_array_words += bytes.div_ceil(4);
+        }
+        operation
+            .operands()
+            .for_each(|operand| live.consume(operand));
         for child in operation
             .regions()
             .flat_map(|region| region.iter(ctx))
             .flat_map(|block| block.iter(ctx))
         {
-            self.record(ctx, child);
+            self.record(ctx, child, live);
+        }
+        if !op.is_op::<ConstantOp>(ctx) {
+            operation
+                .results()
+                .for_each(|result| live.define(ctx, result));
+        }
+        if live.current > self.peak_value_words {
+            self.peak_value_words = live.current;
+            self.peak_location = Self::position(ctx, operation.loc());
+            self.live_origins.clear();
+            for (result, value) in &live.values {
+                let origin = Self::position(ctx, &result.loc(ctx))
+                    .unwrap_or_else(|| self.definition.to_owned());
+                *self.live_origins.entry(origin).or_default() += value.words;
+            }
         }
     }
 }
