@@ -1,4 +1,4 @@
-use super::super::Scalar;
+use super::super::{Functions, Helper, Scalar, Symbols};
 use crate::columns::{argument, path_name, type_name};
 use bad_econ_ir::{Binary, Unsigned, Width};
 use std::collections::{BTreeMap, BTreeSet};
@@ -307,6 +307,23 @@ impl Data {
         }
     }
 
+    pub fn words(&self) -> usize {
+        match self {
+            Self::Unit => 0,
+            Self::Scalar(n) if n.wide() => 2,
+            Self::Primitive(name) if matches!(name.as_str(), "i64" | "f64") => 2,
+            Self::Record(name) if name == "Ticks" || name == "Vec2" => 2,
+            Self::Record(name) if name == "Vec3" => 3,
+            Self::Product(fields) => fields.iter().map(Self::words).sum(),
+            Self::Collection(series) if series.storage == Storage::Array => {
+                let elements = series.capacity.unwrap_or(1).min(64) as usize;
+                elements.saturating_mul(series.item.words()).min(64)
+            }
+            Self::Collection(_) => 2,
+            _ => 1,
+        }
+    }
+
     pub fn contains_storage(&self) -> bool {
         match self {
             Self::Reference(_)
@@ -384,9 +401,11 @@ impl Data {
 
 #[derive(Default)]
 pub(in crate::model) struct Types {
-    fields: BTreeMap<String, BTreeMap<String, Type>>,
+    fields: BTreeMap<String, BTreeMap<syn::Ident, Type>>,
     enums: BTreeSet<String>,
     results: BTreeMap<String, Type>,
+    functions: Functions,
+    helpers: BTreeMap<String, BTreeMap<syn::Ident, Helper>>,
 }
 
 impl Types {
@@ -398,9 +417,7 @@ impl Types {
                     let fields = record
                         .fields
                         .iter()
-                        .filter_map(|field| {
-                            Some((field.ident.as_ref()?.to_string(), field.ty.clone()))
-                        })
+                        .filter_map(|field| Some((field.ident.clone()?, field.ty.clone())))
                         .collect();
                     types.fields.insert(record.ident.to_string(), fields);
                 }
@@ -418,7 +435,64 @@ impl Types {
                 _ => (),
             }
         }
+        types.functions = Functions::collect(items);
+        for item in items {
+            if let Item::Impl(block) = item
+                && block.trait_.is_none()
+            {
+                let owner = type_name(&block.self_ty);
+                let fields = types
+                    .fields
+                    .get(&owner)
+                    .into_iter()
+                    .flatten()
+                    .map(|(name, ty)| (name.clone(), Scalar::declared(ty)))
+                    .collect();
+                let mut symbols = Symbols::inline(fields);
+                symbols.functions = types.functions.clone();
+                symbols.methods(block.items.iter().filter_map(|item| match item {
+                    syn::ImplItem::Fn(f)
+                        if f.sig.generics.params.is_empty()
+                            && f.sig.receiver().is_some_and(|r| {
+                                r.reference.is_some() && r.mutability.is_none()
+                            })
+                            && f.attrs.iter().all(|a| a.path().is_ident("doc")) =>
+                    {
+                        Some(f)
+                    }
+                    _ => None,
+                }));
+                types
+                    .helpers
+                    .entry(owner)
+                    .or_default()
+                    .extend(symbols.helpers);
+            }
+        }
         types
+    }
+
+    pub(super) fn function(&self, path: &syn::ExprPath, arity: usize) -> Option<&Helper> {
+        path.qself.is_none().then_some(())?;
+        self.functions.resolve(&path.path, arity)
+    }
+
+    pub(super) fn helper(&self, base: &Data, call: &ExprMethodCall) -> Option<&Helper> {
+        (matches!(&*call.receiver,Expr::Path(p) if p.path.is_ident("self"))
+            && call.turbofish.is_none())
+        .then_some(())?;
+        let Data::Reference(inner) = base else { None? };
+        let Data::Record(owner) = &**inner else { None? };
+        self.helpers
+            .get(owner)?
+            .get(&call.method)
+            .filter(|h| h.arity == call.args.len())
+    }
+
+    pub fn column(&self, owner: &syn::Ident, name: &syn::Ident) -> bool {
+        self.fields
+            .get(&owner.to_string())
+            .is_some_and(|fields| fields.contains_key(name))
     }
 
     fn add(&mut self, owner: &str, sig: &Signature) {
@@ -488,7 +562,7 @@ impl Types {
             (Data::Record(owner), Member::Named(name)) => self
                 .fields
                 .get(owner)
-                .and_then(|fields| fields.get(&name.to_string()))
+                .and_then(|fields| fields.get(name))
                 .map_or(Data::Unresolved, |ty| self.resolve(ty)),
             _ => Data::Unresolved,
         }

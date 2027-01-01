@@ -65,6 +65,18 @@ WHERE run_id = (SELECT max(run_id) FROM compiler_columns)
 
 Use `compiler_functions.inputs` and `outputs` for source paths such as `self.total`. The `ranges`, `collections`, `conflicts` and `boundaries` lists describe the compiler's inferences. `compiler_columns` records the resolved columns per system variant, including index and filter dependencies. `compiler_dependencies` pairs writers and readers that share a column in the same run. A pair shows a possible data dependency across cached variants. Use the execution plan for schedule order and `gpu_launches` for operations that actually ran. When combining function and source-line counts, aggregate each table by run and variant before joining. Each variant can contain several functions and several source lines.
 
+Use `compiler_plans` for estimated live 32-bit words, helpers resolved in source analysis and the iterator and storage decisions recorded on each rule. Join to `compiler_functions` by run, variant, system and function name. The peak is an estimate of pressure, and a resolved helper can still read columns or report faults.
+
+```sql
+SELECT system, function_name, peak_live, peak_words, resolved, optimizations
+FROM compiler_plans JOIN compiler_functions USING (run_id, variant, system, function_name)
+WHERE run_id = (SELECT max(run_id) FROM compiler_plans)
+ORDER BY peak_words DESC LIMIT 15;
+
+SELECT system, function_name, unnest(optimizations) AS decision
+FROM compiler_plans WHERE run_id = (SELECT max(run_id) FROM compiler_plans);
+```
+
 Use the same source profile to inspect backend rewrites with `SELECT * FROM compiler_folds ORDER BY run_id DESC`. Counts cover compilations since process startup, including setup and skipped days. A shader loaded from the disk cache needs no compiler passes and contributes zero rewrites. The counters describe backend transformations. Several passes can rewrite the same expression. Use `source_lines` for the input to those passes and `gpu_time` for measured time.
 
 | `optimization` | What one rewrite means |
@@ -76,6 +88,9 @@ Use the same source profile to inspect backend rewrites with `SELECT * FROM comp
 | `reused_quotient` | A preceding division by a known nonzero divisor supplies the quotient for a remainder. |
 | `record_projection` | A field read can use the value passed to its constructor. |
 | `commuted_integer_expression` | Reversing the operands of a commutative integer operation finds an existing result. |
+| `common_branch_integer` | Both arms share an unsigned expression moved before the branch. |
+| `branch_and_continuation_integer` | An expression needed in a branch and later in its parent block moves before the branch. |
+| `loop_invariant_integer` | A loop can use an unsigned result computed before entry. |
 
 ## Compare runs
 

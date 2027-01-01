@@ -6,9 +6,11 @@ mod helpers;
 mod lazy;
 pub(super) use helpers::{helpers, infer, methods};
 mod ordered;
+mod packing;
 mod reduction;
 mod scan;
 mod stages;
+mod storage;
 mod targets;
 pub(super) use targets::Imports;
 
@@ -41,6 +43,7 @@ struct Sources<'a> {
     owner: &'a Ident,
     populations: &'a [Population],
     lists: BTreeSet<Ident>,
+    spaces: storage::StoragePlan,
     sparse: BTreeSet<Ident>,
 }
 
@@ -576,8 +579,18 @@ impl Read {
 }
 
 pub(super) struct Launch {
+    decisions: Vec<String>,
     pub lanes: Option<Ident>,
     pub hint: proc_macro2::TokenStream,
+}
+
+impl Launch {
+    pub fn annotate(&self, analysis: Expr) -> Expr {
+        let decisions = &self.decisions;
+        parse_quote!(::bad_econ_core::model::query::FunctionInfo {
+            optimizations:&[#(#decisions),*], ..#analysis
+        })
+    }
 }
 
 pub(super) fn compile<'a>(
@@ -595,6 +608,7 @@ pub(super) fn compile<'a>(
         populations,
         sparse: BTreeSet::new(),
         lists: BTreeSet::new(),
+        spaces: Default::default(),
     };
     let mut plan = match output {
         syn::ReturnType::Default => Plan::Cooperative,
@@ -614,6 +628,7 @@ pub(super) fn compile<'a>(
     super::ownership::References.visit_block_mut(block);
     sources.collections(block);
     lazy::Deferred::expand(&sources, block)?;
+    sources.spaces = storage::StoragePlan::plan(&sources, block)?;
     let mut compiler = Compiler {
         sources,
         inputs,
@@ -645,7 +660,11 @@ pub(super) fn compile<'a>(
         }
         _ => quote!(),
     };
-    Ok(Launch { lanes, hint })
+    Ok(Launch {
+        lanes,
+        hint,
+        decisions: compiler.sources.spaces.decisions,
+    })
 }
 
 fn lower_calculation(
@@ -726,6 +745,7 @@ fn calculation(sig: &mut syn::Signature, block: &mut Block) -> Result<()> {
         populations: &[],
         sparse: BTreeSet::new(),
         lists: BTreeSet::new(),
+        spaces: Default::default(),
     };
     for arg in &sig.inputs {
         if let FnArg::Typed(input) = arg
@@ -745,6 +765,7 @@ fn calculation(sig: &mut syn::Signature, block: &mut Block) -> Result<()> {
     super::ownership::References.visit_block_mut(block);
     sources.collections(block);
     lazy::Deferred::expand(&sources, block)?;
+    sources.spaces = storage::StoragePlan::plan(&sources, block)?;
     let mut inputs = BTreeSet::new();
     Compiler {
         sources,
@@ -967,6 +988,7 @@ impl Compiler<'_> {
                 },
             }
         }
+        packing::group(&mut steps, &self.sources);
         let sequence = Sequence::analyze(&steps, plan, &self.sources.sparse);
         let Sequence {
             plan,
@@ -1046,6 +1068,17 @@ impl Compiler<'_> {
         result: &mut Vec<Stmt>,
     ) -> Result<()> {
         if let Some(first) = pending.first() {
+            if pending.len() > 1 {
+                let names = pending
+                    .iter()
+                    .map(|q| q.result.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                self.sources
+                    .spaces
+                    .decisions
+                    .push(format!("one traversal for {names}"));
+            }
             if matches!(plan, Plan::Cooperative) {
                 for query in pending.iter().filter(|query| {
                     Execution::estimate(query, &self.sources.sparse) == Execution::Search

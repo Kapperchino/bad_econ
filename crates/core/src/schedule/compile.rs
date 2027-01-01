@@ -280,6 +280,14 @@ fn same_rows(left: &[SystemInstance], right: &[SystemInstance]) -> bool {
     }
 }
 
+fn peak_words<'a>(systems: impl Iterator<Item = &'a SystemInstance>) -> usize {
+    systems
+        .flat_map(|system| system.spec.functions.iter())
+        .map(|function| function.peak_words)
+        .max()
+        .unwrap_or_default()
+}
+
 fn joins<C>(
     group: &[usize],
     stage: usize,
@@ -328,10 +336,22 @@ fn joins<C>(
         .map(|touch| touch.column)
         .collect::<BTreeSet<_>>();
     let budget = world.device.capabilities.live_columns();
+    let pressure = peak_words(
+        group
+            .iter()
+            .chain([&stage])
+            .flat_map(|&at| instances[at].iter()),
+    );
+    let carried = members
+        .iter()
+        .map(|member| member.writes.len())
+        .sum::<usize>()
+        .saturating_sub(access.writes.len());
     same_extent
         && same_gate
         && independent
         && live.len() <= budget
+        && pressure.saturating_add(carried) <= budget * 2
         && bound_together(&members, world)
 }
 
@@ -830,9 +850,10 @@ impl<C: Driver> CompiledSchedule<C> {
                     if systems.len() > 1 {
                         let _ = writeln!(
                             text,
-                            "    fused {} rules, budget {} columns",
+                            "    fused {} rules, budget {} columns, peak {} estimated live words",
                             systems.len(),
-                            world.device.capabilities.live_columns()
+                            world.device.capabilities.live_columns(),
+                            peak_words(systems.iter())
                         );
                     }
                     let report = systems

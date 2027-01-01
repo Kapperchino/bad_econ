@@ -210,7 +210,7 @@ impl Fold {
                         let buffer = Input::Vector {
                             entity,
                             ty: ty.clone(),
-                            slot: inputs.len(),
+                            slot: sources.spaces.slot(result, inputs.len()),
                             layout,
                         };
                         let space = buffer.binding();

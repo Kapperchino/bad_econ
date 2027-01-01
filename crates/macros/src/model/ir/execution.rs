@@ -5,7 +5,7 @@ use super::{
 use std::collections::BTreeSet;
 use syn::{Expr, Ident, Lit, Stmt};
 
-fn constant(expr: &Expr) -> Option<u32> {
+pub(in crate::model) fn constant(expr: &Expr) -> Option<u32> {
     match expr {
         Expr::Lit(literal) => match &literal.lit {
             Lit::Int(n) => n.base10_parse().ok(),
@@ -20,7 +20,7 @@ fn constant(expr: &Expr) -> Option<u32> {
     }
 }
 
-fn bound(source: &Source) -> Option<u32> {
+pub(in crate::model) fn bound(source: &Source) -> Option<u32> {
     match source {
         Source::Range { first, past } => Some(constant(past)?.saturating_sub(constant(first)?)),
         Source::Concat { .. }

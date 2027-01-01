@@ -307,6 +307,7 @@ where
         func_passes.add_pass(SCCPPass);
         // Ahead of the CSE, which merges the casts and widths each lane's load brings.
         func_passes.add_pass(ScalarExtractPass::default());
+        func_passes.add_pass(cubecl_opt::passes::simple_cse::StructuredMotion);
         func_passes.add_pass(SimpleCSEPass::with_memory());
         func_passes.add_pass(SimplifyOpsPass::default());
         func_passes.add_pass(CanonicalizePass::default());

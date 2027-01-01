@@ -1,5 +1,9 @@
 use super::{Optimizer, Substitute, slice};
 use crate::columns::type_name;
+use crate::model::ir::{
+    Effect, Query,
+    chain::{Chain, Storage},
+};
 use quote::format_ident;
 use std::collections::{BTreeMap, BTreeSet};
 use syn::{
@@ -24,6 +28,43 @@ struct Candidate {
     cost: usize,
 }
 
+fn paired(method: &ImplItemFn, optimizer: &Optimizer) -> Option<()> {
+    let (head, rest) = method.block.stmts.split_first()?;
+    let read = |stmt: &Stmt| {
+        let Stmt::Local(local) = stmt else { None? };
+        let init = super::local(stmt)?;
+        let chain = Chain::parse(&init.expr, |name| {
+            method.sig.inputs.iter().find_map(|arg| {
+                slice(arg)?;
+                let FnArg::Typed(binding) = arg else { None? };
+                matches!(&*binding.pat,Pat::Ident(id) if id.ident==*name)
+                    .then_some(Storage::Population)
+            })
+        })
+        .ok()??;
+        Query::new(local, chain).ok()
+    };
+    let first = read(head)?;
+    let mut locals = BTreeSet::new();
+    let other = rest
+        .iter()
+        .take_while(|stmt| super::local(stmt).is_some())
+        .find(|stmt| {
+            let binder = match stmt {
+                Stmt::Local(l) if let Pat::Ident(id) = &l.pat => &id.ident,
+                _ => unreachable!(),
+            };
+            let init = super::local(stmt).expect("immutable local");
+            let barrier = optimizer.symbols.lower(&init.expr).effect != Effect::Pure;
+            if !barrier {
+                locals.insert(binder.clone());
+            }
+            barrier
+        })?;
+    let next = read(other)?;
+    (next.compatible(&[first]) && locals.iter().all(|id| !next.depends_on(id))).then_some(())
+}
+
 impl Candidate {
     fn stateful(method: &ImplItemFn, optimizer: &Optimizer) -> Option<Self> {
         let first = method.block.stmts.first()?;
@@ -40,7 +81,8 @@ impl Candidate {
                     cost: condition.cost,
                 })
             }
-            _ => Self::of(&super::local(first)?.expr, method, optimizer).filter(|c| c.cost >= 8),
+            _ => Self::of(&super::local(first)?.expr, method, optimizer)
+                .filter(|c| c.cost >= 8 && paired(method, optimizer).is_none()),
         }
     }
 

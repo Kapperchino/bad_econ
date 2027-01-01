@@ -1,4 +1,4 @@
-use super::super::{Arm, Scalar, Scope, assignment};
+use super::super::{Arm, Effect, Helper, Scalar, Scope, assignment};
 use super::{
     control::{self, Cycle, Repeat},
     graph::{End, Graph, Id, Kind, Operation},
@@ -371,6 +371,26 @@ impl<'a> Lower<'a> {
         self.op(Operation::Closure, Data::Closure(Box::new(output)), inputs)
     }
 
+    fn resolved(&mut self, name: &syn::Ident, helper: &Helper, inputs: &[Id]) -> Data {
+        self.graph.memory.calls.insert(name.to_string());
+        self.graph.memory.resolved.insert(name.to_string());
+        self.graph.memory.effects.insert("call");
+        if helper.effect == Effect::Checked {
+            self.graph.memory.effects.insert("fault");
+        }
+        for column in &helper.columns {
+            if let Some(base) = self.graph.place(inputs[0]) {
+                self.graph
+                    .memory
+                    .note(base.field(column.to_string()), Access::Read);
+            }
+        }
+        match helper.specialize(inputs[1..].iter().map(|id| self.graph.ty(*id).scalar())) {
+            Scalar::Unknown => self.types.resolve(&helper.result),
+            ty => Data::Scalar(ty),
+        }
+    }
+
     fn method(&mut self, call: &syn::ExprMethodCall) -> Id {
         let receiver = self.expr(&call.receiver);
         let mut inputs = vec![receiver];
@@ -401,7 +421,22 @@ impl<'a> Lower<'a> {
                 ty => ty.clone(),
             })
             .collect::<Vec<_>>();
-        let ty = self.types.method(self.graph.ty(receiver), call, &args);
+        if let Some(helper) = self.types.helper(self.graph.ty(receiver), call) {
+            let ty = self.resolved(&call.method, helper, &inputs);
+            self.op(Operation::Call, ty, inputs)
+        } else {
+            self.builtin(call, receiver, inputs, &args)
+        }
+    }
+
+    fn builtin(
+        &mut self,
+        call: &syn::ExprMethodCall,
+        receiver: Id,
+        inputs: Vec<Id>,
+        args: &[Data],
+    ) -> Id {
+        let ty = self.types.method(self.graph.ty(receiver), call, args);
         self.graph.memory.call(&call.method, &inputs);
         match call.method.to_string().as_str() {
             "consume" | "produce" | "transfer" | "claim" | "set" | "insert" | "remove" | "push"
@@ -442,6 +477,13 @@ impl<'a> Lower<'a> {
         let mut inputs = vec![callee];
         inputs.extend(call.args.iter().map(|arg| self.expr(arg)));
         let ty = match &*call.func {
+            Expr::Path(p)
+                if let Some(helper) = self.types.function(p, call.args.len())
+                    && let Some(segment) = p.path.segments.last()
+                    && self.state.value(&segment.ident).is_none() =>
+            {
+                self.resolved(&segment.ident, helper, &inputs)
+            }
             Expr::Path(p) if let Some(segment) = p.path.segments.last() => {
                 self.graph.memory.call(&segment.ident, &inputs[1..]);
                 self.types.called(&p.path)

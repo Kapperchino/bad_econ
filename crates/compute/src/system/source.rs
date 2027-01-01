@@ -29,9 +29,12 @@ pub struct FunctionInfo {
     pub merges: usize,
     pub uses: usize,
     pub peak_live: usize,
+    pub peak_words: usize,
+    pub optimizations: &'static [&'static str],
     pub escapes: usize,
     pub aliases: usize,
     pub calls: &'static [&'static str],
+    pub resolved: &'static [&'static str],
     pub conflicts: &'static [&'static str],
     pub ranges: &'static [&'static str],
     pub effects: &'static [&'static str],
@@ -65,7 +68,7 @@ impl std::fmt::Display for FunctionInfo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{} -> {}, {} blocks, {} SSA values, {} merges, {} uses, {} peak live, {} escaping, {} possible aliases",
+            "{} -> {}, {} blocks, {} SSA values, {} merges, {} uses, {} peak live, {} estimated live words, {} escaping, {} possible aliases",
             self.name,
             self.result,
             self.blocks,
@@ -73,12 +76,15 @@ impl std::fmt::Display for FunctionInfo {
             self.merges,
             self.uses,
             self.peak_live,
+            self.peak_words,
             self.escapes,
             self.aliases
         )?;
         for (label, items) in [
+            ("optimizations", self.optimizations),
             ("effects", self.effects),
             ("calls", self.calls),
+            ("resolved", self.resolved),
             ("possible aliases", self.conflicts),
             ("bounds", self.ranges),
             ("reads", self.inputs),
@@ -121,6 +127,7 @@ impl RuleSource {
                 .into_iter()
                 .chain(cubecl_opt::passes::ranges::RangePass::counts())
                 .chain(cubecl_opt::passes::simple_cse::SimpleCSEPass::counts())
+                .chain(cubecl_opt::passes::simple_cse::StructuredMotion::counts())
                 .collect(),
             false => BTreeMap::new(),
         }

@@ -8,17 +8,24 @@ WITH parsed AS (
         '[{"name":"VARCHAR","definition":"VARCHAR","lines":"JSON","reads":["VARCHAR"],"writes":["VARCHAR"],
            "functions":[{"name":"VARCHAR","result":"VARCHAR","blocks":"UBIGINT","definitions":"UBIGINT",
               "merges":"UBIGINT","uses":"UBIGINT","peak_live":"UBIGINT","escapes":"UBIGINT","aliases":"UBIGINT",
-              "calls":["VARCHAR"],"effects":["VARCHAR"],"inputs":["VARCHAR"],"outputs":["VARCHAR"],
+              "peak_words":"UBIGINT","optimizations":["VARCHAR"],"resolved":["VARCHAR"],"calls":["VARCHAR"],"effects":["VARCHAR"],"inputs":["VARCHAR"],"outputs":["VARCHAR"],
               "conflicts":["VARCHAR"],"ranges":["VARCHAR"],"collections":["VARCHAR"],"boundaries":["VARCHAR"]}]}]') AS items
     FROM incoming
 )
 SELECT run_id,generate_subscripts(items,1) AS variant,unnest(items,recursive:=true) FROM parsed;
 
 CREATE TABLE IF NOT EXISTS compiler_functions AS
-SELECT run_id,variant,name AS system,definition,entry.name AS function_name,entry.* EXCLUDE(name)
+SELECT run_id,variant,name AS system,definition,entry.name AS function_name,entry.* EXCLUDE(name,peak_words,optimizations,resolved)
 FROM (SELECT run_id,variant,name,definition,unnest(functions) AS entry FROM compiler_sources) LIMIT 0;
 INSERT INTO compiler_functions
-SELECT run_id,variant,name,definition,entry.name,entry.* EXCLUDE(name)
+SELECT run_id,variant,name,definition,entry.name,entry.* EXCLUDE(name,peak_words,optimizations,resolved)
+FROM (SELECT run_id,variant,name,definition,unnest(functions) AS entry FROM compiler_sources);
+
+CREATE TABLE IF NOT EXISTS compiler_plans (
+    run_id BIGINT, variant BIGINT, system VARCHAR, function_name VARCHAR, peak_words UBIGINT, optimizations VARCHAR[], resolved VARCHAR[]
+);
+INSERT INTO compiler_plans
+SELECT run_id,variant,name,entry.name,entry.peak_words,entry.optimizations,entry.resolved
 FROM (SELECT run_id,variant,name,definition,unnest(functions) AS entry FROM compiler_sources);
 
 CREATE OR REPLACE VIEW compiler_effects AS

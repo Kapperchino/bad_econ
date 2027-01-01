@@ -177,6 +177,7 @@ impl WgslCompiler {
         func_passes.add_pass(UnsignedPass::default());
         func_passes.add_pass(cubecl_opt::passes::ranges::RangePass);
         func_passes.add_pass(SCCPPass);
+        func_passes.add_pass(cubecl_opt::passes::simple_cse::StructuredMotion);
         func_passes.add_pass(SimpleCSEPass::with_memory());
         func_passes.add_pass(SimplifyOpsPass::default());
         func_passes.add_pass(CanonicalizePass::default());

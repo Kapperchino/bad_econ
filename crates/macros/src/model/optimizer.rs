@@ -1,5 +1,5 @@
 use super::{
-    ir::{Effect, Functions, Helper, Program, Scalar, Symbols, Target as Store},
+    ir::{Effect, Functions, Program, Scalar, Symbols, Target as Store},
     population::{self, Population},
 };
 mod graph;
@@ -291,20 +291,7 @@ impl Optimizer {
                     .insert(method.sig.ident.clone(), method.clone());
             }
         }
-        let mut count = None;
-        while count != Some(plan.symbols.helpers.len()) {
-            count = Some(plan.symbols.helpers.len());
-            for method in helpers.clone() {
-                if !plan.symbols.helpers.contains_key(&method.sig.ident)
-                    && let Some(helper) =
-                        Helper::summarize(&plan.symbols, &method.sig, &method.block)
-                {
-                    plan.symbols
-                        .helpers
-                        .insert(method.sig.ident.clone(), helper);
-                }
-            }
-        }
+        plan.symbols.methods(helpers);
         plan
     }
 
@@ -467,23 +454,71 @@ impl Optimizer {
     }
 }
 
+#[derive(Default)]
+struct StageCost {
+    work: usize,
+    columns: BTreeMap<Ident, usize>,
+    peak: usize,
+}
+
+impl StageCost {
+    fn add(&mut self, next: &Self) {
+        self.work += next.work;
+        self.columns.extend(next.columns.clone());
+        self.peak = self.peak.max(next.peak);
+    }
+
+    fn pressure(&self) -> usize {
+        self.columns.values().sum::<usize>() + self.peak
+    }
+
+    fn crowded(&self, next: &Self) -> bool {
+        let additional = next
+            .columns
+            .iter()
+            .filter(|(name, _)| !self.columns.contains_key(*name))
+            .map(|(_, width)| width)
+            .sum::<usize>();
+        self.columns.values().sum::<usize>() + additional + self.peak.max(next.peak) > 24
+    }
+}
+
 impl Optimizer {
-    fn stage_costs(&self, method: &ImplItemFn, owner: &Type) -> Option<Vec<usize>> {
-        const SPLIT_AT: usize = 48;
+    fn stage_costs(&self, method: &ImplItemFn, owner: &Type) -> Option<Vec<StageCost>> {
         (method.block.stmts.len() > 1).then_some(())?;
+        let mut total = StageCost::default();
         let costs = self
             .derivation(method, owner)?
             .program
             .steps
             .into_iter()
             .map(|step| {
-                matches!(step.target, Store::Column(_)).then_some(())?;
+                let Store::Column(output) = step.target else {
+                    None?
+                };
                 let rhs = step.value?;
-                rhs.closed().then(|| 3 + rhs.cost)
+                rhs.closed().then_some(())?;
+                let columns = rhs
+                    .columns()
+                    .into_iter()
+                    .chain([output.clone()])
+                    .map(|field| {
+                        let width = 1 + usize::from(
+                            self.symbols.fields.get(&field).is_some_and(|ty| ty.wide()),
+                        );
+                        (field, width)
+                    })
+                    .collect();
+                let cost = StageCost {
+                    work: 3 + rhs.cost,
+                    columns,
+                    peak: rhs.peak_words(),
+                };
+                total.add(&cost);
+                Some(cost)
             })
             .collect::<Option<Vec<_>>>()?;
-        (costs.iter().sum::<usize>() > SPLIT_AT).then_some(())?;
-        Some(costs)
+        (total.work > 48 || total.pressure() > 24).then_some(costs)
     }
 
     fn partition(&self, block: &mut ItemImpl) {
@@ -494,18 +529,20 @@ impl Optimizer {
                 ImplItem::Fn(mut method)
                     if let Some(costs) = self.stage_costs(&method, &block.self_ty) =>
                 {
-                    let mut work = 0;
+                    let mut stage = StageCost::default();
                     let mut groups = vec![Vec::new()];
                     for (stmt, cost) in std::mem::take(&mut method.block.stmts)
                         .into_iter()
                         .zip(costs)
                     {
-                        if work > 0 && work + cost > STAGE_BUDGET {
+                        if stage.work > 0
+                            && (stage.work + cost.work > STAGE_BUDGET || stage.crowded(&cost))
+                        {
                             groups.push(Vec::new());
-                            work = 0;
+                            stage = StageCost::default();
                         }
                         groups.last_mut().expect("first stage").push(stmt);
-                        work += cost;
+                        stage.add(&cost);
                     }
                     for (at, group) in groups.into_iter().enumerate() {
                         let mut part = method.clone();

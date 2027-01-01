@@ -1,7 +1,7 @@
 pub(super) mod flow;
 mod helper;
 pub(super) use helper::{Functions, Helper};
-mod execution;
+pub(super) mod execution;
 pub(super) use execution::Execution;
 mod sequence;
 pub(super) use sequence::{Delegation, Plan, Sequence, Step};
@@ -72,6 +72,20 @@ impl Symbols {
                 Some(name)
             }
             _ => None,
+        }
+    }
+
+    pub fn methods<'a>(&mut self, methods: impl Iterator<Item = &'a syn::ImplItemFn> + Clone) {
+        let mut count = None;
+        while count != Some(self.helpers.len()) {
+            count = Some(self.helpers.len());
+            for method in methods.clone() {
+                if !self.helpers.contains_key(&method.sig.ident)
+                    && let Some(summary) = Helper::summarize(self, &method.sig, &method.block)
+                {
+                    self.helpers.insert(method.sig.ident.clone(), summary);
+                }
+            }
         }
     }
 
@@ -175,9 +189,9 @@ impl<'a> Op<'a> {
             }
             Expr::Call(call)
                 if let Expr::Path(path) = &*call.func
-                    && let Some(name) = path.path.get_ident()
-                    && let Some(helper) = symbols.functions.get(name)
-                    && helper.arity == call.args.len() =>
+                    && path.qself.is_none()
+                    && let Some(helper) =
+                        symbols.functions.resolve(&path.path, call.args.len()) =>
             {
                 Self::Helper(helper)
             }
@@ -335,14 +349,18 @@ impl<'a> Value<'a> {
             }
             _ => op.effect(),
         };
-        let effect = inputs.iter().fold(base, |e, v| e.max(v.effect));
+        let arguments = match op {
+            Op::Helper(_) => &inputs[1..],
+            _ => inputs.as_slice(),
+        };
+        let effect = arguments.iter().fold(base, |e, v| e.max(v.effect));
         let cost = inputs
             .iter()
             .fold(op.cost(), |c, v| c.saturating_add(v.cost));
         let scalar = match op {
             Op::Name(name) => locals.get(name),
             Op::Load(name) => symbols.fields.get(name).copied().unwrap_or_default(),
-            Op::Helper(h) => h.scalar,
+            Op::Helper(h) => h.specialize(arguments.iter().map(|v| v.scalar)),
             _ => Scalar::infer(source, &inputs),
         };
         Self {
@@ -353,6 +371,16 @@ impl<'a> Value<'a> {
             effect,
             cost,
         }
+    }
+
+    pub fn peak_words(&self) -> usize {
+        let mut retained = 0;
+        let mut peak = 1 + usize::from(self.scalar.wide());
+        for child in &self.inputs {
+            peak = peak.max(retained + child.peak_words());
+            retained += 1 + usize::from(child.scalar.wide());
+        }
+        peak
     }
 
     pub fn walk(&self, visit: &mut impl FnMut(&Self)) {

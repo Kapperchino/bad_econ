@@ -6,16 +6,16 @@ The game defines entities, relationships and rules in a Rust `#[model]` module. 
 
 | # | Capability | Coverage and limits |
 | --- | --- | --- |
-| 1 | Common subexpression elimination | **Extended.** The [scalar pass](../macros/src/model/optimizer/scalar.rs) reuses identical field-based expressions in inline methods, named rules and calculations with row or view arguments. It works within a block, including inside a branch. Writes to a dependency, a shadowed receiver or an unknown call prevent reuse across that boundary. |
+| 1 | Common subexpression elimination | **Extended.** The [scalar pass](../macros/src/model/optimizer/scalar.rs) reuses identical field-based expressions in inline methods, named rules and calculations with row or view arguments. The GPU pass also factors matching unsigned expressions across both branch arms and across a branch and its continuation. Writes to a dependency, a shadowed receiver or an unknown call prevent reuse across that boundary. |
 | 2 | Field caching | **Extended.** Repeated field reads can become locals. Compatible [reductions](../macros/src/model/query/scan.rs) can share a projected field while keeping their casts separate. |
-| 3 | Loop-invariant code motion | **New.** A simple range loop can move arithmetic on unchanged entity fields outside its body. Indexed reads, unknown calls and divisions keep their evaluation order. |
-| 4 | Iterator fusion | **Extended.** Independent reductions on a common lazy source can share a traversal. Cursor state, ordered adapters, data dependencies and scratch pressure can require separate traversals. |
+| 3 | Loop-invariant code motion | **New.** The source pass can move unchanged field expressions outside a range loop. The GPU pass moves unsigned arithmetic with invariant operands above range and while loops. It leaves memory operations and unproven divisors in place. |
+| 4 | Iterator fusion | **Extended.** Independent reductions on a common lazy source can share a traversal, including across eligible scalar bindings or an independent count. Cursor state, ordered adapters, data dependencies and scratch pressure can require separate traversals. |
 | 5 | Partial evaluation | **Extended.** The compiler resolves constant boolean conditions, including short-circuiting. It also uses literal range bounds when estimating query work. |
 | 6 | Dead work elimination | **Extended.** The compiler removes unreachable constant branches and unused chains of immutable locals computed from pure expressions. Unknown calls, indexed reads, divisions and writes are preserved. |
-| 7 | Kernel splitting | **Extended.** The [optimizer](../macros/src/model/optimizer.rs) estimates each eligible assignment from its write and expression cost. Pure inline rules above 48 work units split at assignment boundaries with a target of 32 units per stage. A single expression stays intact. Rules with other effects keep their execution order. The scheduler can combine compatible groups again. |
+| 7 | Kernel splitting | **Extended.** The [optimizer](../macros/src/model/optimizer.rs) estimates each eligible assignment from its write and expression cost. A pure inline rule exceeding 48 work units or 24 estimated words can split at assignment boundaries, targeting 32 work units and 24 words per stage. A single expression stays intact. Rules with other effects keep their execution order. The scheduler can combine compatible groups again. |
 | 8 | Kernel fusion | **Extended.** The [scheduler](src/schedule/compile.rs) checks row ordering, dependencies, gates, cadence, device bindings and live columns before combining passes. |
 | 9 | Numeric range inference | **New.** The model compiler tracks lower and upper bounds through unsigned casts, masks, remainders, immutable locals, simple branches and read-only helpers. It uses those bounds for arithmetic and storage layout. The result retains its declared type. |
-| 10 | Register pressure management | **New.** Fusion uses estimates of live accumulator words and distinct columns. The backend still assigns hardware registers. A budget cannot guarantee zero spills. |
+| 10 | Register pressure management | **New.** Fusion uses estimates of live accumulator words, peak live values weighted by width, outputs carried across rules and distinct columns. The backend still assigns hardware registers. A budget cannot guarantee zero spills. |
 
 ## Reusing work
 
@@ -105,6 +105,18 @@ The [lowering pass](../macros/src/model/ir/flow/lower.rs) analyzes model functio
 | C12 · Verification | Checks predecessor edges, terminators, unique definitions, dominance, incoming merge counts and types, and capacity bounds. Failure points to the function during compilation. Execution plans and source profiles report the resulting facts and conservative boundaries. |
 
 The source analysis can flag a call as opaque while the expansion trace separately identifies a helper that ran there. For an opaque call the source report includes possible reads, writes and faults, even when the traced helper ultimately performs only arithmetic. Unknown calls cannot authorize a rewrite. A function summary describes potential paths through that function. Use a source variant's traced columns to identify the concrete tables the scheduler sees. Functions that a rule never expands do not appear as its dependencies.
+
+## How the compiler chooses rewrites
+
+The [helper analysis](../macros/src/model/ir/helper.rs) recognizes unshadowed local functions, module-relative calls and immutable methods on the current receiver. It propagates the fields and possible faults of a resolved helper. For eligible scalar formulas the compiler evaluates the body again using the caller's argument intervals and intersects the result with the general bound. This can keep a column narrow even when an unrestricted argument would require two words. Separately compiled calls still use the expansion trace. Matching an unqualified method name alone cannot authorize a rewrite.
+
+The [structured GPU pass](../../vendor/cubecl-opt/src/passes/simple_cse/motion.rs) runs on the expanded CubeCL program before memory-aware common subexpression elimination. It checks opcodes, attributes, types, input identities and the blocks defining those inputs. If two arms compute the same unsigned expression from enclosing values, both can use a single result computed before the branch. An expression also needed after the branch can move to the same point. In a loop, any operation depending on the induction variable, a carried value or a local load stays inside. Each site can lift up to eight words of arithmetic results. Loads, stores, synchronization, floating-point operations, variable shifts and divisions without a proven nonzero literal divisor stay outside this pass.
+
+The [query planner](../macros/src/model/query/packing.rs) considers dependencies in both directions when bringing reductions together. A scalar binding that supplies a filter or a bound must remain before its consumer. A write, opaque call, cursor or order-sensitive operation prevents movement. The derived-column pass checks for a compatible next traversal before caching a leading reduction on its own.
+
+The [storage planner](../macros/src/model/query/storage.rs) gives two vectors the same scratch slot only for matching source plans and element types with nonoverlapping lifetimes. A use outside a recognized local iterator consumer, shadowing or an opaque macro prevents reuse. It can also stream a single-use range collection directly into an immediately following sum when the positive capacity covers the entire literal range and the numeric element types agree. An unproven capacity keeps the checked materialization.
+
+The scheduler keeps the device's binding and column limits. For a prospective fused group, it also bounds the largest estimated live word count among its functions plus preceding outputs by twice the device's live-column budget. This is a planning estimate. Exact register allocation and spilling depend on the target compiler.
 
 ## Inspect a run
 

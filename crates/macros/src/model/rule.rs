@@ -101,6 +101,7 @@ impl Rule {
             .changes
             .filter(&entity, &method.sig.ident, &name)
             .or_else(|| model.graph.filter(&entity, &method.sig.ident, &name));
+        let analysis = lanes.annotate(analysis);
         let hint = lanes.hint;
         let lanes = lanes.lanes.map(|mode| quote!(, lanes = #mode));
         body.visit_block_mut(&mut method.block);
@@ -235,7 +236,7 @@ pub(super) fn slices(
     rule: &mut syn::ItemFn,
     model: &super::Model,
     owner: Option<&Ident>,
-) -> Result<Option<Ident>> {
+) -> Result<super::query::Launch> {
     let mut body = Body::new(model, owner.unwrap_or(&rule.sig.ident));
     if crate::syntax::marked(&rule.attrs, "model_delegate") {
         body.inputs.insert(Input::QueryGroup);
@@ -266,7 +267,7 @@ pub(super) fn slices(
             .inputs
             .push(syn::parse2(input.parameter(&body.owner))?);
     }
-    Ok(lanes.lanes)
+    Ok(lanes)
 }
 
 enum Neighborhood {

@@ -75,6 +75,7 @@ fn report(
     let uses = verified.uses.iter().map(Vec::len).sum::<usize>()
         + graph.blocks.iter().filter_map(|b| b.end.input()).count();
     let peak_live = verified.lifetimes.peak;
+    let peak_words = verified.lifetimes.peak_words;
     let escapes = verified
         .escaping
         .iter()
@@ -87,6 +88,7 @@ fn report(
         .map(BTreeSet::len)
         .sum::<usize>();
     let calls = &graph.memory.calls;
+    let resolved = &graph.memory.resolved;
     let effects = &graph.memory.effects;
     let conflicts = graph
         .memory
@@ -127,9 +129,9 @@ fn report(
     let boundaries = &graph.memory.boundaries;
     Ok(parse_quote! {
         #record {
-            name: #qualified,
+            name: #qualified, peak_words:#peak_words,optimizations:&[],
             result: #result, blocks: #blocks, definitions: #definitions, merges: #merges, uses: #uses, peak_live: #peak_live, escapes: #escapes, aliases: #aliases,
-            calls: &[#(#calls),*], conflicts: &[#(#conflicts),*], ranges: &[#(#ranges),*],
+            calls: &[#(#calls),*],resolved:&[#(#resolved),*], conflicts: &[#(#conflicts),*], ranges: &[#(#ranges),*],
             effects: &[#(#effects),*], inputs: &[#(#inputs),*], outputs: &[#(#outputs),*], collections: &[#(#collections),*], boundaries: &[#(#boundaries),*],
         }
     })

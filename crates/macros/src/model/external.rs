@@ -133,7 +133,8 @@ impl Domain {
             }
         }
         let inferred = super::rule::slices(&mut item, &model, table.as_ref())?;
-        self.group = self.group.or(inferred);
+        let analysis = inferred.annotate(analysis);
+        self.group = self.group.or(inferred.lanes);
         self.visit_block_mut(&mut item.block);
         super::calculation::Calculation.visit_signature_mut(&mut item.sig);
         super::calculation::Calculation.visit_block_mut(&mut item.block);

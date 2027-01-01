@@ -194,6 +194,7 @@ impl Graph {
 
 pub(super) struct Lifetimes {
     pub peak: usize,
+    pub peak_words: usize,
     active: Vec<BTreeSet<Id>>,
 }
 
@@ -337,6 +338,11 @@ impl<'a> Verified<'a> {
         let mut active = vec![BTreeSet::<Id>::new(); graph.blocks.len()];
         let mut changed = true;
         let mut peak = 0;
+        let mut peak_words = 0;
+        let mut measure = |live: &BTreeSet<Id>| {
+            peak = peak.max(live.len());
+            peak_words = peak_words.max(live.iter().map(|id| graph.ty(*id).words()).sum::<usize>());
+        };
         while changed {
             changed = false;
             for (site, block) in graph.blocks.iter().enumerate().rev() {
@@ -357,14 +363,14 @@ impl<'a> Verified<'a> {
                     }
                 }
                 live.extend(block.end.input());
-                peak = peak.max(live.len());
+                measure(&live);
                 for id in block.values.iter().rev() {
                     live.remove(id);
                     let def = &graph.defs[id.0];
                     if def.kind != Kind::Merge {
                         live.extend(&def.inputs);
                     }
-                    peak = peak.max(live.len());
+                    measure(&live);
                 }
                 if live != active[site] {
                     active[site] = live;
@@ -372,6 +378,10 @@ impl<'a> Verified<'a> {
                 }
             }
         }
-        Lifetimes { peak, active }
+        Lifetimes {
+            peak,
+            peak_words,
+            active,
+        }
     }
 }

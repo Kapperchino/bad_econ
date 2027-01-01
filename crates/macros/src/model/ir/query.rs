@@ -235,6 +235,10 @@ impl Query {
         })
     }
 
+    pub fn depends_on(&self, name: &Ident) -> bool {
+        self.reads.names.contains(name)
+    }
+
     pub fn independent(&self) -> bool {
         self.chain.cursor.is_none()
             && self.access == Access::Independent

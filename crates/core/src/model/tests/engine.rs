@@ -1286,6 +1286,7 @@ mod aisles {
     pub struct Aisle {
         pub sum: u64,
         pub scaled: u64,
+        pub remaining: u64,
         pub listed: u32,
         pub refreshes: u32,
     }
@@ -1325,6 +1326,13 @@ mod aisles {
             let raw = subset.iter().sum::<u64>();
             let scaled = subset.iter().map(|value| value * 2u64).sum::<u64>();
             let listed = all.iter().count();
+            let rest = lots
+                .related(|lot| lot.aisle)
+                .filter(|lot| lot.item >= 300)
+                .map(|lot| lot.item as u64)
+                .collect::<Vec<u64>>();
+            let high = rest.iter().sum::<u64>();
+            self.remaining = high;
             self.sum = raw;
             self.scaled = scaled;
             self.listed = listed;
@@ -1341,9 +1349,11 @@ fn dynamic_collections_resize_with_linked_populations_and_restore_on_gpu() -> Re
         item: i as u32,
     });
     let mut world = game.open(111)?;
+    let remaining = projection!(Aisle, |remaining| remaining);
     let values = projection!(Aisle, |sum, scaled, listed| (sum, scaled, listed));
     let opening = world.checkpoint()?;
     world.advance()?;
+    assert_eq!(remaining.read(&world)?, [42930, 43036, 0]);
     assert_eq!(
         values.read(&world)?,
         [(22350, 44700, 212), (22500, 45000, 212), (0, 0, 212)]
@@ -1358,6 +1368,7 @@ fn dynamic_collections_resize_with_linked_populations_and_restore_on_gpu() -> Re
     assert!(
         plan.lines().any(|line| line.contains("Aisle::display")
             && line.contains("Vector<u64")
+            && line.contains("reused vector slot 0 for rest")
             && line.contains("Grouped owned")
             && line.contains("lots[*].item")),
         "{plan}"
@@ -1790,6 +1801,7 @@ mod gauges {
         pub packed: u64,
         pub full: u64,
         pub guarded: u64,
+        pub adjusted: u64,
         pub position: u64,
         pub total: u32,
         pub quotient: u32,
@@ -1801,7 +1813,19 @@ mod gauges {
         bits as u64
     }
 
+    fn extended(value: u64) -> u64 {
+        value * 17u64
+    }
+
+    fn quotient(value: u32, divisor: u32) -> u32 {
+        value / divisor
+    }
+
     impl Gauge {
+        fn divided(&self, divisor: u32) -> u32 {
+            self::quotient(self.reading, divisor)
+        }
+
         fn low(&self) -> u64 {
             low_bits(self.reading)
         }
@@ -1825,6 +1849,10 @@ mod gauges {
             let unneeded = self.reading & 255u32;
             let unused = unneeded * 3;
             self.total = self.offset + self.scale + self.bias + self.unit + (self.reading & 255u32);
+        }
+
+        fn extend(&mut self) {
+            self.adjusted = extended((self.unit & 255u32) as u64);
         }
 
         fn encode(&mut self) {
@@ -1851,7 +1879,7 @@ mod gauges {
 
         fn divide(&mut self) {
             let divisor = self.unit | 1u32;
-            self.quotient = self.reading / divisor;
+            self.quotient = self.divided(divisor);
             self.residue = self.reading % divisor;
         }
     }
@@ -1873,12 +1901,25 @@ fn inferred_widths_and_sparse_inputs_preserve_boundary_values_on_gpu() -> Result
     });
     let mut world = game.open(8)?;
     let layout = &world.table(gauge::packed::ID.table).layout;
+    assert_eq!(layout.span(gauge::adjusted::ID).width, Width::Narrow);
     assert_eq!(layout.span(gauge::packed::ID).width, Width::Narrow);
     assert_eq!(layout.span(gauge::full::ID).width, Width::Whole);
     assert_eq!(layout.span(gauge::guarded::ID).width, Width::Narrow);
     assert_eq!(layout.span(gauge::position::ID).width, Width::Narrow);
     world.run(3)?;
     let plan = world.execution_plan()?;
+    assert!(
+        plan.lines().any(|line| line.contains("Gauge::extend")
+            && line.contains("resolved")
+            && !line.contains("opaque")),
+        "{plan}"
+    );
+    assert!(
+        plan.lines().any(|line| line.contains("Gauge::divide ")
+            && line.contains("resolved")
+            && line.contains("fault")),
+        "{plan}"
+    );
     for name in ["offset", "scale", "bias", "unit", "reading"] {
         assert!(plan.contains(&format!("local Gauge::{name}")), "{plan}");
     }
@@ -1889,6 +1930,7 @@ fn inferred_widths_and_sparse_inputs_preserve_boundary_values_on_gpu() -> Result
         } else {
             value % 1009
         };
+        assert_eq!(row.adjusted, (i as u64 & 255) * 17);
         assert_eq!(row.packed, u64::from(sample) * 65537);
         let full = match row.limited {
             true => value,
@@ -1908,5 +1950,146 @@ fn inferred_widths_and_sparse_inputs_preserve_boundary_values_on_gpu() -> Result
         assert_eq!(row.quotient, value / (i as u32 | 1));
         assert_eq!(row.residue, value % (i as u32 | 1));
     }
+    Ok(())
+}
+
+#[model]
+mod batches {
+    #[derive(Default)]
+    pub struct Ledger {
+        pub sales: u64,
+        pub purchases: u64,
+        pub wages: u64,
+        pub rent: u64,
+        pub tax: u64,
+        pub fees: u64,
+        pub net_sales: u64,
+        pub net_cost: u64,
+        pub overhead: u64,
+        pub labor: u64,
+        pub gross: u64,
+        pub charges: u64,
+    }
+    impl Ledger {
+        fn close(&mut self) {
+            self.net_sales = self.sales - self.tax;
+            self.net_cost = self.purchases + self.fees;
+            self.overhead = self.rent + self.fees;
+            self.labor = self.wages + self.tax;
+            self.gross = self.sales + self.rent;
+            self.charges = self.tax + self.fees;
+        }
+    }
+    #[derive(Default)]
+    pub struct Batch {
+        pub size: u32,
+        pub first: u32,
+        pub last: u32,
+        pub total: u32,
+        pub limit: u32,
+        pub selected: u32,
+        pub check: u32,
+    }
+    impl Batch {
+        fn measure(&mut self) {
+            let first = (0u32..128u32).filter(|i| i < 32u32).count();
+            let offset = first + 1u32;
+            let last = (0u32..128u32).filter(|i| i >= 96u32).count();
+            let values = (0u32..8u32).map(|i| i * 2u32).collect::<[u32; 8]>();
+            let total = values.iter().sum::<u32>();
+            let limit = last + offset;
+            let selected = (0u32..128u32).filter(|i| i < limit).count();
+            self.first = first;
+            self.last = last;
+            self.total = total;
+            self.limit = limit;
+            self.selected = selected;
+        }
+
+        fn compute(&mut self) {
+            let n = self.size;
+            let mut value = 0u32;
+            for i in 0u32..n {
+                if i % 2 == 0 {
+                    value += i + (n * 7u32 + 1u32);
+                } else {
+                    value += i * (n * 7u32 + 1u32);
+                }
+            }
+            self.check = value;
+        }
+    }
+}
+
+#[test]
+fn independent_traversals_share_work_and_keep_consumers_after_their_inputs_on_gpu() -> Result<()> {
+    use batches::{Batch, Ledger};
+    let mut game = batches::builder();
+    game.create(65, |i| Batch {
+        size: i as u32,
+        ..Default::default()
+    });
+    let unit = 1u64 << 36;
+    game.create(3, move |i| Ledger {
+        sales: unit + i as u64,
+        purchases: unit,
+        wages: 2 * unit,
+        rent: 7,
+        tax: 3,
+        fees: 1,
+        ..Default::default()
+    });
+    let mut world = game.open(89)?;
+    world.advance()?;
+    for (index, row) in world.entities::<Ledger>()?.iter().enumerate() {
+        assert_eq!(
+            [
+                row.net_sales,
+                row.net_cost,
+                row.overhead,
+                row.labor,
+                row.gross,
+                row.charges
+            ],
+            [
+                unit + index as u64 - 3,
+                unit + 1,
+                8,
+                2 * unit + 3,
+                unit + index as u64 + 7,
+                4
+            ]
+        );
+    }
+    for batch in world.entities::<Batch>()? {
+        let n = batch.size;
+        let expected = (0..n)
+            .map(|i| {
+                if i % 2 == 0 {
+                    i + n * 7 + 1
+                } else {
+                    i * (n * 7 + 1)
+                }
+            })
+            .sum::<u32>();
+        assert_eq!(batch.check, expected);
+        assert_eq!(
+            [
+                batch.first,
+                batch.last,
+                batch.total,
+                batch.limit,
+                batch.selected
+            ],
+            [32, 32, 56, 65, 65]
+        );
+    }
+    let plan = world.execution_plan()?;
+    assert!(
+        plan.contains("ledger_close_part_1")
+            && plan.contains("one traversal for first, last")
+            && plan.contains("streamed values into sum"),
+        "{plan}"
+    );
     Ok(())
 }

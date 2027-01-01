@@ -11,11 +11,62 @@ pub(in crate::model) struct Helper {
     pub(super) arity: usize,
     pub columns: BTreeSet<Ident>,
     pub scalar: Scalar,
+    formula: Option<std::rc::Rc<Formula>>,
     pub cost: usize,
     pub effect: Effect,
 }
 
+struct Formula {
+    parameters: Vec<Ident>,
+    body: Block,
+}
+
+impl Formula {
+    fn of(signature: &Signature, body: &Block) -> Option<std::rc::Rc<Self>> {
+        let parameters = signature
+            .inputs
+            .iter()
+            .filter_map(|arg| match arg {
+                syn::FnArg::Typed(input) => Some(&input.pat),
+                _ => None,
+            })
+            .map(|pat| match &**pat {
+                syn::Pat::Ident(binding) => Some(binding.ident.clone()),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        (!parameters.is_empty()).then(|| {
+            std::rc::Rc::new(Self {
+                parameters,
+                body: body.clone(),
+            })
+        })
+    }
+
+    fn evaluate(&self, arguments: impl Iterator<Item = Scalar>) -> Option<Scalar> {
+        let mut scope = Scope::default();
+        for (name, value) in self.parameters.iter().zip(arguments) {
+            scope.define(name.clone(), value, None);
+        }
+        let symbols = Symbols::default();
+        let program = Program::in_scope(&symbols, &self.body, scope);
+        Some(program.steps.last()?.value.as_ref()?.scalar)
+    }
+}
+
 impl Helper {
+    pub fn specialize(&self, arguments: impl Iterator<Item = Scalar>) -> Scalar {
+        let inferred = self.formula.as_ref().and_then(|f| f.evaluate(arguments));
+        match (self.scalar, inferred) {
+            (Scalar::Integer(prior), Some(Scalar::Integer(n))) if prior.width() == n.width() => {
+                prior
+                    .intersect(n.lower(), n.upper())
+                    .map_or(self.scalar, Scalar::Integer)
+            }
+            _ => self.scalar,
+        }
+    }
+
     pub fn summarize(symbols: &Symbols, signature: &Signature, body: &Block) -> Option<Self> {
         let syn::ReturnType::Type(_, result) = &signature.output else {
             None?
@@ -48,7 +99,14 @@ impl Helper {
         let value = last.value.as_ref()?;
         value.closed_over(&locals).then_some(())?;
         columns.extend(value.columns());
+        let formula = match value.scalar {
+            Scalar::Integer(n) if n.constant().is_none() && columns.is_empty() => {
+                Formula::of(signature, body)
+            }
+            _ => None,
+        };
         Some(Self {
+            formula,
             columns,
             result: *result.clone(),
             arity,
@@ -115,6 +173,15 @@ impl Functions {
             });
         }
         symbols.functions
+    }
+
+    pub(super) fn resolve(&self, path: &syn::Path, arity: usize) -> Option<&Helper> {
+        let local = path.leading_colon.is_none()
+            && (path.segments.len() == 1
+                || (path.segments.len() == 2 && path.segments.first()?.ident == "self"));
+        (local && path.segments.iter().all(|s| s.arguments.is_empty())).then_some(())?;
+        self.get(&path.segments.last()?.ident)
+            .filter(|h| h.arity == arity)
     }
 
     pub(super) fn get(&self, name: &Ident) -> Option<&Helper> {

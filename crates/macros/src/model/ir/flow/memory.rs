@@ -115,6 +115,7 @@ pub(super) enum Access {
 #[derive(Default)]
 pub(super) struct Memory {
     pub calls: BTreeSet<String>,
+    pub resolved: BTreeSet<String>,
     pub effects: BTreeSet<&'static str>,
     pub reads: BTreeSet<String>,
     pub writes: BTreeSet<String>,

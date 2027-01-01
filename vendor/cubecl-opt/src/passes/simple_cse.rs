@@ -6,6 +6,9 @@
 //! eliminated. Only works for single-block regions, and will return an error if there are any
 //! multi-block regions. The logic isn't complex enough to handle them properly.
 
+mod motion;
+pub use motion::StructuredMotion;
+
 use alloc::string::{String, ToString};
 use core::fmt::{self, Formatter};
 use core::hash::{Hash, Hasher};
@@ -82,9 +85,7 @@ impl ExpressionKey {
         self.operands.swap(0, 1);
         let existing = expressions.get(self).copied();
         self.operands.swap(0, 1);
-        let result = existing?;
-        COMMUTED.fetch_add(1, Ordering::Relaxed);
-        Some(result)
+        existing
     }
 
     pub fn new(ctx: &Context, op: Ptr<Operation>, mem_value: Option<MemoryValue>) -> Self {
@@ -187,10 +188,11 @@ fn cse_op(
 ) -> Result<IRStatus> {
     if let Ok(mem_value) = can_eliminate(ctx, op, memory_ssa) {
         let mut key = ExpressionKey::new(ctx, op, mem_value);
-        let existing = expressions
-            .get(&key)
-            .copied()
-            .or_else(|| key.commuted(ctx, op, expressions));
+        let existing = expressions.get(&key).copied().or_else(|| {
+            key.commuted(ctx, op, expressions).inspect(|_| {
+                COMMUTED.fetch_add(1, Ordering::Relaxed);
+            })
+        });
         if let Some(existing) = existing {
             rewriter.replace_operation(ctx, op, existing);
             return Ok(IRStatus::Changed);
