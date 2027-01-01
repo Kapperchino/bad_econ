@@ -1689,7 +1689,7 @@ fn bank_tips(mut firm: FirmRow, bills: Sums<Bills>) {
 
 #[test]
 fn any_number_of_rows_can_post_amounts_to_one_row_on_gpu() -> Result<()> {
-    let rows = 200_000;
+    let rows = 200_001;
     let mut builder = WorldBuilder::default();
     builder.table::<Firm>().rows::<Firm>(rows);
     let mut world = builder.build(device(64)?, 1)?;

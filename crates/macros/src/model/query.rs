@@ -7,6 +7,7 @@ mod lazy;
 pub(super) use helpers::{helpers, infer, methods};
 mod ordered;
 mod packing;
+mod position;
 mod ranking;
 mod reduction;
 mod scan;
@@ -580,7 +581,7 @@ impl Read {
 }
 
 pub(super) struct Launch {
-    decisions: Vec<String>,
+    pub decisions: Vec<String>,
     pub lanes: Option<Ident>,
     pub hint: proc_macro2::TokenStream,
 }
@@ -948,7 +949,10 @@ impl Compiler<'_> {
         let result: Ident = parse_quote!(__consumed);
         let query = Query::build(result.clone(), self.sources.indexed(chain))?;
         let mut body = Vec::new();
-        self.flush(&mut vec![query], Plan::Serial, &mut body)?;
+        match position::lookup(&query, &mut self.sources, self.inputs) {
+            Some(stmt) => body.push(stmt),
+            None => self.flush(&mut vec![query], Plan::Serial, &mut body)?,
+        }
         Ok(parse_quote!({ #(#body)* #result }))
     }
 
@@ -989,7 +993,15 @@ impl Compiler<'_> {
                 },
             }
         }
+        packing::reuse(&mut steps, &mut self.sources);
         packing::group(&mut steps, &self.sources);
+        position::simplify(&mut steps, &mut self.sources, self.inputs);
+        let plan = match plan {
+            Plan::Cooperative if steps.iter().all(|step| !step.delegation().present()) => {
+                ranking::reserve(&steps, &mut self.sources, self.inputs).unwrap_or(plan)
+            }
+            _ => plan,
+        };
         let sequence = Sequence::analyze(&steps, plan, &self.sources.sparse);
         let Sequence {
             plan,
@@ -1077,7 +1089,10 @@ impl Compiler<'_> {
         plan: Plan,
         result: &mut Vec<Stmt>,
     ) -> Result<()> {
-        if let Some(first) = pending.first() {
+        if let Some(lookup) = ranking::lookup(pending, &mut self.sources, self.inputs) {
+            result.push(lookup);
+            pending.clear();
+        } else if let Some(first) = pending.first() {
             if pending.len() > 1 {
                 let names = pending
                     .iter()
@@ -1089,6 +1104,7 @@ impl Compiler<'_> {
                     .decisions
                     .push(format!("one traversal for {names}"));
             }
+            let read = self.sources.read(&first.chain.source, self.inputs, "range");
             if matches!(plan, Plan::Cooperative) {
                 for query in pending.iter().filter(|query| {
                     Execution::estimate(query, &self.sources.sparse) == Execution::Search
@@ -1099,27 +1115,9 @@ impl Compiler<'_> {
                     });
                 }
             }
-            let mut read = self.sources.read(&first.chain.source, self.inputs, "range");
-            if pending.len() == 1
-                && let Some(input) = ranking::index(&self.sources, first)
-                && let Some(index) = ranking::binding(self.inputs, input)
-            {
-                read.count = parse_quote!(#index.count());
-                read.index = parse_quote!(#index.position(__query_pos));
-                self.sources
-                    .spaces
-                    .decisions
-                    .push(format!("incremental ranking for {}", first.result));
-            }
             if matches!(plan, Plan::Cooperative) && !read.present.is_empty() {
                 self.schedule = Schedule::Whole;
             }
-            let sample = match (&self.work, plan, &self.schedule) {
-                (Some(work), Plan::Cooperative, Schedule::Search) if !work.is_empty() => {
-                    Some(&read.count)
-                }
-                _ => None,
-            };
             let short = match plan {
                 Plan::Serial => packing::small(pending, &self.sources),
                 _ => None,
@@ -1139,7 +1137,7 @@ impl Compiler<'_> {
                     query.chain.reduction = bounded;
                 }
             }
-            let scan = Scan::compile(pending, self.inputs, &mut self.sources, sample)?;
+            let scan = Scan::compile(pending, self.inputs, &mut self.sources)?;
             let first = &pending[0];
             let iter = first.chain.traversal();
             result.extend(self.expand(plan, read, scan, iter, short)?.stmts);

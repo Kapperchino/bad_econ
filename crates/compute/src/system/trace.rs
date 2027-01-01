@@ -399,7 +399,7 @@ impl Trace {
         let arguments = Arguments::standing(stand_ins, &mut builder);
         let scope = &builder.scope;
         let members = thread_members::expand(scope, TRACE_WIDTH);
-        let mut place = Place::__expand_of(scope, &members, declared.lanes.under(LaneMode::Shared));
+        let mut place = Place::__expand_of(scope, &members, declared.lanes.under(LaneMode::Single));
         if declared.lanes == super::Lanes::Single {
             place.row = thread_members::expand(scope, TRACE_WIDTH).item;
         }

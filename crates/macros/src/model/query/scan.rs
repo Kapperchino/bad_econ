@@ -18,7 +18,6 @@ impl Scan {
         queries: &mut [Query],
         inputs: &mut BTreeSet<Input>,
         sources: &mut super::Sources<'_>,
-        sample: Option<&Expr>,
     ) -> Result<Self> {
         let mut scan = Self {
             before_join: queries[0].chain.before_join.clone(),
@@ -47,13 +46,7 @@ impl Scan {
             };
             let mut updates = TokenStream::new();
             for same in group.chunk_by_mut(|a, b| a.chain.adapters == b.chain.adapters) {
-                updates.extend(scan.step(
-                    same,
-                    inputs,
-                    sources,
-                    sample,
-                    usize::from(shared.is_some()),
-                )?);
+                updates.extend(scan.step(same, inputs, sources, usize::from(shared.is_some()))?);
             }
             scan.update.extend(match shared {
                 Some(value) => quote!({ let __query_entry = #value; #updates }),
@@ -68,7 +61,6 @@ impl Scan {
         same: &mut [Query],
         inputs: &mut BTreeSet<Input>,
         sources: &super::Sources<'_>,
-        sample: Option<&Expr>,
         skip: usize,
     ) -> Result<TokenStream> {
         let mut step = shared_values(same);
@@ -93,16 +85,6 @@ impl Scan {
             self.begin.extend(fold.begin);
             step.extend(fold.update);
             self.finish.extend(fold.finish);
-        }
-        if let Some(count) = sample
-            && same[0].chain.filtered()
-        {
-            let kept = quote::format_ident!("__kept_{}", same[0].result);
-            inputs.insert(Input::Selectivity);
-            self.begin.extend(quote!(let mut #kept = 0u32;));
-            step.extend(quote!(#kept += 1;));
-            self.finish
-                .extend(quote!(__selectivity.report(&__query_group, #count, #kept);));
         }
         let step = same[0]
             .chain

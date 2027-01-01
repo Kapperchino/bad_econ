@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     filter::FilterPlan,
-    system::{ConfigId, Extent, Form, Lanes, Reach, SystemInstance},
+    system::{ConfigId, Extent, Form, LaneMode, Lanes, Reach, SystemInstance},
     tally::Totals,
     world::{Offer, RuleSnapshot, Scope, World, recorded},
 };
@@ -39,30 +39,35 @@ struct Placed {
     instance: SystemInstance,
 }
 
+#[derive(Default)]
+struct Variants {
+    single: OnceLock<Box<SystemInstance>>,
+    plane: OnceLock<Box<SystemInstance>>,
+    shared: OnceLock<Box<SystemInstance>>,
+}
+
+impl Variants {
+    fn get(&self, mode: LaneMode, bind: impl FnOnce() -> SystemInstance) -> &SystemInstance {
+        let slot = match mode {
+            LaneMode::Single => &self.single,
+            LaneMode::Plane => &self.plane,
+            LaneMode::Shared => &self.shared,
+        };
+        slot.get_or_init(|| Box::new(bind()))
+    }
+}
+
 struct CompiledPass {
-    variants: Vec<OnceLock<SystemInstance>>,
+    variants: Vec<Variants>,
     systems: Vec<SystemInstance>,
     origins: Vec<Origin>,
     configs: Vec<ConfigId>,
-    adaptive: Option<super::adaptive::Adaptive>,
 }
 
 impl CompiledPass {
     fn of(placed: Vec<Placed>, configs: Vec<ConfigId>) -> Self {
         Self {
-            adaptive: match placed.as_slice() {
-                [one]
-                    if !one.instance.work.is_empty()
-                        && one.instance.spec.lanes == Lanes::Search
-                        && one.instance.work.iter().all(|work| {
-                            work.tuning != bad_econ_compute::system::QueryTuning::Population
-                        }) =>
-                {
-                    Some(Default::default())
-                }
-                _ => None,
-            },
-            variants: placed.iter().map(|_| OnceLock::new()).collect(),
+            variants: placed.iter().map(|_| Default::default()).collect(),
             origins: placed.iter().map(|placed| placed.origin).collect(),
             systems: placed.into_iter().map(|placed| placed.instance).collect(),
             configs,
@@ -752,31 +757,29 @@ impl<C: Driver> CompiledSchedule<C> {
         pass: &'a CompiledPass,
         world: &World,
     ) -> std::borrow::Cow<'a, [SystemInstance]> {
-        let mut systems = std::borrow::Cow::Borrowed(pass.systems.as_slice());
-        for (at, system) in pass.systems.iter().enumerate() {
-            if !system.work.is_empty() {
-                let mode = match &pass.adaptive {
-                    Some(planner) => planner.mode(system, world),
-                    None => world.query_mode(system.spec.lanes, system.work),
+        use std::borrow::Cow;
+        let mut systems = Cow::Borrowed(pass.systems.as_slice());
+        for (at, system) in pass
+            .systems
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| !s.work.is_empty())
+        {
+            let mode = world.query_mode(&system.spec, system.work);
+            if mode != system.lane_mode {
+                let origin = pass.origins[at];
+                let spec = &self.stages[origin.stage].node.passes()[origin.pass];
+                let bind = || {
+                    (spec.instantiate)(world, &|config| offered(&self.configs, config), Some(mode))
                 };
-                if mode != system.lane_mode {
-                    let origin = pass.origins[at];
-                    let spec = &self.stages[origin.stage].node.passes()[origin.pass];
-                    let bind = || {
-                        (spec.instantiate)(
-                            world,
-                            &|config| offered(&self.configs, config),
-                            Some(mode),
-                        )
-                    };
-                    let cached = pass.variants[at].get_or_init(bind);
-                    systems.to_mut()[at] = match cached.lane_mode == mode
-                        && cached.key == system.key
-                        && cached.keys == system.keys
-                    {
-                        true => cached.clone(),
-                        false => bind(),
-                    };
+                let cached = pass.variants[at].get(mode, bind);
+                let matches = cached.lane_mode == mode
+                    && cached.key == system.key
+                    && cached.keys == system.keys;
+                match (matches, pass.systems.len()) {
+                    (true, 1) => systems = Cow::Borrowed(std::slice::from_ref(cached)),
+                    (true, _) => systems.to_mut()[at] = cached.clone(),
+                    (false, _) => systems.to_mut()[at] = bind(),
                 }
             }
         }
@@ -798,22 +801,16 @@ impl<C: Driver> CompiledSchedule<C> {
                         let loads = world.loads(&current, || loads(&current, world));
                         loads.iter().try_for_each(|load| {
                             let systems = &current[load.clone()];
-                            let mut configs = pass
+                            let configs = pass
                                 .needed(systems)
                                 .map(|config| self.configs[&config](context))
                                 .collect::<Result<_>>()?;
-                            let start = pass.adaptive.as_ref().map(|tuner| {
-                                tuner.begin(&systems[0], context.world(), &mut configs)
-                            });
                             context.world().launch_stage(StageLaunch {
                                 systems,
                                 configs,
                                 tiling: declared.tiling(context),
                                 totals: &totals,
                             });
-                            if let (Some(timing), Some(tuner)) = (start, &pass.adaptive) {
-                                tuner.finish(timing, &systems[0], context.world());
-                            }
                             Ok(())
                         })
                     })
@@ -846,9 +843,6 @@ impl<C: Driver> CompiledSchedule<C> {
             }
             if let CompiledStep::Passes(passes) = &step.step {
                 for pass in passes {
-                    if let Some(planner) = &pass.adaptive {
-                        let _ = writeln!(text, "{}", planner.explanation());
-                    }
                     let systems = self.systems(pass, world);
                     if systems.len() > 1 {
                         let _ = writeln!(
@@ -924,16 +918,16 @@ impl<C: Driver> CompiledSchedule<C> {
                         }
                         for work in system.work {
                             let rows = world.table(work.source).rows;
-                            let owners = work
-                                .owners
-                                .map_or(1, |owner| world.table(owner).rows.max(1));
-                            let _ = writeln!(
+                            let per_owner = work.per_owner(|table| world.table(table).rows);
+                            let _ = write!(
                                 text,
-                                "    {} has {rows} rows, {} per owner, serial through {}",
-                                work.source,
-                                rows.div_ceil(owners),
-                                work.serial_through
+                                "    {} has {rows} rows, {per_owner} per owner, serial through {}",
+                                work.source, work.serial_through
                             );
+                            if let Some(first) = work.workgroup_from {
+                                let _ = write!(text, ", workgroup from {first}");
+                            }
+                            text.push('\n');
                         }
                     }
                 }

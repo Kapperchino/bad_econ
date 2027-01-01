@@ -419,6 +419,7 @@ impl Linked {
     ) -> Self {
         let (lane_mode, work) = match (cast.spec.lanes, mode, work) {
             (Lanes::Search, LaneMode::Plane, Work::Items) => (LaneMode::Plane, Work::Teams),
+            (Lanes::Search, LaneMode::Shared, Work::Items) => (LaneMode::Shared, Work::Crews),
             (Lanes::Search, mode, work) => (mode, work),
             (_, _, Work::Teams) => (LaneMode::of(device), work),
             (_, _, work) => (LaneMode::Shared, work),
@@ -744,8 +745,8 @@ pub(super) struct Planned {
 }
 
 pub trait ProgramHost {
-    fn query_mode(&self, lanes: Lanes, _work: &[super::QueryWork]) -> LaneMode {
-        lanes.mode(self.device())
+    fn query_mode(&self, spec: &SystemSpec, _work: &[super::QueryWork]) -> LaneMode {
+        spec.lanes.mode(self.device())
     }
 
     fn device(&self) -> &Device;

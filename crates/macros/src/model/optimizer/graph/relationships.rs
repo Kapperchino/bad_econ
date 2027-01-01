@@ -1,8 +1,8 @@
 use super::{Column, Schema, member, population, slice};
-use crate::model::ir::Relation;
+use crate::model::ir::{Pipeline, Relation};
 use std::collections::BTreeMap;
 use syn::{
-    BinOp, Expr, FnArg, Ident, ImplItemFn, Pat, parse_quote,
+    BinOp, Expr, ExprMethodCall, FnArg, Ident, ImplItemFn, Pat, parse_quote,
     visit_mut::{self, VisitMut},
 };
 
@@ -45,49 +45,70 @@ fn clauses<'a>(expr: &'a Expr, terms: &mut Vec<&'a Expr>) {
     }
 }
 
-impl Relationships<'_> {
-    fn index(&self, expr: &Expr) -> Option<Expr> {
-        let Expr::MethodCall(filter) = expr else {
-            None?
-        };
-        (filter.method == "filter" && filter.args.len() == 1 && filter.attrs.is_empty())
-            .then_some(())?;
-        let Expr::MethodCall(iter) = &*filter.receiver else {
-            None?
-        };
-        (iter.method == "iter" && iter.args.is_empty()).then_some(())?;
-        let Expr::Path(source) = &*iter.receiver else {
-            None?
-        };
-        let list = source.path.get_ident()?;
-        let table = self.populations.get(list)?;
-        let Expr::Closure(guard) = filter.args.first()? else {
+struct Filter<'a> {
+    row: &'a Ident,
+    body: &'a Expr,
+}
+
+impl<'a> Filter<'a> {
+    fn read(call: &'a ExprMethodCall) -> Option<Self> {
+        (call.method == "filter"
+            && call.args.len() == 1
+            && call.attrs.is_empty()
+            && call.turbofish.is_none())
+        .then_some(())?;
+        let Expr::Closure(guard) = call.args.first()? else {
             None?
         };
         (guard.inputs.len() == 1 && guard.attrs.is_empty()).then_some(())?;
         let Pat::Ident(row) = guard.inputs.first()? else {
             None?
         };
-        let row = &row.ident;
+        (row.mutability.is_none() && row.by_ref.is_none() && row.subpat.is_none()).then_some(())?;
+        Some(Self {
+            row: &row.ident,
+            body: &guard.body,
+        })
+    }
+}
+
+impl Relationships<'_> {
+    fn index(&self, expr: &Expr) -> Option<Expr> {
+        let Expr::MethodCall(call) = expr else { None? };
+        let Filter { row, body } = Filter::read(call)?;
         let mut terms = Vec::new();
-        clauses(&guard.body, &mut terms);
+        clauses(body, &mut terms);
         let at = terms
             .iter()
             .position(|term| Relation::key(term).is_some())?;
         let link = member(Relation::key(terms.remove(at))?, row)?;
+        let source = Pipeline::read(&call.receiver);
+        let Expr::MethodCall(iter) = source.root else {
+            None?
+        };
+        (iter.method == "iter" && iter.args.is_empty()).then_some(())?;
+        let Expr::Path(source_list) = &*iter.receiver else {
+            None?
+        };
+        let list = source_list.path.get_ident()?;
+        let table = self.populations.get(list)?;
         (self.schema.links.get(&Column::new(table, &link)) == Some(self.owner)).then_some(())?;
-        terms
-            .iter()
-            .try_for_each(|term| super::contributions::local(self.schema, table, row, term))?;
+        let local = |row, value| super::contributions::local(self.schema, table, row, value);
+        terms[..at].iter().try_for_each(|term| local(row, term))?;
+        let mut related: Expr = parse_quote!(#list.related(|#row| #row.#link));
+        for prior in source.calls.into_iter().rev() {
+            let filter = Filter::read(prior)?;
+            local(filter.row, filter.body)?;
+            let guard = &prior.args;
+            related = parse_quote!(#related.filter(#guard));
+        }
         let predicate = terms
             .into_iter()
             .cloned()
             .reduce(|a, b| parse_quote!((#a) && (#b)));
         Some(match predicate {
-            Some(predicate) => {
-                parse_quote!(#list.related(|#row| #row.#link).filter(|#row| #predicate))
-            }
-            None => parse_quote!(#list.related(|#row| #row.#link)),
+            Some(predicate) => parse_quote!(#related.filter(|#row| #predicate)),
+            None => related,
         })
     }
 }

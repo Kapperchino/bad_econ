@@ -1,4 +1,6 @@
+mod fusion;
 mod transaction;
+pub(super) use fusion::Fusion;
 
 use super::population::{self, Input, Population, Target};
 use super::{Flow, lifecycle::Stage, timing::Timing};
@@ -25,6 +27,7 @@ impl Rule {
         mut method: ImplItemFn,
         derived: Option<TokenStream>,
         stream: Option<&Ident>,
+        fusion: &Fusion,
     ) -> Result<Self> {
         let sig = &method.sig;
         let analysis =
@@ -88,7 +91,7 @@ impl Rule {
             body.inputs.insert(Input::QueryGroup);
             quote!(#[model_delegate(#(#path),*)])
         });
-        let lanes = super::query::compile(
+        let mut lanes = super::query::compile(
             model,
             &entity,
             &mut method.block,
@@ -101,10 +104,11 @@ impl Rule {
             .changes
             .filter(&entity, &method.sig.ident, &name)
             .or_else(|| model.graph.filter(&entity, &method.sig.ident, &name));
+        lanes.decisions.extend(fusion.describe());
         let analysis = lanes.annotate(analysis);
         let hint = lanes.hint;
         let lanes = lanes.lanes.map(|mode| quote!(, lanes = #mode));
-        body.visit_block_mut(&mut method.block);
+        fusion.lower(&mut body, &mut method.block);
         super::calculation::Calculation.visit_block_mut(&mut method.block);
         if let Some(error) = body.error.take() {
             Err(error)?;
@@ -192,15 +196,15 @@ impl Rule {
                     false => step,
                 };
                 Ok(Self {
-                    stage: body.stage,
                     definition: batch.definition(
-                        &entity,
+                        &body,
                         &name,
                         quote!(#(#inputs,)* #(#extra,)*),
-                        &body.inputs,
                         &method.block,
                         &analysis,
+                        fusion,
                     ),
+                    stage: body.stage,
                     step,
                 })
             }

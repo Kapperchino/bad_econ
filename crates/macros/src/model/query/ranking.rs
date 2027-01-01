@@ -128,29 +128,109 @@ pub(super) fn index(sources: &Sources<'_>, query: &Query) -> Option<Input> {
     })
 }
 
-pub(super) fn binding(
+fn compatible(a: &Input, b: &Input) -> bool {
+    matches!((a,b), (
+        Input::Ranked { entity, column, gate, order, .. },
+        Input::Ranked { entity: table, column: key, gate: condition, order: direction, .. }
+    ) if entity==table && column==key && gate==condition && order==direction)
+}
+
+pub(super) fn reserve(
+    steps: &[super::Step],
+    sources: &mut Sources<'_>,
     inputs: &mut std::collections::BTreeSet<Input>,
-    candidate: Input,
-) -> Option<Ident> {
-    let Input::Ranked {
-        entity,
-        column,
-        order,
-        gate,
+) -> Option<super::Plan> {
+    struct Request {
+        input: Input,
+        shared: Vec<Ident>,
+    }
+    let mut ranks = Vec::<Request>::new();
+    let mut only_rankings = true;
+    for step in steps {
+        if let super::Step::Query { query, .. } = step {
+            match index(sources, query) {
+                Some(ref input)
+                    if let Some(prior) = ranks.iter_mut().find(|r| compatible(&r.input, input))
+                        && let Input::Ranked { limit: old, .. } = &mut prior.input
+                        && let Input::Ranked { limit, .. } = input =>
+                {
+                    *old = (*old).max(*limit);
+                    prior.shared.push(query.result.clone());
+                }
+                Some(input) => ranks.push(Request {
+                    input,
+                    shared: Vec::new(),
+                }),
+                None => only_rankings = false,
+            }
+        }
+    }
+    let assigned = !ranks.is_empty()
+        && ranks.into_iter().all(|rank| {
+            let bound = binding(inputs, rank.input).is_some();
+            if bound {
+                sources.spaces.decisions.extend(
+                    rank.shared
+                        .iter()
+                        .map(|name| format!("shared ranking index for {name}")),
+                );
+            }
+            bound
+        });
+    (assigned && only_rankings).then_some(super::Plan::Serial)
+}
+
+struct Selection {
+    name: Ident,
+    limit: u32,
+    eligibility: Option<Ident>,
+}
+
+pub(super) fn lookup(
+    queries: &[Query],
+    sources: &mut Sources<'_>,
+    inputs: &mut std::collections::BTreeSet<Input>,
+) -> Option<syn::Stmt> {
+    let [query] = queries else { None? };
+    let input = index(sources, query)?;
+    let Selection {
+        name,
         limit,
-    } = &candidate
-    else {
+        eligibility,
+    } = binding(inputs, input)?;
+    let result = &query.result;
+    if eligibility
+        .as_ref()
+        .is_some_and(|gate| sources.model.contributions.produced(gate))
+    {
+        sources
+            .spaces
+            .decisions
+            .push(format!("incremental eligibility for {result}"));
+    }
+    sources.spaces.decisions.push(format!(
+        "incremental ranking for {result} via direct index read"
+    ));
+    let count = limit as usize;
+    Some(match query.chain.reduction {
+        Reduction::Ranked { .. } => parse_quote!(let #result = #name.prefix(comptime!(#count));),
+        _ => parse_quote!(let #result = #name.winner();),
+    })
+}
+
+fn binding(inputs: &mut std::collections::BTreeSet<Input>, candidate: Input) -> Option<Selection> {
+    let Input::Ranked { limit, gate, .. } = &candidate else {
         None?
     };
     let ranked = inputs
         .iter()
         .filter(|input| matches!(input, Input::Ranked { .. }));
     let shared = ranked.clone().find(|input| {
-        matches!(input,
-        Input::Ranked{entity:table,column:key,order:direction,gate:filter,limit:k}
-        if entity==table && column==key && gate==filter && order==direction && limit<=k)
+        compatible(input, &candidate) && matches!(input,Input::Ranked{limit:k,..} if limit<=k)
     });
-    match shared {
+    let limit = *limit;
+    let eligibility = gate.clone();
+    let name = match shared {
         Some(input) => Some(input.binding()),
         None if ranked.count() < 3 => {
             let binding = candidate.binding();
@@ -158,7 +238,12 @@ pub(super) fn binding(
             Some(binding)
         }
         _ => None,
-    }
+    }?;
+    Some(Selection {
+        name,
+        limit,
+        eligibility,
+    })
 }
 
 pub(super) fn bound(sources: &Sources<'_>, query: &Query) -> Option<Reduction> {

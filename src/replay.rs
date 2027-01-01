@@ -62,8 +62,6 @@ pub(super) struct ReplayArgs {
         help = "Group eligible active rows by the count read by their filter"
     )]
     partition_by_count: Vec<String>,
-    #[arg(long, conflicts_with_all=["partition_by_count","interactive"],help="Apply the winning row order from a matching DuckDB packing comparison")]
-    packing_plan: Option<u64>,
 }
 
 #[derive(Deserialize, Default)]
@@ -228,16 +226,12 @@ impl ReplayArgs {
     }
 
     pub(super) fn run(self) -> Result<()> {
-        let mut session = Session::open(
+        let session = Session::open(
             &self.opening,
             self.workgroup,
             self.audits,
             &self.partition_by_count,
         )?;
-        if let Some(id) = self.packing_plan {
-            session.device.row_packing =
-                comparison::packing(&self.diagnostics, id, &session.start, self.workgroup)?;
-        }
         match self.interactive {
             false => {
                 let series = self.measure(&session, Request::default())?;

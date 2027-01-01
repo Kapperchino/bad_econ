@@ -91,13 +91,13 @@ impl Step {
         matches!(self, Self::Query {query, ..} if query.compatible(pending))
     }
 
-    fn delegation(&self) -> Delegation {
+    pub fn delegation(&self) -> Delegation {
         match self {
             Self::Query { delegation, .. } | Self::Statement { delegation, .. } => *delegation,
         }
     }
 
-    fn binding(&self) -> bool {
+    pub fn binding(&self) -> bool {
         match self {
             Self::Query { position, .. } => *position == Position::Binding,
             Self::Statement { source, .. } => {

@@ -15,27 +15,21 @@ pub(super) fn runtime(query: &Query, sources: &Sources<'_>) -> Option<TokenStrea
         _ => None?,
     };
     let entity = sources.population(name)?.entity();
-    let serial = (4u32..=32).rev().find(|rows| {
-        Execution::for_size(query, &sources.sparse, Some(*rows)) == Execution::Serial
-    })?;
-    let tuning = match query.chain.reduction {
+    let thresholds = Execution::thresholds(query, &sources.sparse);
+    let serial = thresholds.serial_through;
+    let group = thresholds.workgroup_from;
+    let whole = match query.chain.reduction {
         Reduction::Count
-        | Reduction::Any
-        | Reduction::All
-        | Reduction::Find
         | Reduction::Accumulate(_)
         | Reduction::Sum
         | Reduction::WideSum
         | Reduction::BoundedMinimum(_)
         | Reduction::Minimum
-        | Reduction::Maximum => match query.chain.filtered() {
-            true => quote!(Filtered),
-            false => quote!(Measured),
-        },
-        _ => quote!(Population),
+        | Reduction::Maximum => quote!(Some(#group)),
+        _ => quote!(None),
     };
     Some(quote!(bad_econ_compute::system::QueryWork {
-        tuning: bad_econ_compute::system::QueryTuning::#tuning,
+        workgroup_from: #whole,
         source: <#entity as ::bad_econ_core::table::TableName>::NAME,
         owners: #owners,
         serial_through: #serial,

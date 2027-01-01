@@ -307,3 +307,146 @@ fn ranked_candidates_repair_ties_membership_and_empty_queries_on_gpu() -> Result
     assert_eq!(world.entities::<Market>()?[0].first, 1024);
     Ok(())
 }
+
+#[model]
+mod bids {
+    pub struct Quote {
+        pub cost: u32,
+        pub fee: u32,
+        pub available: u32,
+        pub open: bool,
+    }
+    #[derive(Default)]
+    pub struct Desk {
+        pub best: u32,
+        pub cost: u32,
+        pub backup_cost: u32,
+        pub next: u32,
+        pub worst: u32,
+        pub local: u32,
+        pub limit: u32,
+    }
+
+    impl Quote {
+        fn edit(&mut self) {
+            if self.index() == 777 && self.day() == 1 {
+                self.available = 2;
+            }
+            if self.index() == 42 && self.day() == 2 {
+                self.open = false;
+            }
+            if self.day() == 3 && self.available > 0 {
+                self.available = 0;
+            }
+            if self.index() == 17 && self.day() == 4 {
+                self.open = true;
+                self.available = 4;
+                self.fee = 3;
+            }
+        }
+    }
+
+    impl Desk {
+        fn pick(&mut self, quotes: &[Quote]) {
+            let rows = quotes.iter();
+            let open = rows.filter(|q| q.open);
+            let eligible = open.filter(|q| q.available >= 2u32);
+            let best = eligible.map(|q| q.cost + q.fee).min();
+            let pair = eligible.bottom_k_by(|x| x.cost + x.fee, 2);
+            let local = quotes
+                .iter()
+                .filter(|q| q.available > self.limit)
+                .min_by_key(|q| q.cost);
+            self.best = best.index;
+            self.cost = best.key;
+            self.backup_cost = pair.at(1).key;
+            self.next = pair.at(1).index;
+            self.local = local.index;
+        }
+
+        fn expensive(&mut self, quotes: &[Quote]) {
+            let worst = quotes
+                .iter()
+                .filter(|q| q.open)
+                .filter(|q| q.available >= 2u32)
+                .max_by_key(|q| q.cost + q.fee);
+            self.worst = worst.index;
+        }
+    }
+}
+
+#[test]
+fn compound_eligibility_and_scores_follow_edits_across_rankings_on_gpu() -> Result<()> {
+    use bids::{Desk, Quote};
+    let mut game = bids::builder();
+    game.create(1025, |i| Quote {
+        cost: if i == 777 { 1 } else { i as u32 },
+        fee: 0,
+        available: if i == 42 || i == 988 { 2 } else { 0 },
+        open: i != 17,
+    })
+    .create(3, |i| Desk {
+        limit: i as u32,
+        ..Default::default()
+    });
+    let mut world = game.open(123)?;
+    let opening = world.checkpoint()?;
+    let missing = u32::MAX;
+    let expected = [
+        [42, 988, 988],
+        [777, 42, 988],
+        [777, 988, 988],
+        [missing; 3],
+        [17, missing, 17],
+    ];
+    for (day, values) in expected.into_iter().enumerate() {
+        let profile =
+            crate::world::DayProfile::of(&mut world, |world| world.advance().map(|_| ()))?;
+        let report = serde_json::to_value(profile.submissions(&world.device))?;
+        let actions = report["incremental"].as_array().unwrap();
+        if day == 1 {
+            assert!(
+                actions.iter().any(|entry| entry["system"]
+                    .as_str()
+                    .is_some_and(|name| name.contains("compute_contribution"))
+                    && entry["visited"] == 1
+                    && entry["population"] == 1025),
+                "{actions:?}"
+            );
+            assert_eq!(
+                actions
+                    .iter()
+                    .filter(|entry| entry["action"] == "repair")
+                    .count(),
+                2,
+                "{actions:?}"
+            );
+        }
+        for (i, desk) in world.entities::<Desk>()?.iter().enumerate() {
+            assert_eq!([desk.best, desk.next, desk.worst], values, "day {day}");
+            assert_eq!(desk.cost, [42, 1, 1, missing, 20][day]);
+            assert_eq!(desk.backup_cost, values[1]);
+            let local = match (day, i) {
+                (4, _) => 17,
+                (_, 2) | (3, _) => missing,
+                (0, _) => 42,
+                _ => 777,
+            };
+            assert_eq!(desk.local, local, "day {day}");
+        }
+    }
+    let plan = world.execution_plan()?;
+    assert!(
+        plan.contains("incremental eligibility for best")
+            && plan.contains("shared ranking index for pair")
+            && plan.contains("incremental ranking for pair via direct index read")
+            && plan.contains("incremental eligibility for worst")
+            && !plan.contains("incremental eligibility for local")
+            && !plan.contains("quote_compute_contribution_2"),
+        "{plan}"
+    );
+    world.restore(&opening)?;
+    world.run(2)?;
+    assert_eq!(world.entities::<Desk>()?[0].best, 777);
+    Ok(())
+}

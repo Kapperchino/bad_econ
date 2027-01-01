@@ -383,16 +383,19 @@ impl Model {
             Item::Impl(block) if block.trait_.is_none() => {
                 let owner = &block.self_ty;
                 let entity = population::name(owner)?;
-                for item in block.items {
-                    let method = match item {
+                let mut methods = block.items.into_iter().peekable();
+                while let Some(item) = methods.next() {
+                    let mut method = match item {
                         ImplItem::Fn(method) => Ok(method),
                         other => Err(Error::new_spanned(other, "expected a model method")),
                     }?;
+                    let fusion = rule::Fusion::plan(&mut method, &mut methods);
                     let origin = method.sig.ident.clone();
                     for method in lifecycle::split(method) {
                         let stream = (method.sig.ident != origin).then_some(&origin);
                         let derived = self.graph.derived(&entity, &method.sig.ident);
-                        let rule = rule::Rule::compile(self, owner, method, derived, stream)?;
+                        let rule =
+                            rule::Rule::compile(self, owner, method, derived, stream, &fusion)?;
                         if let lifecycle::Stage::Spawn(target) = rule.stage {
                             self.spawned.insert(target);
                         }

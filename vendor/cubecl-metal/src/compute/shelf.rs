@@ -1,5 +1,6 @@
-use crate::compute::artifact::{MslCacheEntry, PipelineBuilder};
+use crate::compute::artifact::{MetalArtifact, MslCacheEntry, PipelineBuilder};
 use crate::compute::pipelines::MetalCompiledKernel;
+use bad_econ_timing::{Effort, Log, Tag};
 use cubecl_common::hash::{StableHash, StableHasher};
 use cubecl_environment::environment::BuildStamp;
 use cubecl_environment::persistence::{Store, StoreKey, StoreValue};
@@ -7,14 +8,12 @@ use cubecl_server::compiler::{
     ArtifactRoot, CompilationError, KernelCacheKey, compilation_store, store_compiled,
 };
 use cubecl_server::id::KernelId;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
 use std::time::{Duration, SystemTime};
 
 const SHELF_BYTES: u64 = 4 << 30;
 const LABEL_BYTES: u64 = 512;
-const LOOKAHEAD: usize = 64;
-const SESSIONS: usize = 1024;
 const REFRESH_DAYS: u64 = 7;
 const HOUR: Duration = Duration::from_secs(60 * 60);
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -74,17 +73,38 @@ struct Label {
 }
 
 type Built = Result<MetalCompiledKernel, CompilationError>;
-#[derive(Debug, Default)]
-struct Slot {
-    loaded: OnceLock<()>,
-    pipeline: OnceLock<Built>,
+type Slot = Arc<OnceLock<Built>>;
+
+#[derive(Debug)]
+pub struct Request {
+    kernel: &'static str,
+    tag: Tag,
+    source: SourceHash,
+    entry: MslCacheEntry,
+    slot: Slot,
+}
+
+impl Request {
+    pub(crate) fn load(&self, pipelines: &Pipelines) -> Built {
+        self.slot
+            .get_or_init(|| {
+                self.tag.within(|| {
+                    Log::compiling(
+                        self.kernel,
+                        || pipelines.builder.build(&self.entry, Some(self.source)),
+                        |_| Some(Effort::Loading),
+                    )
+                })
+            })
+            .clone()
+    }
 }
 
 #[derive(Debug)]
 pub(crate) struct Pipelines {
     builder: PipelineBuilder,
     sources: Option<Mutex<Store<SourceHash, MslCacheEntry>>>,
-    slots: Mutex<HashMap<SourceHash, Arc<Slot>>>,
+    slots: Mutex<HashMap<SourceHash, Slot>>,
 }
 
 impl Pipelines {
@@ -98,7 +118,7 @@ impl Pipelines {
         }
     }
 
-    fn slot(&self, source: SourceHash) -> Arc<Slot> {
+    fn slot(&self, source: SourceHash) -> Slot {
         let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
         slots.entry(source).or_default().clone()
     }
@@ -119,23 +139,8 @@ impl Pipelines {
         })
     }
 
-    fn stored(&self, source: SourceHash) -> Option<Built> {
-        let slot = self.slot(source);
-        slot.loaded.get_or_init(|| {
-            if slot.pipeline.get().is_none()
-                && let Some(entry) = self.read(source)
-                && SourceHash::of(&entry) == source
-            {
-                slot.pipeline
-                    .get_or_init(|| self.builder.build(&entry, Some(source)));
-            }
-        });
-        slot.pipeline.get().cloned()
-    }
-
     pub(crate) fn compiled(&self, source: SourceHash, entry: &MslCacheEntry) -> Built {
         self.slot(source)
-            .pipeline
             .get_or_init(|| {
                 self.builder
                     .build(entry, self.sources.as_ref().map(|_| source))
@@ -147,8 +152,6 @@ impl Pipelines {
 enum Namespace {
     Kernels,
     Sources,
-    Sessions,
-    Hints,
     Sweeps,
 }
 
@@ -157,8 +160,6 @@ impl Namespace {
         let name = match self {
             Self::Kernels => "kernels",
             Self::Sources => "sources",
-            Self::Sessions => "sessions",
-            Self::Hints => "hints",
             Self::Sweeps => "sweeps",
         };
         compilation_store(ArtifactRoot::Metal, format!("{name}_{device}"))
@@ -182,7 +183,7 @@ impl Labels {
         let label = *self.kernels.get_mut(kernel)?;
         if label.used.is_stale(today) {
             self.put(
-                kernel.clone(),
+                *kernel,
                 Label {
                     used: today,
                     ..label
@@ -198,120 +199,14 @@ impl Labels {
     }
 }
 
-#[derive(
-    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
-)]
-struct SessionId(u64);
-
-impl SessionId {
-    fn now() -> Self {
-        Self(since_epoch().as_nanos() as u64)
-    }
-}
-
-#[derive(Debug)]
-struct Session {
-    sources: Vec<SourceHash>,
-    matched: usize,
-    reached: usize,
-}
-
-#[derive(Debug)]
-struct Place {
-    session: usize,
-    position: usize,
-}
-
-#[derive(Debug, Default)]
-struct Past {
-    sessions: Vec<Session>,
-    places: HashMap<SourceHash, Vec<Place>>,
-}
-
-impl Past {
-    fn new(recorded: impl IntoIterator<Item = Vec<SourceHash>>) -> Self {
-        recorded
-            .into_iter()
-            .enumerate()
-            .fold(Self::default(), |mut past, (session, sources)| {
-                sources.iter().enumerate().for_each(|(position, &source)| {
-                    past.places
-                        .entry(source)
-                        .or_default()
-                        .push(Place { session, position });
-                });
-                past.sessions.push(Session {
-                    sources,
-                    matched: 0,
-                    reached: 0,
-                });
-                past
-            })
-    }
-
-    fn likeliest_after(&mut self, source: SourceHash) -> Option<&Session> {
-        self.places
-            .get(&source)
-            .into_iter()
-            .flatten()
-            .for_each(|place| {
-                let session = &mut self.sessions[place.session];
-                session.matched += 1;
-                session.reached = place.position + 1;
-            });
-        self.sessions.iter().max_by_key(|session| session.matched)
-    }
-}
-
-#[derive(Debug)]
-struct Sessions {
-    store: Store<SessionId, Vec<SourceHash>>,
-    past: Past,
-    current: SessionId,
-    sources: Vec<SourceHash>,
-}
-
-impl Sessions {
-    fn open(device: &str) -> Option<Self> {
-        let mut store = Namespace::Sessions.open(device)?;
-        let mut recorded = BTreeMap::new();
-        store.scan(|session: SessionId, sources: Vec<SourceHash>| {
-            recorded.insert(session, sources);
-        });
-        Some(Self {
-            store,
-            past: Past::new(recorded.into_values()),
-            current: SessionId::now(),
-            sources: Vec::new(),
-        })
-    }
-
-    fn visit(&mut self, source: SourceHash) -> Vec<SourceHash> {
-        self.sources.push(source);
-        let likeliest = self.past.likeliest_after(source);
-        let repeats = likeliest.is_some_and(|session| session.sources.starts_with(&self.sources));
-        let ahead = likeliest
-            .into_iter()
-            .flat_map(|session| session.sources[session.reached..].iter().take(LOOKAHEAD))
-            .copied()
-            .collect();
-        if !repeats {
-            self.store.purge_key(&self.current);
-            store_compiled(&mut self.store, self.current, self.sources.clone());
-        }
-        ahead
-    }
-}
-
 #[derive(Debug)]
 struct Builders {
-    queue: mpsc::Sender<SourceHash>,
-    asked: HashSet<SourceHash>,
+    queue: mpsc::Sender<Arc<Request>>,
 }
 
 impl Builders {
     fn new(pipelines: &Arc<Pipelines>, threads: usize) -> Self {
-        let (queue, requests) = mpsc::channel::<SourceHash>();
+        let (queue, requests) = mpsc::channel::<Arc<Request>>();
         let requests = Arc::new(Mutex::new(requests));
         (0..threads).for_each(|_| {
             let (requests, pipelines) = (requests.clone(), pipelines.clone());
@@ -323,21 +218,12 @@ impl Builders {
                         .recv()
                         .ok()
                 };
-                std::iter::from_fn(next).for_each(|source| {
-                    pipelines.stored(source);
+                std::iter::from_fn(next).for_each(|request| {
+                    let _ = request.load(&pipelines);
                 });
             });
         });
-        Self {
-            queue,
-            asked: HashSet::new(),
-        }
-    }
-
-    fn ask(&mut self, source: SourceHash) {
-        if self.asked.insert(source) {
-            let _ = self.queue.send(source);
-        }
+        Self { queue }
     }
 }
 
@@ -345,8 +231,6 @@ impl Builders {
 pub(crate) struct Shelf {
     pipelines: Arc<Pipelines>,
     labels: Labels,
-    hints: Option<Store<StableHash, SourceHash>>,
-    sessions: Sessions,
     builders: Builders,
     built_by: BuildStamp,
 }
@@ -355,14 +239,10 @@ impl Shelf {
     pub(crate) fn open(pipelines: &Arc<Pipelines>, threads: usize) -> Option<Self> {
         let device = pipelines.builder.device_name();
         let labels = Labels::open(&device)?;
-        let sessions = Sessions::open(&device)?;
-        let hints = Namespace::Hints.open(&device);
         std::thread::spawn(move || sweep_hourly(&device));
         Some(Self {
             pipelines: pipelines.clone(),
             labels,
-            sessions,
-            hints,
             builders: Builders::new(pipelines, threads),
             built_by: BuildStamp::current(),
         })
@@ -373,20 +253,26 @@ impl Shelf {
             .in_variant(StableHasher::hash_one(&kernel.stable_format()))
     }
 
-    pub(crate) fn take(&mut self, kernel: &KernelId) -> Option<MetalCompiledKernel> {
+    pub(crate) fn take(&mut self, kernel: &KernelId) -> Option<MetalArtifact> {
         let key = self.key(kernel);
-        match self.labels.get(&key) {
-            Some(label) => {
-                self.prepare_after(label.source);
-                self.pipelines.stored(label.source)?.ok()
-            }
+        let source = self.labels.get(&key)?.source;
+        let slot = self.pipelines.slot(source);
+        match slot.get() {
+            Some(built) => built.clone().ok().map(MetalArtifact::Stored),
             None => {
-                if let Some(hints) = &mut self.hints
-                    && let Some(source) = hints.get_mut(&key.variant)
-                {
-                    self.builders.ask(*source);
-                }
-                None
+                let entry = self
+                    .pipelines
+                    .read(source)
+                    .filter(|entry| SourceHash::of(entry) == source)?;
+                let request = Arc::new(Request {
+                    kernel: kernel.type_name(),
+                    tag: Tag::current(),
+                    source,
+                    entry,
+                    slot,
+                });
+                let _ = self.builders.queue.send(request.clone());
+                Some(MetalArtifact::Pending(request))
             }
         }
     }
@@ -398,22 +284,8 @@ impl Shelf {
             bytes: entry.source.len() as u64,
             used: Day::today(),
         };
-        self.prepare_after(source);
         let key = self.key(kernel);
-        let kept = self.labels.put(key, label) && self.pipelines.keep(source, entry);
-        if kept
-            && let Some(hints) = &mut self.hints
-            && hints.get_mut(&key.variant).copied() != Some(source)
-        {
-            hints.purge_key(&key.variant);
-            store_compiled(hints, key.variant, source);
-        }
-        kept
-    }
-
-    fn prepare_after(&mut self, source: SourceHash) {
-        let ahead = self.sessions.visit(source);
-        ahead.into_iter().for_each(|next| self.builders.ask(next));
+        self.pipelines.keep(source, entry) && self.labels.put(key, label)
     }
 }
 
@@ -466,7 +338,6 @@ fn sweep_hourly(device: &str) -> Option<()> {
 fn sweep(device: &str) -> Option<()> {
     let mut kernels = Namespace::Kernels.open(device)?;
     let mut sources = Namespace::Sources.open::<SourceHash, MslCacheEntry>(device)?;
-    let mut sessions = Namespace::Sessions.open::<SessionId, Vec<SourceHash>>(device)?;
 
     let mut labels = Vec::new();
     kernels.scan(|kernel, label| labels.push((kernel, label)));
@@ -476,26 +347,6 @@ fn sweep(device: &str) -> Option<()> {
     });
     surplus.sources.iter().for_each(|source| {
         sources.purge_key(source);
-    });
-
-    if let Some(mut hints) = Namespace::Hints.open::<StableHash, SourceHash>(device) {
-        let mut stale = Vec::new();
-        hints.scan(|key, source| {
-            if surplus.sources.contains(&source) {
-                stale.push(key);
-            }
-        });
-        stale.into_iter().for_each(|key| {
-            hints.purge_key(&key);
-        });
-    }
-
-    let mut recorded = BTreeSet::new();
-    sessions.scan(|session, _| {
-        recorded.insert(session);
-    });
-    recorded.iter().rev().skip(SESSIONS).for_each(|session| {
-        sessions.purge_key(session);
     });
     Some(())
 }

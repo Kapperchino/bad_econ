@@ -3,10 +3,10 @@
 
 use crate::MetalCompiler;
 use crate::compute::pipelines::MetalCompiledKernel;
-use crate::compute::shelf::{Pipelines, SourceHash};
+use crate::compute::shelf::{Pipelines, Request, SourceHash};
 use bad_econ_schedule::ConstantBuffers;
 use bad_econ_timing::{Effort, Log};
-use cubecl_common::backtrace::BackTrace;
+use cubecl_common::{backtrace::BackTrace, hash::StableHasher};
 use cubecl_core::{ir::DeviceProperties, prelude::*};
 use cubecl_opt::analyses::constant_writes::constant_writes;
 use cubecl_server::compiler::CompilationError;
@@ -84,10 +84,29 @@ pub struct LoweredKernel {
 #[derive(Debug)]
 pub enum MetalArtifact {
     Stored(MetalCompiledKernel),
+    Pending(Arc<Request>),
     Compiled {
         entry: MslCacheEntry,
         kernel: MetalCompiledKernel,
     },
+}
+
+fn name_by_source(kernel: &mut CompiledKernel<MetalCompiler>) {
+    let base = kernel
+        .entrypoint_name
+        .rsplit_once('_')
+        .filter(|(_, suffix)| suffix.len() == 8 && u32::from_str_radix(suffix, 16).is_ok());
+    let signature = format!("[[kernel]] void {}(", kernel.entrypoint_name);
+    let parts = kernel.source.split_once(&signature);
+    if let (Some(_), Some((base, _)), Some((before, after))) = (&kernel.repr, base, parts) {
+        let hash = StableHasher::hash_one(&(before, after));
+        let symbol = format!("{base}_{hash:032x}");
+        let start = before.len() + "[[kernel]] void ".len();
+        kernel
+            .source
+            .replace_range(start..start + kernel.entrypoint_name.len(), &symbol);
+        kernel.entrypoint_name = symbol;
+    }
 }
 
 impl ArtifactCompiler for MetalArtifactCompiler {
@@ -113,12 +132,14 @@ impl ArtifactCompiler for MetalArtifactCompiler {
             || {
                 CompiledKernel::lower(kernel, recording, |definition| {
                     constants = constant_writes(&definition.body);
-                    CompiledKernel::compile(
+                    let mut compiled = CompiledKernel::compile(
                         kernel,
                         definition,
                         &mut MetalCompiler::default(),
                         &self.options,
-                    )
+                    )?;
+                    name_by_source(&mut compiled);
+                    Ok(compiled)
                 })
             },
             |_| Some(Effort::Translating),

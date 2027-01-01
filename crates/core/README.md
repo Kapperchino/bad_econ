@@ -250,6 +250,7 @@ mod dispatch {
 - Chain `map`, `filter` and `filter_map` in evaluation order. A rejected row never reaches later adapters. Keep predicates, keys and mapped calculations free of writes.
 - `take(n)` and `skip(n)` count the elements reaching that stage. `take(0)` visits no elements. `take_while(test)` stops on the first failed test. `skip_while(test)` includes that first failing element and stops testing the remaining ones.
 - `first()`, `last()`, `next()`, `nth(n)` and `find(test)` return a match with the original index. `last()` consumes the remaining iterator in order. `nth(0)` selects the next element. With `let mut`, the cursor remembers its position and adapter state across calls, including exhaustion. Inspect the source row via the returned index.
+- On dense collections, ranges, sorted views and indexed relationships, the compiler can resolve `first()`, `last()`, `nth(n)` and `count()` directly through any sequence of `skip` and `take`. For example, `offers.iter().skip(start).take(limit).last()` checks the bounds and returns the original row index or an absent match. A count alone can skip sorting by a direct column or pair of columns. Look for `direct lookup` in the execution plan.
 - Ungrouped `find`, `any` and `all` stop as soon as the result is known. They use ordered traversal, so a later row cannot cause a fault in an unused predicate. A grouped query still needs to discover each row's group. Global sorting and allocation require their complete input when consumed.
 
 ### Reductions
@@ -265,7 +266,7 @@ mod dispatch {
 
 Selections return a match. Check `found()` before reading `index` or `key`, or use `index_or(fallback)` and `key_or(fallback)`. A range passes its actual values to the closure and reports indices relative to its start. Group counts are positive compile-time constants. A row with a key outside `0..ITEMS` or a sum that overflows fails the turn. The engine restores the previous state.
 
-The compiler can share one traversal between consecutive independent queries over the same source. A query that reads an earlier result gets a separate traversal. The engine distributes eligible searches across lanes and performs dependent writes once. It can also execute a query serially inside a rule with earlier writes. In inline models, compare a required reference with the current row in the first filter, as in `r.base.row() == self.index()`. The engine can use the relationship index in either operand order. You can combine the comparison with a boolean field such as `r.active` using `&&` in either order. Changing a link invalidates the index. Further filters run on the matching rows.
+The compiler can share one traversal between independent queries over the same source. If you repeat a count, sum, minimum or maximum, it can reuse the first result across other simple reductions and immutable calculations. This works when the source, filters, maps, reduction and captured values agree, even if the closure parameters have different names. Rebinding a captured value, writing state or calling an unknown function can end reuse. A query that needs an earlier result runs after that result is ready. The engine distributes eligible searches across lanes and performs dependent writes once. It can also execute a query serially inside a rule with earlier writes. In inline models, compare a required reference with the current row in the first filter, as in `r.base.row() == self.index()`. The engine can use the relationship index in either operand order. You can combine the comparison with a boolean field such as `r.active` using `&&` in either order. Changing a link invalidates the index. Further filters run on the matching rows.
 
 ### Ordinary loops
 
@@ -312,7 +313,19 @@ For an entire population, use `let by_price = offers.iter().sort_by_key(|o| o.pr
 - Use `.distinct_by(|p| p.team.row(), TEAMS)` for the first row of each key. `result.at(team)` is that team's match and `result.count()` counts occupied keys. Keys must fit in `0..TEAMS`.
 - Use `.partition(|p| p.ready).count()` to count both sets at once. `totals.at(0)` counts false and `totals.at(1)` counts true. Partition and `group_by` both support `find`, `any`, `all`, `min_by`, `max_by`, `count` and mapped `sum::<u64>()`. Empty groups give false for `any`, true for `all` and an absent match for `find`.
 
-A global search such as `bids.iter().filter(|b| b.supply > 0).min_by_key(|b| b.price)` can share the best bids across all consumers. The [ranking pass](../macros/src/model/query/ranking.rs) recognizes a direct `u32` key in another population, optionally filtered by a boolean field or a nonzero `u32` field. It supports minima, maxima and the best or worst one to eight rows. A larger compatible selection already bound in a method can answer a smaller one. The GPU retains the winners of each block. A change to price or eligibility triggers a key check and repairs affected blocks. A change to an unrelated field preserves the index.
+A global search such as `bids.iter().filter(|b| b.supply > 0).min_by_key(|b| b.price)` can share the best bids across all consumers. The [ranking pass](../macros/src/model/query/ranking.rs) recognizes a direct `u32` key in another population, optionally filtered by a boolean field or a nonzero `u32` field. It supports minima, maxima and the best or worst one to eight rows. The compiler chooses the largest compatible limit in the query block, so requesting the minimum before the bottom two can use one index. The GPU retains the winners of each block. The generated consumer reads its result directly from the root of the ranking tree, including the original row IDs and scores. A change to price or eligibility triggers a key check and repairs affected blocks. A change to an unrelated field preserves the index.
+
+In an ordinary daily rule, filters and scores can themselves be calculations. For example, a desk can ask for the cheapest available quote and a backup.
+
+```rust
+let eligible = quotes.iter().filter(|q| q.open).filter(|q| q.available >= 2u32);
+let best = eligible.min_by_key(|q| q.cost + q.fee);
+let pair = eligible.bottom_k_by(|q| q.cost + q.fee, 2);
+self.best = best.index_or(u32::MAX);
+self.backup = pair.at(1).index_or(u32::MAX);
+```
+
+The engine tracks the eligibility and score of each quote separately. Changing availability can update a single eligibility flag. A change to the fee can refresh the score without recalculating eligibility. The index still checks for changes to winners and challengers. A condition such as `q.available > self.limit` can differ between desks and keeps its own traversal. See the [GPU search scenario](src/model/tests/collections.rs) for edits, an empty market and checkpoint restore.
 
 For computed scores the compiler can sometimes prove that an inexpensive part of the calculation rules out a candidate. For instance, `(b.price & 65535u32) + (penalty & 255u32)` cannot overflow a word. When both terms are supported row expressions, the first can bound the minimum from below. A possible overflow prevents that rewrite. Use `world.execution_plan()?` to check for `incremental ranking` and `inferred score bound`.
 
@@ -441,13 +454,17 @@ A distribution with a literal or direct index weight, including a cast of the in
 
 ### Execution choices
 
-The compiler selects a serial traversal for ordered folds and estimates the work of bounded queries at compile time. It uses literal range lengths, the shorter bound of a zip, the cost of indexing and calls, a rough fraction of rows surviving each filter and the number of ranked candidates. Small queries stay on the current row. Large, expensive queries can use a whole workgroup. The scheduler compares the live population sizes against the compiler’s cost threshold and can switch plans as entities enter or leave. For an indexed relationship it estimates the mean number of linked rows per owner. Tiny searches stay on one lane. Other unknown lengths use the device search strategy. Full sparse-list scans in rules and ordered commits use workgroups. When a query feeds a direct assignment to a field, the compiler evaluates that lookup on the writing row. This avoids dispatching a search group for every unchanged actor in [station lookup](../freight/src/transport/railway/mod.rs). A search can run in a subgroup or use the device's single-lane fallback. Keep arbitrary side effects out of query expressions, including calls to helpers with hidden writes. The compiler can recognize direct mutations but cannot prove that every called function is pure.
+The compiler plans queries before their first dispatch. It keeps ordered folds serial, expands short eligible ranges, combines compatible traversals and replaces eligible global rankings with direct reads of the winning rows and scores. It estimates the work of bounded queries from the source length, indexing cost, filter expressions, reduction and mapped calculations. For a zip it uses the shorter known bound.
+
+For a population whose size can change, the compiler emits thresholds for that specific query. The launcher compares the current source length with those thresholds. For a reverse relationship it uses the average number of members per owner rounded up. A few rows stay on one lane. Larger searches can use a subgroup, and sufficiently expensive reductions can use a whole workgroup on a compatible device. Cooperative sparse-list scans and ordered commits use workgroups. The [station lookup](../freight/src/transport/railway/mod.rs) illustrates how a direct assignment can run on the writing row. Keep arbitrary side effects out of query expressions, including calls to helpers with hidden writes.
 
 In a named rule the compiler recognizes a final range loop or conditional containing loops and delegated calculations, including a final write through a temporary row after a query. It inserts group synchronization for that write. For more complex sequences of related queries with shared control flow, use `query(|| { ... })`. Every participant follows the same decisions. Place a side effect that must occur once in `once(|| { ... })`. When a following iteration needs to see the writes, use `commit(|| { ... })` at a uniform point in the model rule. See [farm consolidation](../agents/src/property/enclosure.rs). For a named rule where each owner processes a group of members, `#[members(Basket)]` describes the member population. The planner uses the single-lane strategy when the member count is no greater than the owner count. [Individual and pooled shopping](../markets/src/market/purses.rs) now use one search rule. In a `#[calculation]` implementation, place `#[model]` on a named rule that takes a bundle as `&self`. The compiler supplies that bundle and follows calls to its other calculations. A typed local such as `let tree: RouteTree<'_> = RouteTree::of(...);` lets a rule resolve a guarded method call on a borrowed value. A calculation can forward its group to a method on the typed local immediately before its final expression. The engine checks the method identity during expansion. In inferred loops the compiler assigns posts through `Post<T>` and a final row settlement to one participant. See [broker commissions](../markets/src/market/exchange/brokerage.rs).
 
 The optional attribute `#[draws_with(Standing, find_crowds)]` preserves a previous random stream when that table or its index is supplied. It keys draws to the simulation configuration independently of lane selection.
 
-Eligible integer reductions over at least 64 source rows time real turns automatically on devices with subgroup support. The planner compares the medians of three single-lane and three parallel launches. It refreshes the measurements after 256 launches or when a population crosses a power-of-two size boundary. Each turn executes once. `bad_econ_core::world::Profile::of(&mut world, days)?` also measures smaller queries. The execution plan displays sample times and, for indexed reductions, the number of occupied partitions and size of the largest one. On the seventh launch, eligible filtered reductions count visited and accepted rows separately from the timing trials. Fused queries using the same filter count the traversal once.
+Inspect `world.execution_plan()?` immediately after opening the world to see the selected lane mode and the thresholds for size-dependent decisions. Growth, removals and restore can change the selection before the next dispatch. The engine uses the current shape and device capabilities. It needs no timing trials, sampling turns or saved performance measurements. `bad_econ_core::world::Profile::of(&mut world, days)?` remains available for explicit diagnostics. The [GPU scenario](src/model/tests/engine.rs) follows the same query from 65,536 members to 512 to 8 and back after a restore.
+
+CubeCL compiles each selected GPU kernel on first use. A change in table length can select a different query strategy, but filling the last workgroup exactly requires no separate kernel. See [GPU specialization](engine.md#just-in-time-gpu-specialization) for cache behavior and safety checks.
 
 ### Incremental execution for named rules
 
@@ -489,6 +506,8 @@ The compiler checks the resource on each side of a transfer. It evaluates the re
 
 A source may belong to the current entity or to a partner reached through a direct `Ref` on that entity, such as `stores[self.supplier.row()].kits`. Use a mutable slice, one debit link per partner population, and a separate population from the current entity. Use a single transaction per rule for each partner population. Any number of entities can credit the same destination.
 
+The compiler can fuse adjacent daily transaction rules on the current entity or on the same single partner through the same link. Each transaction still checks its own balances and reports its own result. When a partner is shared, the same buyer holds its turn for both transactions. A trade that needs a deposit from a previous rule waits for settlement.
+
 When multiple entities link to the same partner, the engine rotates the opportunity to debit that partner in original row order, using the zero-based day modulo the number of linked rows. A transaction must hold the turn at every partner it debits. With several partner populations, the engine starts all rotations at the same initiating row and selects the first linked row at or after it, wrapping at the end. This gives each initiating row a common turn even if its positions differ between lists. If the selected row is ineligible, its turn goes unused. For high-volume matching across many buyers and sellers, use the engine's [settlement operators](src/settlement.rs).
 
 ### Serving multiple requests in one turn
@@ -502,6 +521,8 @@ Use `let lots = self.batch_lots(requested, || { ... });` for a partial fill. Sup
 Use `reserve(banks[self.bank.row()].funds, 2u32);` inside a transaction to protect the first two units of a debited balance. The floor applies once across repeated debits and is excluded from the available lot count. The compiler checks that the reserved account is actually debited through the same link.
 
 For stable lowest-key-first ordering use `self.batch_transaction_by(self.priority, || { ... })` or `self.batch_lots_by(limit, self.priority, || { ... })`. Ties follow the original customer order. With a single supplier population the engine sorts by supplier and priority, then processes suppliers in parallel. With multiple supplier populations the engine examines a workgroup-sized block of ranked orders at a time. Orders with disjoint suppliers can settle together. Each competing order waits for earlier claims on its suppliers before checking the remaining balances. Rules with additional population reads use a serial fallback. The rotating batch is still available for independent supplier groups.
+
+Keep separate trades in separate methods when each needs its own success flag or lot count. The compiler can fuse adjacent daily batch rules that use the same mutable supplier slice, link and order. It can serve both requests on one visit to a customer when they debit different supplier stocks. If the requests compete for the same stock, the supplier serves the entire first round before starting the next one in the same launch. Different priorities, a change to the ordering key or a need to settle incoming credits can require separate launches. The [transaction scenario](src/model/tests/transactions.rs) exercises both forms of fusion with scarce stock and protected balances.
 
 ## Model rules and engine decisions
 
@@ -551,7 +572,7 @@ impl Town {
 }
 ```
 
-The compiler sees that `Home::town` is a required reference to `Town`. It can look up the homes in the town and apply the active flag before adding their bills. Writing `homes.related(|home| home.town).filter(|home| home.active)` gives the same plan.
+The compiler sees that `Home::town` is a required reference to `Town`. It can look up the homes in the town and apply the active flag before adding their bills. Writing `homes.related(|home| home.town).filter(|home| home.active)` gives the same plan. You can also split these tests across successive filters. Earlier filters must use simple calculations on the source row that are safe to skip for other towns.
 
 When a daily rule writes a field conditionally, the compiler follows that field through eligible assignments. It records the affected row numbers on the GPU, follows required references in reverse and combines overlapping changes. In this example both town rules use one subtotal. The compiler can reuse a field that already stores the result or introduce an internal column when sharing a calculation saves enough work. A conflicting write ends that reuse.
 
@@ -563,7 +584,8 @@ The [customer example](src/model/tests/engine.rs) uses a compound predicate and 
 impl District {
     fn measure(&mut self, customers: &[Customer]) {
         self.demand = customers.iter()
-            .filter(|c| c.district.row() == self.index() && c.quantity >= 3 && !c.cancelled)
+            .filter(|row| row.quantity >= 3)
+            .filter(|c| !c.cancelled && c.district.row() == self.index())
             .map(|c| c.quantity as u64 * 2u64)
             .sum::<u64>();
     }

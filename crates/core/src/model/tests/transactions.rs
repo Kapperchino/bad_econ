@@ -157,3 +157,171 @@ fn batches_process_each_supplier_in_order_without_overdrawing_it_on_gpu() -> Res
     assert!(docks.iter().all(|dock| dock.cargo == 1));
     Ok(())
 }
+
+#[model]
+mod rounds {
+    pub struct Seller {
+        #[conserved(items)]
+        pub items: u32,
+        #[conserved(tokens)]
+        pub tokens: u32,
+        #[conserved(cash)]
+        pub till: u64,
+    }
+
+    #[derive(Default)]
+    pub struct Customer {
+        pub seller: Ref<Seller>,
+        pub priority: u32,
+        #[conserved(items)]
+        pub first: u32,
+        #[conserved(items)]
+        pub extra: u32,
+        #[conserved(tokens)]
+        pub token: u32,
+        #[conserved(cash)]
+        pub cash: u64,
+        pub confirmed: bool,
+        pub later: u32,
+    }
+    impl Customer {
+        fn buy(&mut self, sellers: &mut [Seller]) {
+            let filled = self.batch_transaction_by(self.priority, || {
+                sellers[self.seller.row()]
+                    .items
+                    .transfer(&mut self.first, 1u32);
+                self.cash
+                    .transfer(&mut sellers[self.seller.row()].till, 2u64);
+            });
+            self.confirmed = filled;
+        }
+        fn refill(&mut self, sellers: &mut [Seller]) {
+            let filled = self.batch_lots_by(2u32, self.priority, || {
+                require(self.confirmed);
+                sellers[self.seller.row()]
+                    .items
+                    .transfer(&mut self.extra, 1u32);
+                self.cash
+                    .transfer(&mut sellers[self.seller.row()].till, 1u64);
+            });
+            self.later = filled;
+        }
+        fn bonus(&mut self, sellers: &mut [Seller]) {
+            let _given = self.batch_transaction(|| {
+                require(self.confirmed);
+                sellers[self.seller.row()]
+                    .tokens
+                    .transfer(&mut self.token, 1u32);
+            });
+        }
+        fn reward(&mut self, sellers: &mut [Seller]) {
+            let _given = self.batch_transaction(|| {
+                require(self.token > 0);
+                sellers[self.seller.row()]
+                    .items
+                    .transfer(&mut self.extra, 1u32);
+            });
+        }
+        fn leftover(&mut self, sellers: &mut [Seller]) {
+            let _given = self.batch_transaction(|| {
+                require(self.token == 0);
+                reserve(sellers[self.seller.row()].items, 1u32);
+                sellers[self.seller.row()]
+                    .items
+                    .transfer(&mut self.extra, 1u32);
+            });
+        }
+        fn finish(&mut self, sellers: &mut [Seller]) {
+            let _closed = self.batch_transaction_by(self.priority, || {
+                sellers[self.seller.row()]
+                    .tokens
+                    .transfer(&mut self.token, 1u32);
+            });
+        }
+        fn rotating(&mut self, sellers: &mut [Seller]) {
+            let _closed = self.batch_transaction(|| {
+                sellers[self.seller.row()]
+                    .items
+                    .transfer(&mut self.extra, 1u32);
+            });
+        }
+        fn refund(&mut self, sellers: &mut [Seller]) {
+            let _paid = self.transaction(|| {
+                sellers[self.seller.row()]
+                    .till
+                    .transfer(&mut self.cash, 3u64);
+            });
+        }
+        fn rebate(&mut self, sellers: &mut [Seller]) {
+            let _paid = self.transaction(|| {
+                reserve(sellers[self.seller.row()].till, 5u64);
+                sellers[self.seller.row()]
+                    .till
+                    .transfer(&mut self.cash, 1u64);
+            });
+        }
+    }
+}
+
+#[test]
+fn fused_transactions_keep_seller_order_reservations_and_individual_outcomes_on_gpu() -> Result<()>
+{
+    use rounds::{Customer, Seller};
+    let mut game = rounds::builder();
+    game.create(2, |i| Seller {
+        items: [4, 11][i],
+        tokens: 1,
+        till: 0,
+    })
+    .create(8, |i| Customer {
+        seller: (i % 2) as u32,
+        priority: 3 - (i / 2) as u32,
+        cash: 3,
+        ..Customer::default()
+    });
+    let mut world = game.open(71)?;
+    let save = world.checkpoint()?;
+    world.advance()?;
+    let plan = world.execution_plan()?;
+    assert!(
+        plan.contains("fused refill in successive supplier traversals")
+            && plan.contains("fused reward in one supplier traversal")
+            && plan.contains("fused leftover in successive supplier traversals")
+            && plan.contains("fused rebate with exclusive transactions")
+            && plan.contains("customer_finish")
+            && plan.contains("customer_rotating"),
+        "{plan}"
+    );
+    let customers = world.entities::<Customer>()?;
+    for (row, c) in customers.iter().enumerate() {
+        let second = row % 2 == 1;
+        assert!(c.confirmed);
+        assert_eq!(c.first, 1);
+        assert_eq!(c.later, u32::from(second));
+        let refund = match row {
+            0 => 3,
+            1 => 4,
+            _ => 0,
+        };
+        assert_eq!(c.cash, u64::from(!second) + refund);
+        assert_eq!(c.token, u32::from(row < 2));
+        assert_eq!(
+            c.extra,
+            if second {
+                1 + 2 * u32::from(row == 1) + u32::from(row == 3)
+            } else {
+                0
+            }
+        );
+    }
+    let sellers = world.entities::<Seller>()?;
+    assert_eq!([sellers[0].till, sellers[1].till], [5, 8]);
+    assert!(sellers.iter().all(|s| s.items == 0 && s.tokens == 0));
+    world.advance()?;
+    let rotated = world.entities::<Customer>()?;
+    assert_eq!([rotated[2].cash, rotated[3].cash], [4, 3]);
+    world.restore(&save)?;
+    world.advance()?;
+    assert_eq!(world.entities::<Customer>()?[1].extra, 3);
+    Ok(())
+}

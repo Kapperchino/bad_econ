@@ -351,8 +351,8 @@ impl<'p, 'a> Plays<'p, 'a> {
                     let opening = scene.opening;
                     scene.cast.key == cast.key
                         && (S::QUERY_WORK.is_empty()
-                            || opening.world.query_mode(spec.lanes, S::QUERY_WORK)
-                                == play.world.query_mode(spec.lanes, S::QUERY_WORK))
+                            || opening.world.query_mode(spec, S::QUERY_WORK)
+                                == play.world.query_mode(spec, S::QUERY_WORK))
                         && opening.lends_like(play, spec)
                         && opening.world.shares_stage(cue.world, &cast)
                 };

@@ -28,6 +28,7 @@ impl Storage {
     }
 }
 
+#[derive(PartialEq)]
 pub(in crate::model) enum Accumulator {
     Sum32,
     Sum64,
@@ -37,6 +38,7 @@ pub(in crate::model) enum Accumulator {
     Maximum,
 }
 
+#[derive(PartialEq)]
 pub(in crate::model) enum Reduction {
     Accumulate(Accumulator),
     Ranked { order: Ranking, limit: Box<Expr> },
@@ -59,6 +61,7 @@ pub(in crate::model) enum Reduction {
     Reduce(Box<Expr>),
 }
 
+#[derive(PartialEq)]
 pub(in crate::model) enum Ranking {
     Sorted,
     Top,
@@ -482,14 +485,6 @@ fn flatten(
 impl Chain {
     pub fn nested_cursor(&self) -> bool {
         self.source.depth() > 0
-    }
-
-    pub fn filtered(&self) -> bool {
-        !self.filters.is_empty()
-            || self
-                .adapters
-                .iter()
-                .any(|a| matches!(a, Adapter::Filter(_)))
     }
 
     pub fn pulls(&self) -> bool {

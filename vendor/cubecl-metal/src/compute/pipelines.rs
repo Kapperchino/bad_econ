@@ -5,7 +5,6 @@ use crate::compute::artifact::{MetalArtifact, MetalArtifactCompiler};
 use crate::compute::shelf::Shelf;
 use crate::memory::MetalResource;
 use bad_econ_schedule::{ConstantBuffers, Touch};
-use bad_econ_timing::{Effort, Log};
 use cubecl_core::prelude::*;
 use cubecl_opt::analyses::constant_writes::touch;
 use cubecl_server::compiler::{ArtifactId, CompilationError, CompilationTarget, TargetInfo};
@@ -88,13 +87,7 @@ impl CompilationTarget for MetalPipelines {
     }
 
     fn stored(&mut self, id: &ArtifactId<()>) -> Option<MetalArtifact> {
-        let shelf = self.shelf.as_mut()?;
-        let kernel = Log::compiling(
-            id.kernel.type_name(),
-            || shelf.take(&id.kernel),
-            |kernel| kernel.as_ref().map(|_| Effort::Loading),
-        )?;
-        Some(MetalArtifact::Stored(kernel))
+        self.shelf.as_mut()?.take(&id.kernel)
     }
 
     fn load(
@@ -103,6 +96,7 @@ impl CompilationTarget for MetalPipelines {
         artifact: &MetalArtifact,
     ) -> Result<MetalCompiledKernel, CompilationError> {
         match artifact {
+            MetalArtifact::Pending(request) => request.load(self.compiler.pipelines()),
             MetalArtifact::Stored(kernel) | MetalArtifact::Compiled { kernel, .. } => {
                 Ok(kernel.clone())
             }
@@ -117,7 +111,7 @@ impl CompilationTarget for MetalPipelines {
     ) -> bool {
         match (self.shelf.as_mut(), artifact) {
             (Some(shelf), MetalArtifact::Compiled { entry, .. }) => shelf.keep(&id.kernel, entry),
-            (None, _) | (_, MetalArtifact::Stored(_)) => false,
+            (None, _) | (_, MetalArtifact::Stored(_) | MetalArtifact::Pending(_)) => false,
         }
     }
 }

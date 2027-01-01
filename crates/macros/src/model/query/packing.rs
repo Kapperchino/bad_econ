@@ -6,6 +6,8 @@ pub(super) fn safe(expr: &Expr, source: Option<&Ident>, sources: &Sources<'_>) -
     let pure = |expr| safe(expr, source, sources);
     match expr {
         Expr::Lit(_) | Expr::Path(_) => true,
+        Expr::Field(_) => crate::model::rule::own(expr)
+            .is_some_and(|field| sources.model.analysis_types.column(sources.owner, field)),
         Expr::Paren(p) => pure(&p.expr),
         Expr::Group(g) => pure(&g.expr),
         Expr::Cast(c) => pure(&c.expr),
@@ -30,6 +32,10 @@ pub(super) fn safe(expr: &Expr, source: Option<&Ident>, sources: &Sources<'_>) -
 }
 
 pub(super) fn reusable(weight: &Expr, sources: &Sources<'_>) -> Option<Ident> {
+    helper(weight, None, sources)
+}
+
+fn helper(weight: &Expr, table: Option<&Ident>, sources: &Sources<'_>) -> Option<Ident> {
     let Expr::Call(call) = weight else { None? };
     let Expr::Path(path) = &*call.func else { None? };
     let helper = sources
@@ -38,7 +44,7 @@ pub(super) fn reusable(weight: &Expr, sources: &Sources<'_>) -> Option<Ident> {
         .function(path, call.args.len())?;
     (helper.effect <= Effect::Checked
         && helper.columns.is_empty()
-        && call.args.iter().all(|arg| safe(arg, None, sources)))
+        && call.args.iter().all(|arg| safe(arg, table, sources)))
     .then_some(path.path.segments.last()?.ident.clone())
 }
 
@@ -49,7 +55,7 @@ fn plain(query: &Query, sources: &Sources<'_>) -> bool {
         }
         _ => None,
     };
-    let simple = |e| safe(e, table, sources);
+    let simple = |e| safe(e, table, sources) || helper(e, table, sources).is_some();
     let chain = &query.chain;
     let eligible = match &chain.source {
         Source::Range { first, past } => simple(first) && simple(past),
@@ -78,32 +84,46 @@ fn plain(query: &Query, sources: &Sources<'_>) -> bool {
         && chain.value.as_ref().is_none_or(simple)
 }
 
+struct ScalarBinding<'a> {
+    name: &'a Ident,
+    value: &'a Expr,
+}
+
+impl<'a> ScalarBinding<'a> {
+    fn read(stmt: &'a Stmt, sources: &Sources<'_>) -> Option<Self> {
+        let Stmt::Local(local) = stmt else { None? };
+        let Pat::Ident(pat) = &local.pat else { None? };
+        let init = local.init.as_ref()?;
+        (local.attrs.is_empty()
+            && pat.by_ref.is_none()
+            && pat.mutability.is_none()
+            && pat.subpat.is_none()
+            && init.diverge.is_none()
+            && (safe(&init.expr, None, sources) || reusable(&init.expr, sources).is_some()))
+        .then_some(Self {
+            name: &pat.ident,
+            value: &init.expr,
+        })
+    }
+}
+
 fn crosses(query: &Query, step: &Step, sources: &Sources<'_>) -> bool {
     match step {
         Step::Statement {
             source,
             delegation: Delegation::None,
-        } if let Stmt::Local(local) = &**source
-            && local.attrs.is_empty()
-            && let Pat::Ident(pat) = &local.pat
-            && pat.by_ref.is_none()
-            && pat.mutability.is_none()
-            && pat.subpat.is_none()
-            && let Some(init) = &local.init
-            && init.diverge.is_none() =>
-        {
+        } if let Some(binding) = ScalarBinding::read(source, sources) => {
             let symbols = Symbols::default();
-            let rhs = symbols.lower(&init.expr);
+            let rhs = symbols.lower(binding.value);
             let mut conflict = false;
             rhs.walk(&mut |value| {
                 conflict |=
                     matches!(value.op,crate::model::ir::Op::Name(name) if *name==query.result)
             });
             rhs.effect == Effect::Pure
-                && safe(&init.expr, None, sources)
                 && !conflict
-                && pat.ident != query.result
-                && !query.depends_on(&pat.ident)
+                && *binding.name != query.result
+                && !query.depends_on(binding.name)
         }
         Step::Query {
             query: prior,
@@ -118,6 +138,70 @@ fn crosses(query: &Query, step: &Step, sources: &Sources<'_>) -> bool {
                     || matches!(query.chain.reduction, Reduction::Count))
         }
         _ => false,
+    }
+}
+
+fn equivalent(a: &Query, b: &Query) -> bool {
+    let left = &a.chain;
+    let right = &b.chain;
+    left.source == right.source
+        && left.filters == right.filters
+        && left.adapters == right.adapters
+        && left.value == right.value
+        && left.reduction == right.reduction
+}
+
+fn immutable<'a>(step: &'a Step, sources: &Sources<'_>) -> Option<&'a Ident> {
+    match step {
+        Step::Query {
+            query,
+            delegation: Delegation::None,
+            ..
+        } if step.binding() && plain(query, sources) => Some(&query.result),
+        Step::Statement {
+            source,
+            delegation: Delegation::None,
+        } => ScalarBinding::read(source, sources).map(|binding| binding.name),
+        _ => None,
+    }
+}
+
+pub(super) fn reuse(steps: &mut [Step], sources: &mut Sources<'_>) {
+    let mut available = Vec::<usize>::new();
+    for at in 0..steps.len() {
+        let (previous, tail) = steps.split_at_mut(at);
+        let step = &mut tail[0];
+        if let Some(name) = immutable(step, sources) {
+            available.retain(|&index| {
+                matches!(&previous[index], Step::Query { query, .. }
+                if query.result != *name && !query.depends_on(name))
+            });
+            if let Step::Query { query, .. } = step {
+                let prior = available
+                    .iter()
+                    .rev()
+                    .find_map(|&index| match &previous[index] {
+                        Step::Query { query: old, .. } if equivalent(old, query) => {
+                            Some(&old.result)
+                        }
+                        _ => None,
+                    });
+                match prior {
+                    Some(value) => {
+                        let output = &query.result;
+                        sources
+                            .spaces
+                            .decisions
+                            .push(format!("reused traversal {value} for {output}"));
+                        *step = Step::statement(syn::parse_quote!(let #output = #value;));
+                    }
+                    None if !query.depends_on(&query.result) => available.push(at),
+                    None => (),
+                }
+            }
+        } else {
+            available.clear();
+        }
     }
 }
 

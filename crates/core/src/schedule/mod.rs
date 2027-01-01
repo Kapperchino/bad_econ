@@ -32,7 +32,6 @@ macro_rules! checked_series {
     }};
 }
 
-mod adaptive;
 mod compile;
 mod graph;
 

@@ -18,7 +18,7 @@ use bad_econ_compute::{
 };
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
-pub use ranked::{Highest, Lowest, Nonzero, Unfiltered};
+pub use ranked::{Highest, Lowest, Nonzero, RankedColumns, Unfiltered};
 use std::marker::PhantomData;
 
 pub use bad_econ_compute::system::IndexId;
@@ -502,6 +502,25 @@ impl<C: SortColumns> SortedBy<C> {
 
     pub fn position(&self, at: u32) -> u32 {
         self.input.row(at)
+    }
+}
+
+#[cube]
+impl<C: RankedColumns> SortedBy<C> {
+    pub fn winner(&self) -> crate::model::query::Match {
+        crate::model::query::Match {
+            index: self.input.row(0u32),
+            key: self.input.row(comptime!(C::LIMIT)),
+        }
+    }
+
+    pub fn prefix(&self, #[comptime] count: usize) -> crate::model::query::Matches {
+        crate::model::query::Matches::from_index(
+            &self.input,
+            comptime!(C::LIMIT),
+            comptime!(C::prefix_size(count)),
+            comptime!(C::ORDER),
+        )
     }
 }
 

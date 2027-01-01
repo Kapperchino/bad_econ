@@ -165,6 +165,7 @@ impl Keys {
                     ),
                     Some(quote!(vec![])),
                     None,
+                    &super::rule::Fusion::default(),
                 )?;
                 result.definition.extend(rule.definition);
                 result.steps.extend(rule.step);

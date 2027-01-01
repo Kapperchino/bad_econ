@@ -42,12 +42,38 @@ pub(in crate::model) enum Execution {
     Whole,
 }
 
+pub(in crate::model) struct Thresholds {
+    pub serial_through: u32,
+    pub workgroup_from: u32,
+}
+
 impl Execution {
+    const WHOLE_WORK: u32 = 8192;
+
+    pub fn thresholds(query: &Query, sparse: &BTreeSet<Ident>) -> Thresholds {
+        let first = |target| {
+            let mut lower = 0;
+            let mut upper = Self::WHOLE_WORK;
+            while lower < upper {
+                let middle = lower + (upper - lower) / 2;
+                match Self::for_size(query, sparse, Some(middle)) < target {
+                    true => lower = middle + 1,
+                    false => upper = middle,
+                }
+            }
+            lower
+        };
+        Thresholds {
+            serial_through: first(Self::Search).saturating_sub(1),
+            workgroup_from: first(Self::Whole),
+        }
+    }
+
     pub fn estimate(query: &Query, sparse: &BTreeSet<Ident>) -> Self {
         Self::for_size(query, sparse, bound(&query.chain.source))
     }
 
-    pub fn for_size(query: &Query, sparse: &BTreeSet<Ident>, size: Option<u32>) -> Self {
+    fn for_size(query: &Query, sparse: &BTreeSet<Ident>, size: Option<u32>) -> Self {
         match (&query.chain.reduction, &query.chain.source, size) {
             _ if query.chain.pulls() => Self::Serial,
             (reduction, _, _) if reduction.serial() => Self::Serial,
@@ -72,7 +98,7 @@ impl Execution {
                 work += remaining * (reduction_cost + query.body_cost as u128);
                 match (rows, work) {
                     (0..=4, _) | (_, 0..=32) => Self::Serial,
-                    (512.., 8192..) => Self::Whole,
+                    (512.., amount) if amount >= u128::from(Self::WHOLE_WORK) => Self::Whole,
                     _ => Self::Search,
                 }
             }

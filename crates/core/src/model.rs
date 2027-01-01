@@ -1,7 +1,4 @@
 mod network;
-mod selectivity;
-#[doc(hidden)]
-pub use selectivity::Selectivity;
 #[doc(hidden)]
 pub mod vector;
 pub use network::{Network, Path};

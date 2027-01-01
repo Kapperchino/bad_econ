@@ -86,7 +86,8 @@ impl Lanes {
     pub fn under(self, mode: LaneMode) -> Self {
         match (self, mode) {
             (Self::Search, LaneMode::Plane) => Self::Plane,
-            (Self::Search, _) => Self::Single,
+            (Self::Search, LaneMode::Shared) => Self::Workgroup,
+            (Self::Search, LaneMode::Single) => Self::Single,
             (lanes, _) => lanes,
         }
     }
@@ -378,23 +379,53 @@ pub struct QueryWork {
     pub source: &'static str,
     pub owners: Option<&'static str>,
     pub serial_through: u32,
-    pub tuning: QueryTuning,
+    pub workgroup_from: Option<u32>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum QueryTuning {
-    Population,
-    Measured,
-    Filtered,
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum QuerySize {
+    Small,
+    Medium,
+    Large,
 }
 
 impl QueryWork {
-    pub fn small(&self, rows: impl Fn(&str) -> usize) -> bool {
+    fn size(&self, rows: impl Fn(&str) -> usize) -> QuerySize {
+        match self.per_owner(rows) {
+            n if n <= self.serial_through as usize => QuerySize::Small,
+            n if self.workgroup_from.is_some_and(|first| n >= first as usize) => QuerySize::Large,
+            _ => QuerySize::Medium,
+        }
+    }
+
+    pub fn per_owner(&self, rows: impl Fn(&str) -> usize) -> usize {
         let count = rows(self.source);
-        let per_row = self
-            .owners
-            .map_or(count, |owner| count.div_ceil(rows(owner).max(1)));
-        per_row <= self.serial_through as usize
+        self.owners
+            .map_or(count, |owner| count.div_ceil(rows(owner).max(1)))
+    }
+
+    pub fn mode(
+        spec: &SystemSpec,
+        work: &[Self],
+        device: &Device,
+        rows: impl Fn(&str) -> usize,
+    ) -> LaneMode {
+        let size = match spec.lanes {
+            Lanes::Search => work.iter().map(|query| query.size(&rows)).max(),
+            _ => None,
+        };
+        match size {
+            Some(QuerySize::Small) => LaneMode::Single,
+            Some(QuerySize::Large)
+                if spec.filter.is_none()
+                    && matches!(spec.extent, Extent::Rows { .. })
+                    && device.workgroup().is_power_of_two()
+                    && work.iter().all(|query| query.workgroup_from.is_some()) =>
+            {
+                LaneMode::Shared
+            }
+            _ => spec.lanes.mode(device),
+        }
     }
 }
 

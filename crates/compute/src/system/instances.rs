@@ -483,7 +483,7 @@ impl<'a, H: ProgramHost> Chain<'a, H> {
     pub fn rows_under<S: System>(mut self, system: S, standings: &Standings) -> Self {
         let cast = Cast::under(&system, standings);
         let work = Work::over_rows(cast.spec.lanes);
-        let mode = self.host.query_mode(cast.spec.lanes, S::QUERY_WORK);
+        let mode = self.host.query_mode(&cast.spec, S::QUERY_WORK);
         self.links.push(Linked::planned(
             self.host.device(),
             system,

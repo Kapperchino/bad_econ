@@ -200,13 +200,9 @@ FROM benchmark_days WHERE run_id = (SELECT max(run_id) FROM packing_plans)
 GROUP BY run_id, arm, trial ORDER BY trial, arm;
 ```
 
-`ByCount` requires at least two pairs, a lower total time in every pair and speedup ratios of at least 1.01 for both median and mean day time. Otherwise the choice is `Original`. To apply a recorded choice, set `PLAN` to that comparison's run ID. The device, starting state, scenario and workgroup must match.
+`ByCount` requires at least two pairs, a lower total time in every pair and speedup ratios of at least 1.01 for both median and mean day time. Otherwise the choice is `Original`. This result stays in DuckDB for analysis. Replay uses its current configuration and does not load a recorded choice.
 
-```sh
-target/release/bad_econ replay --packing-plan "$PLAN" --people 1000000000 --groups 1000000 --audit-every 10 --warmup 4 --days 20 --prime
-```
-
-For a controlled experiment, `profile` and `replay` also accept `--partition-by-count deliver_baskets`. Compare `rank_workloads`, `pack_workloads` and the consuming rule in `gpu_systems`. You can combine that option with `--lanes` when investigating divergence. Ordinary runs keep their original row order.
+For a controlled experiment, `profile` and `replay` accept `--partition-by-count deliver_baskets`. Compare `rank_workloads`, `pack_workloads` and the consuming rule in `gpu_systems`. You can combine that option with `--lanes` when investigating divergence. Ordinary runs keep their original row order.
 
 ## Compare runs
 

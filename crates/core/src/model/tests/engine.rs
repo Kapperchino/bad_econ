@@ -1035,6 +1035,13 @@ mod attendance {
         fn rotate(&mut self) {
             self.active = !self.active;
         }
+
+        fn leave(&self) {
+            let keep = if self.day() == 0 { 512u32 } else { 8u32 };
+            if self.index() >= keep {
+                self.despawn();
+            }
+        }
     }
     impl Place {
         fn count_entries(&mut self) {
@@ -1066,8 +1073,7 @@ mod attendance {
 }
 
 #[test]
-fn profiled_queries_compare_plans_on_real_ticks_without_replaying_side_effects_on_gpu() -> Result<()>
-{
+fn queries_choose_lanes_before_dispatch_and_follow_live_sizes_on_gpu() -> Result<()> {
     use attendance::{Place, Visitor};
     let mut game = attendance::builder();
     game.create(8, |_| Place {
@@ -1076,12 +1082,12 @@ fn profiled_queries_compare_plans_on_real_ticks_without_replaying_side_effects_o
         doubled: 0,
         paired: 0,
     })
-    .create(512, |i| Visitor {
+    .create(65536, |i| Visitor {
         place: if i < 480 { 0 } else { 1 },
         active: i % 2 == 0,
     });
     let mut world = game.open(42)?;
-    world.run(6)?;
+    let opening = world.checkpoint()?;
     let automatic = world.execution_plan()?;
     for helper in [
         "formulas::double",
@@ -1096,12 +1102,23 @@ fn profiled_queries_compare_plans_on_real_ticks_without_replaying_side_effects_o
         );
     }
     assert!(
-        automatic.contains("occupied 2/8, largest partition 480"),
+        automatic.contains("place_count_entries Search ->")
+            && automatic.contains("place_calculate Single ->")
+            && automatic.contains("Search -> Workgroup")
+            && automatic.contains("8192 per owner")
+            && automatic.contains("workgroup from"),
         "{automatic}"
     );
+    let visits = projection!(Place, |visits| visits);
+    world.advance()?;
+    let first = visits.read(&world)?;
+    assert_eq!(first, [240, 32528, 0, 0, 0, 0, 0, 0]);
+    let middle = world.execution_plan()?;
+    let lanes = crate::system::Lanes::Search;
+    let parallel = lanes.under(world.lane_mode(lanes));
     assert!(
-        !automatic.contains("single []") && !automatic.contains("parallel []"),
-        "{automatic}"
+        middle.contains(&format!("Search -> {parallel:?}")) && middle.contains("64 per owner"),
+        "{middle}"
     );
     crate::world::Profile::of(&mut world, 1)?;
     assert_eq!(
@@ -1110,24 +1127,17 @@ fn profiled_queries_compare_plans_on_real_ticks_without_replaying_side_effects_o
     );
     assert_eq!(world.entities::<Place>()?[7].checksum, 28);
     assert_eq!(world.entities::<Place>()?[7].doubled, 56);
+    let small = world.execution_plan()?;
     assert!(
-        automatic.contains("place_count_entries Search ->")
-            && automatic.contains("place_calculate Single ->"),
-        "{automatic}"
-    );
-    let plan = world.execution_plan()?;
-    assert!(
-        plan.contains("filters kept 256/512")
-            && plan.contains("GPU samples single [")
-            && !plan.contains("single []")
-            && !plan.contains("parallel []"),
-        "{plan}"
+        small.contains("Search -> Single") && small.contains("1 per owner"),
+        "{small}"
     );
     world.advance()?;
-    assert_eq!(
-        projection!(Place, |visits| visits).read(&world)?,
-        [1920, 128, 0, 0, 0, 0, 0, 0]
-    );
+    assert_eq!(visits.read(&world)?, [484, 32544, 0, 0, 0, 0, 0, 0]);
+    world.restore(&opening)?;
+    assert!(world.execution_plan()?.contains("Search -> Workgroup"));
+    crate::world::Profile::of(&mut world, 1)?;
+    assert_eq!(visits.read(&world)?, first);
     Ok(())
 }
 
@@ -2061,11 +2071,23 @@ mod batches {
         pub packed: u32,
         pub combined: u32,
         pub copied: u32,
+        pub reused: u32,
     }
     fn adjust(i: u32) -> u32 {
         i * i + 1u32
     }
     impl Batch {
+        fn repeated(&mut self) {
+            let n = self.size;
+            let subtotal = (0u32..n).map(|i| adjust(i)).sum::<u32>();
+            let half = subtotal & 7u32;
+            let other = (0u32..half).count();
+            let repeated = (0u32..n).map(|row| adjust(row)).sum::<u32>();
+            let n = half + 1u32;
+            let changed = (0u32..n).map(|i| adjust(i)).sum::<u32>();
+            self.reused = subtotal + repeated + other + changed;
+        }
+
         fn copies(&mut self) {
             let at = (self.size % 8u32) as usize;
             let mut original = [0u32; 8usize];
@@ -2200,6 +2222,9 @@ fn independent_traversals_share_work_and_keep_consumers_after_their_inputs_on_gp
         assert!(batch.valid);
         assert_eq!(batch.packed, 3);
         assert_eq!(batch.combined, 78);
+        let total = |end| (0..end).map(|i| i * i + 1).sum::<u32>();
+        let half = total(n) & 7;
+        assert_eq!(batch.reused, 2 * total(n) + half + total(half + 1));
         let retained = if n.is_multiple_of(3) {
             (n + 1) * 100
         } else {
@@ -2225,8 +2250,10 @@ fn independent_traversals_share_work_and_keep_consumers_after_their_inputs_on_gp
             && plan.contains("streamed even into sum")
             && plan.contains("streamed checks into all")
             && plan.contains("shared adjust across 2 reductions")
+            && plan.contains("reused traversal subtotal for repeated")
+            && !plan.contains("reused traversal subtotal for changed")
             && !plan.contains("streamed selected_rows")
-            && plan.contains("expanded 0 entries for empty")
+            && plan.contains("direct lookup for empty")
             && plan.contains("expanded 1 entries for single")
             && plan.contains("expanded 4 entries for few"),
         "{plan}"
@@ -2459,7 +2486,8 @@ mod consumption {
         fn measure(&mut self, customers: &[Customer]) {
             self.demand = customers
                 .iter()
-                .filter(|c| c.district.row() == self.index() && c.quantity >= 3 && !c.cancelled)
+                .filter(|row| row.quantity >= 3)
+                .filter(|c| !c.cancelled && c.district.row() == self.index())
                 .map(|c| c.quantity as u64 * 2u64)
                 .sum::<u64>();
         }

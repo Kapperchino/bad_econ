@@ -189,19 +189,12 @@ impl World {
 
     pub(crate) fn query_mode(
         &self,
-        lanes: Lanes,
+        spec: &SystemSpec,
         work: &[bad_econ_compute::system::QueryWork],
     ) -> LaneMode {
-        match (lanes, work) {
-            (Lanes::Search, [_, ..])
-                if work
-                    .iter()
-                    .all(|query| query.small(|name| self.table(name).rows)) =>
-            {
-                LaneMode::Single
-            }
-            _ => self.lane_mode(lanes),
-        }
+        bad_econ_compute::system::QueryWork::mode(spec, work, &self.device, |name| {
+            self.table(name).rows
+        })
     }
 
     pub fn instance<S: System>(&self, system: S) -> SystemInstance {
@@ -219,8 +212,8 @@ impl World {
         offered: &dyn Fn(ConfigId) -> Offer,
     ) -> SystemInstance {
         let standings = self.standings(&system, offered);
-        let lanes = SystemSpec::shared(&system).lanes;
-        let mode = self.query_mode(lanes, S::QUERY_WORK);
+        let spec = SystemSpec::under(&system, &standings);
+        let mode = self.query_mode(&spec, S::QUERY_WORK);
         SystemInstance::new(system, standings, &self.extents, mode, streams)
     }
 
@@ -869,8 +862,12 @@ impl World {
 }
 
 impl ProgramHost for World {
-    fn query_mode(&self, lanes: Lanes, work: &[bad_econ_compute::system::QueryWork]) -> LaneMode {
-        World::query_mode(self, lanes, work)
+    fn query_mode(
+        &self,
+        spec: &SystemSpec,
+        work: &[bad_econ_compute::system::QueryWork],
+    ) -> LaneMode {
+        World::query_mode(self, spec, work)
     }
 
     fn device(&self) -> &Device {

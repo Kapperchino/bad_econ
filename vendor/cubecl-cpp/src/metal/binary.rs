@@ -149,17 +149,21 @@ impl LowerOp<Metal> for SMulHiOp {
     }
 }
 
+metal_op_with_out!(UMulHiOp, |op, ctx| {
+    let lhs = op.lhs(ctx).name(ctx);
+    let rhs = op.rhs(ctx).name(ctx);
+    format!("mulhi({lhs}, {rhs})")
+});
+
 #[op_interface_impl]
 impl LowerOp<Metal> for UMulHiOp {
+    fn should_lower(&self, ctx: &Context) -> bool {
+        self.lhs(ctx).scalar_ty(ctx).size(ctx) != 4
+    }
+
     fn lower(&self, scope: &Scope) -> Vec<Value> {
         let ctx = scope.ctx();
-        let lhs = self.lhs(ctx);
-        let val = if lhs.size_bits(ctx) == 32 {
-            expand_u_himul_64(scope, lhs, self.rhs(ctx))
-        } else {
-            expand_himul_sim(scope, lhs, self.rhs(ctx))
-        };
-        vec![val]
+        vec![expand_himul_sim(scope, self.lhs(ctx), self.rhs(ctx))]
     }
 }
 

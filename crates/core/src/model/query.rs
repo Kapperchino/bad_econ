@@ -105,6 +105,27 @@ impl Matches {
         }
     }
 
+    pub(crate) fn from_index(
+        input: &crate::index::IndexInput,
+        #[comptime] capacity: u32,
+        #[comptime] count: usize,
+        #[comptime] order: Order,
+    ) -> Matches {
+        let mut keys = Array::<u32>::new(comptime!(count));
+        let mut indices = Array::<u32>::new(comptime!(count));
+        #[unroll]
+        for slot in 0..comptime!(count) {
+            indices[slot] = input.row(slot as u32);
+            keys[slot] = input.row(comptime!(capacity) + slot as u32);
+        }
+        Matches {
+            keys,
+            indices,
+            count: comptime!(count),
+            order: comptime!(order),
+        }
+    }
+
     pub fn consider(&mut self, slot: u32, index: u32, key: u32) {
         let at = slot as usize;
         let previous = self.keys[at];

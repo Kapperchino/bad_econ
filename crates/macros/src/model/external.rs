@@ -6,7 +6,7 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use std::collections::BTreeSet;
 use syn::{
-    BinOp, Error, Expr, FnArg, Ident, ItemFn, Member, Pat, Result, Token, Type,
+    Attribute, BinOp, Error, Expr, FnArg, Ident, ItemFn, Member, Pat, Result, Token, Type,
     parse::Parser,
     parse_quote,
     punctuated::Punctuated,
@@ -153,9 +153,12 @@ impl Domain {
                     source: <#members as ::bad_econ_core::table::TableName>::NAME,
                     owners: Some(<#source as ::bad_econ_core::table::TableName>::NAME),
                     serial_through: 1,
-                    tuning: bad_econ_compute::system::QueryTuning::Population,
+                    workgroup_from: None,
                 }])]),
             );
+        } else if !inferred.hint.is_empty() {
+            let hint = inferred.hint;
+            item.attrs.extend(Attribute::parse_outer.parse2(hint)?);
         }
         item.attrs.push(parse_quote!(#[model_analysis(#analysis)]));
         item.attrs.push(parse_quote!(#[model_context(named)]));

@@ -128,12 +128,24 @@ mod matching {
         pub order: u32,
         pub matches: u32,
         pub pairs: u32,
+        pub positions: u32,
         pub first: u32,
     }
 
     impl Report {
         fn read(&mut self, left: &[Left], right: &[Right]) {
             let sorted = right.iter().sort_by_key(|r| r.key);
+            let window = sorted.skip(1u32).take(3u32);
+            let begin = window.first();
+            let middle = window.nth(1u32);
+            let end = window.last();
+            let missing = window.nth(u32::MAX);
+            let count = left
+                .iter()
+                .sort_by_key(|l| l.key)
+                .take(u32::MAX)
+                .skip(2u32)
+                .count();
             let order = sorted.fold(0u32, |code, r| code * 10 + r.index());
             let join =
                 left.iter()
@@ -146,6 +158,11 @@ mod matching {
             let first = join
                 .take(2)
                 .fold(0u32, |code, (_, r)| code * 10 + r.index());
+            self.positions = begin.index * 10000
+                + middle.index * 1000
+                + end.index * 100
+                + count * 10
+                + missing.index_or(9);
             self.order = order;
             self.matches = matches;
             self.pairs = pairs;
@@ -174,11 +191,24 @@ fn sorted_indexes_preserve_all_key_bits_and_join_duplicate_rows_on_gpu() -> Resu
     })
     .create(1, |_| Report::default());
     let mut world = game.open(7)?;
+    let plan = world.execution_plan()?;
+    assert!(
+        plan.lines()
+            .any(|line| line.contains("report_read") && line.contains("1 indexes")),
+        "{plan}"
+    );
+    for name in ["begin", "middle", "end", "missing", "count"] {
+        assert!(
+            plan.contains(&format!("direct lookup for {name}")),
+            "{plan}"
+        );
+    }
     world.advance()?;
     assert_eq!(
         world.entities::<Report>()?,
         [Report {
             order: 41_320,
+            positions: 13_229,
             matches: 5,
             pairs: 11 + 13 + 20 + 31 + 33,
             first: 13,
@@ -189,6 +219,7 @@ fn sorted_indexes_preserve_all_key_bits_and_join_duplicate_rows_on_gpu() -> Resu
         world.entities::<Report>()?,
         [Report {
             order: 40_132,
+            positions: 1_329,
             matches: 6,
             pairs: 10 + 11 + 13 + 30 + 31 + 33,
             first: 1,

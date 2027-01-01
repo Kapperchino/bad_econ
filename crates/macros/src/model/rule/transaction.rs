@@ -102,13 +102,14 @@ impl Batch {
 
     pub fn definition(
         &self,
-        owner: &Ident,
+        body: &Body<'_>,
         name: &Ident,
         inputs: TokenStream,
-        bindings: &std::collections::BTreeSet<Input>,
         block: &syn::Block,
         analysis: &Expr,
+        fusion: &super::Fusion,
     ) -> TokenStream {
+        let owner = &body.owner;
         let entity = &self.entity;
         let supplier = format_ident!("{entity}Row");
         let customers = format_ident!("{owner}s");
@@ -134,7 +135,7 @@ impl Batch {
                         let field = &partner.field;
                         quote!(__current.#field().row() == __earlier.#field().row())
                     });
-                match self.collective(bindings) {
+                match self.collective(&body.inputs) {
                     false => quote! {
                         #[::bad_econ_core::system(over = #owner)]
                         #[model_analysis(#analysis)]
@@ -197,6 +198,7 @@ impl Batch {
                         quote!(__customers.claim(#index.own(#row.own(), __place))),
                     ),
                 };
+                let passes = fusion.passes(block);
                 quote! {
                     #[::bad_econ_core::system(over = #entity)]
                     #[model_analysis(#analysis)]
@@ -204,12 +206,14 @@ impl Batch {
                     fn #name(mut #row: #supplier, __customers: #customers, #inputs) {
                         let __key = #row.id().row();
                         let __count = #index.count(__key);
-                        let mut __place = #first;
-                        for _ in 0u32..__count {
-                            let mut __entity = #customer;
-                            #block
-                            __place = (__place + 1u32) % max(__count, 1u32);
-                        }
+                        #(
+                            let mut __place = #first;
+                            for _ in 0u32..__count {
+                                let mut __entity = #customer;
+                                #passes
+                                __place = (__place + 1u32) % max(__count, 1u32);
+                            }
+                        )*
                     }
                 }
             }

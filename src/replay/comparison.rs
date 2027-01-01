@@ -3,7 +3,7 @@ use crate::{Audits, DEFAULT_WORKGROUP};
 use anyhow::{Context, Result};
 use bad_econ_core::gpu::workload::RowPacking;
 use clap::Args;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::{
     num::NonZeroU32,
     path::{Path, PathBuf},
@@ -56,13 +56,13 @@ struct Comparison {
     candidate: Series,
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Debug)]
 enum Choice {
     Original,
     ByCount,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
 struct Packing {
     system: String,
     selected: Choice,
@@ -92,35 +92,6 @@ impl Packing {
             selected,
         }
     }
-}
-
-#[derive(Deserialize)]
-struct Saved {
-    baseline: Series,
-    packing: Option<Packing>,
-}
-
-pub(super) fn packing(
-    diagnostics: &bad_econ::cli::Diagnostics,
-    id: u64,
-    start: &super::Start,
-    width: u32,
-) -> Result<RowPacking> {
-    let saved: Saved = diagnostics.read(id, crate::Data::Comparison)?;
-    let advice = saved
-        .packing
-        .context("comparison did not tune row packing")?;
-    (saved.baseline.start == *start && saved.baseline.workgroup == width)
-        .then_some(())
-        .context("packing plan requires the same device, starting state and workgroup size")?;
-    eprintln!(
-        "Using {:?} for {} from DuckDB run {id}",
-        advice.selected, advice.system
-    );
-    Ok(match advice.selected {
-        Choice::Original => RowPacking::Ordered,
-        Choice::ByCount => RowPacking::by_count(&[advice.system]),
-    })
 }
 
 impl ComparisonArgs {

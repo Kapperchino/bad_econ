@@ -1,3 +1,4 @@
+mod search;
 use super::{Column, Scalar, Schema, member, population, relationships, slice};
 use crate::model::ir::{Aggregate, Pipeline, Relation, references};
 use quote::{format_ident, quote};
@@ -126,6 +127,40 @@ struct ColumnRule {
     join: Option<Join>,
 }
 
+fn predicate(
+    schema: &Schema,
+    table: &Ident,
+    filters: &[&ExprMethodCall],
+    prior: Option<Expr>,
+) -> Option<ColumnRule> {
+    let lower = |call: &&ExprMethodCall| {
+        (call.method == "filter").then_some(())?;
+        let f = closure(call)?;
+        let row = binding(f.inputs.first()?)?;
+        Formula {
+            schema,
+            source: table,
+            row,
+            other: None,
+        }
+        .lower(&f.body)
+    };
+    let mut terms = filters.iter().rev().map(lower);
+    let first = match prior {
+        Some(value) => value,
+        None => terms.next()??,
+    };
+    let expression = terms.try_fold(first, |left, right| {
+        let right = right?;
+        Some(parse_quote!((#left) && (#right)))
+    })?;
+    Some(ColumnRule {
+        ty: parse_quote!(bool),
+        expression,
+        join: None,
+    })
+}
+
 struct Plan {
     relation: Relation,
     table: Ident,
@@ -195,23 +230,7 @@ impl Plan {
         let condition = match rest {
             [] => None,
             [_] if join.is_some() => None,
-            [filter] if filter.method == "filter" => {
-                let f = closure(filter)?;
-                let row = binding(f.inputs.first()?)?;
-                let expression = Formula {
-                    schema,
-                    source: &table,
-                    row,
-                    other: None,
-                }
-                .lower(&f.body)?;
-                Some(ColumnRule {
-                    ty: parse_quote!(bool),
-                    expression,
-                    join: None,
-                })
-            }
-            _ => None?,
+            filters => Some(predicate(schema, &table, filters, None)?),
         };
         let amount = match map {
             Some(map) => {
@@ -307,12 +326,42 @@ impl Contributions {
             if let Item::Impl(block) = &mut item
                 && let Ok(owner) = population::name(&block.self_ty)
             {
-                result.reusable.clear();
+                result.reusable.retain(|producer| {
+                    producer.table != owner
+                        && producer
+                            .rule
+                            .join
+                            .as_ref()
+                            .is_none_or(|join| join.entity != owner)
+                });
                 let mut before = block.clone();
                 before.items.clear();
                 for mut member in std::mem::take(&mut block.items) {
+                    let mut stages = Vec::new();
                     if let ImplItem::Fn(method) = &mut member {
                         relationships::infer(&schema, &owner, method);
+                        let readonly = method
+                            .sig
+                            .inputs
+                            .iter()
+                            .skip(1)
+                            .all(|arg| slice(arg).is_some());
+                        if !readonly {
+                            result.reusable.clear();
+                        }
+                        if readonly
+                            && matches!(method.sig.output, ReturnType::Default)
+                            && method.attrs.iter().all(|attr| attr.path().is_ident("doc"))
+                        {
+                            search::apply(
+                                &schema,
+                                &owner,
+                                method,
+                                &mut result,
+                                &mut reserved,
+                                &mut stages,
+                            );
+                        }
                     }
                     if let ImplItem::Fn(method) = &mut member
                         && matches!(method.sig.output, ReturnType::Default)
@@ -322,10 +371,6 @@ impl Contributions {
                         && let Expr::MethodCall(terminal) = &*assign.right
                         && let Some(plan) = Plan::for_method(&schema, &owner, method, terminal)
                     {
-                        if !before.items.is_empty() {
-                            items.push(Item::Impl(before.clone()));
-                            before.items.clear();
-                        }
                         let Plan {
                             relation: Relation { list, column },
                             table,
@@ -333,21 +378,25 @@ impl Contributions {
                             amount,
                         } = plan;
                         let condition = condition.map(|rule| {
-                            let field = result.compute(&table, rule, &mut reserved, items);
+                            let field = result.compute(&table, rule, &mut reserved, &mut stages);
                             quote!(.filter(|row|row.#field))
                         });
                         let total = match amount {
                             None => quote!(.count()),
                             Some(rule) => {
-                                let field = result.compute(&table, rule, &mut reserved, items);
+                                let field =
+                                    result.compute(&table, rule, &mut reserved, &mut stages);
                                 quote!(.map(|row|row.#field).sum::<u64>())
                             }
                         };
                         let output = &assign.left;
                         method.block = parse_quote!({#output=#list.related(|row|row.#column)#condition #total;});
-                    } else {
-                        result.reusable.clear();
                     }
+                    if !stages.is_empty() && !before.items.is_empty() {
+                        items.push(Item::Impl(before.clone()));
+                        before.items.clear();
+                    }
+                    items.extend(stages);
                     before.items.push(member);
                 }
                 block.items = before.items;
@@ -361,6 +410,13 @@ impl Contributions {
             }
         }
         result
+    }
+
+    pub fn produced(&self, name: &Ident) -> bool {
+        self.columns
+            .values()
+            .flatten()
+            .any(|field| field.ident.as_ref() == Some(name))
     }
 
     pub fn include(&self, entity: &mut syn::ItemStruct) {

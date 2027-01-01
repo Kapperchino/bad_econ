@@ -36,8 +36,25 @@ where
     const COLUMN: Option<ColumnId> = Some(F::ID);
 }
 
+pub trait RankedColumns: SortColumns {
+    const LIMIT: u32;
+    const ORDER: Order;
+
+    fn prefix_size(count: usize) -> usize {
+        assert!((1..=Self::LIMIT as usize).contains(&count));
+        count
+    }
+}
+
 macro_rules! ranked {
-    ($order:ident) => {
+    ($order:ident, $direction:ident) => {
+        impl<C: ColumnMarker<Value = u32>, G: Eligibility<C::Table> + 'static, const K: usize>
+            RankedColumns for $order<C, G, K>
+        {
+            const LIMIT: u32 = K as u32;
+            const ORDER: Order = Order::$direction;
+        }
+
         impl<C: ColumnMarker<Value = u32>, G: Eligibility<C::Table> + 'static, const K: usize>
             SortColumns for $order<C, G, K>
         {
@@ -58,8 +75,8 @@ macro_rules! ranked {
     };
 }
 
-ranked!(Lowest);
-ranked!(Highest);
+ranked!(Lowest, Ascending);
+ranked!(Highest, Descending);
 
 const FANOUT: usize = 32;
 
