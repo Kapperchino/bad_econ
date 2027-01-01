@@ -56,7 +56,7 @@ fn level<T: Numeric>(amount: u64, members: f32) -> f32 {
     (1.0f32 + amount as T as f32 / members).ln()
 }
 
-#[value(mutable)]
+#[value(mutable, exchange)]
 struct LivingStandards {
     members: f32,
     cash: f32,
@@ -595,6 +595,8 @@ struct Holding {
 
 #[calculation]
 impl RankedItem for Holding {
+    type Measure = LivingStandards;
+
     fn empty() -> Holding {
         Holding {
             money: Layer::empty(),
@@ -614,9 +616,12 @@ impl RankedItem for Holding {
         self.money.height
     }
 
-    fn loss(held: &Holding, upper: &Holding) -> f32 {
-        let lower = LivingStandards::of(&held.band, &held.money);
-        lower.loss(&LivingStandards::of(&upper.band, &upper.money))
+    fn measure(held: &Holding) -> LivingStandards {
+        LivingStandards::of(&held.band, &held.money)
+    }
+
+    fn loss(lower: &LivingStandards, upper: &LivingStandards) -> f32 {
+        lower.loss(upper)
     }
 
     fn combine(held: &Holding, upper: &Holding) -> Holding {

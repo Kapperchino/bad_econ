@@ -155,9 +155,9 @@ fn exchange(item: &ItemStruct) -> Result<TokenStream> {
             .ok_or_else(|| Error::new_spanned(field, "name exchanged fields"))?;
         let ty = &field.ty;
         let read = match type_name(ty).as_str() {
-            "u32" | "i32" | "f32" => quote!(group.read_lane::<#ty>(self.#id, lane)),
-            "u64" => quote!(group.read_wide(self.#id, lane)),
-            _ => quote!(self.#id.read_lane(group, lane)),
+            "u32" | "i32" | "f32" => quote!(reader.read::<#ty>(self.#id)),
+            "u64" => quote!(reader.wide(self.#id)),
+            _ => quote!(self.#id.read_from(reader)),
         };
         fields.push(quote!(#id: #read));
     }
@@ -171,8 +171,13 @@ fn exchange(item: &ItemStruct) -> Result<TokenStream> {
 
         #[cube]
         impl #parameters #name #arguments #bounds {
-            pub fn read_lane(&self, group: &::bad_econ_core::system::Group, lane: u32) -> Self {
+            pub fn read_from(&self, reader: &::bad_econ_core::system::LaneReader) -> Self {
                 #name { #(#fields,)* }
+            }
+
+            pub fn read_lane(&self, group: &::bad_econ_core::system::Group, lane: u32) -> Self {
+                let reader = group.reader(lane);
+                self.read_from(&reader)
             }
         }
     })

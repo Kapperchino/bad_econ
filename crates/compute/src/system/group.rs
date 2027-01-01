@@ -1,4 +1,4 @@
-use super::tile::{Tile, prefix_tile, reduce_tile};
+use super::tile::{Tile, before_tile, prefix_tile, reduce_tile};
 use super::{Members, StandIns, SystemParam, Unit};
 use crate::{
     Device,
@@ -68,6 +68,35 @@ pub struct Group {
     mode: LaneMode,
 }
 
+#[derive(CubeType)]
+pub struct LaneReader {
+    group: Group,
+    index: u32,
+}
+
+#[cube]
+impl LaneReader {
+    pub fn read<T: Numeric>(&self, value: T) -> T {
+        match comptime!(self.group.mode) {
+            LaneMode::Single => value,
+            LaneMode::Tile(_) | LaneMode::Plane => plane_shuffle(value, self.index),
+            LaneMode::Shared => {
+                let values = WorkgroupTree::lanes::<T>(value, &self.group.members);
+                sync_cube();
+                let result = values[self.index as usize];
+                sync_cube();
+                result
+            }
+        }
+    }
+
+    pub fn wide(&self, value: u64) -> u64 {
+        let low = self.read::<u32>(value as u32);
+        let high = self.read::<u32>((value >> 32u64) as u32);
+        native(ticks(low, high))
+    }
+}
+
 #[cube]
 impl Group {
     pub fn over(members: Members, #[comptime] mode: LaneMode) -> Group {
@@ -105,27 +134,24 @@ impl Group {
         self.lane() == 0
     }
 
-    pub fn read_lane<T: Numeric>(&self, value: T, lane: u32) -> T {
-        let index = min(lane, self.width() - 1u32);
-        match comptime!(self.mode) {
-            LaneMode::Single => value,
-            LaneMode::Tile(_) | LaneMode::Plane => {
-                plane_shuffle(value, UNIT_POS_PLANE - self.lane() + index)
-            }
-            LaneMode::Shared => {
-                let values = WorkgroupTree::lanes::<T>(value, &self.members);
-                sync_cube();
-                let result = values[index as usize];
-                sync_cube();
-                result
-            }
+    pub fn reader(&self, lane: u32) -> LaneReader {
+        let at = min(lane, self.width() - 1u32);
+        let index = match comptime!(self.mode) {
+            LaneMode::Single | LaneMode::Shared | LaneMode::Plane => at,
+            LaneMode::Tile(tile) => (UNIT_POS_PLANE & comptime!(!(tile.width() - 1))) + at,
+        };
+        LaneReader {
+            group: self.clone(),
+            index,
         }
     }
 
+    pub fn read_lane<T: Numeric>(&self, value: T, lane: u32) -> T {
+        self.reader(lane).read::<T>(value)
+    }
+
     pub fn read_wide(&self, value: u64, lane: u32) -> u64 {
-        let low = self.read_lane::<u32>(value as u32, lane);
-        let high = self.read_lane::<u32>((value >> 32u64) as u32, lane);
-        native(ticks(low, high))
+        self.reader(lane).wide(value)
     }
 
     pub fn min_loss(&self, loss: f32, rank: u32) -> u32 {
@@ -255,6 +281,16 @@ impl Group {
                 total
             }
             LaneMode::Shared => reduce::<u64>(amount, comptime!(Reduction::Sum), &self.members),
+        }
+    }
+
+    pub fn capped_before(&self, amount: u32) -> u32 {
+        match comptime!(self.mode) {
+            LaneMode::Single => 0u32,
+            LaneMode::Tile(tile) => before_tile(amount, self.lane(), tile),
+            LaneMode::Plane | LaneMode::Shared => {
+                min(self.before64(amount as u64), comptime!(u32::MAX as u64)) as u32
+            }
         }
     }
 

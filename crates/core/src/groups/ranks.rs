@@ -1,8 +1,13 @@
+mod sorted;
+#[cfg(test)]
+mod tests;
 use crate::{
-    model::{prelude::*, query::Allocation},
+    model::prelude::*,
+    storage::words::portion32,
     system::{Group, StandIns, SystemParam, Tile, Unit},
     table::{Key, KeyCount},
 };
+use sorted::Sorted;
 use std::marker::PhantomData;
 
 #[value]
@@ -42,11 +47,14 @@ pub trait Exchangeable: CubeType + Sized {
 
 #[calculation]
 pub trait RankedItem: Exchangeable + Copy + CubeType<ExpandType: Assign + Copy> {
+    type Measure: Exchangeable;
+
     fn empty() -> Self;
     fn present(&self) -> bool;
     fn unranked(&self) -> bool;
     fn order(&self) -> u32;
-    fn loss(value: &Self, other: &Self) -> f32;
+    fn measure(value: &Self) -> Self::Measure;
+    fn loss(value: &Self::Measure, other: &Self::Measure) -> f32;
     fn combine(value: &Self, other: &Self) -> Self;
 }
 
@@ -62,76 +70,6 @@ pub struct RankedRecord<T: RankedItem> {
     pub value: T,
     pub count: u32,
     pub position: u32,
-}
-
-#[value]
-struct Sorted<T: RankedItem> {
-    entry: T,
-    unranked: T,
-    count: u32,
-}
-
-#[calculation]
-impl<T: RankedItem> Sorted<T> {
-    fn empty() -> Sorted<T> {
-        Sorted::<T> {
-            entry: T::empty(),
-            unranked: T::empty(),
-            count: 0u32,
-        }
-    }
-
-    fn merge(&mut self, group: &Group) {
-        let rank = group.lane();
-        let next = T::exchange(&self.entry, group, min(rank + 1, self.count - 1));
-        let cost = select(
-            rank + 1 < self.count,
-            T::loss(&self.entry, &next),
-            const { f32::MAX },
-        );
-        let winner = group.min_loss(cost, rank);
-        if rank == winner {
-            self.entry = T::combine(&self.entry, &next);
-        } else if rank > winner {
-            self.entry = next;
-        }
-        self.count -= 1;
-    }
-
-    fn admit(&mut self, group: &Group, incoming: T, capacity: u32) {
-        if incoming.unranked() {
-            self.unranked = T::combine(&self.unranked, &incoming);
-        } else {
-            let rank = group.lane();
-            let at = group.count(rank < self.count && self.entry.order() <= incoming.order());
-            let previous = T::exchange(&self.entry, group, max(rank, 1) - 1);
-            if rank == at {
-                self.entry = incoming;
-            } else if rank > at {
-                self.entry = previous;
-            }
-            self.count += 1;
-            if self.count == capacity {
-                self.merge(group);
-            }
-        }
-    }
-
-    fn record(&self, group: &Group) -> RankedRecord<T> {
-        let position = group.lane();
-        let entry = T::exchange(&self.entry, group, max(position, 1) - 1);
-        let mut value = T::empty();
-        if position == 0 {
-            value = self.unranked;
-        } else if position <= self.count {
-            value = entry;
-        }
-        RankedRecord::<T> {
-            value,
-            count: self.count,
-            position,
-        }
-    }
 }
 
 #[calculation]
@@ -153,22 +91,52 @@ impl<K: Key> Ranks<K> {
     }
 
     pub fn allocate(&self, amount: u32, weight: u32, total: u32) -> u32 {
-        let mut allocation = Allocation::new(amount as u64, total);
-        allocation.next(&self.group, select(self.included(), weight, 0u32) as u64) as u32
+        let whole = max(total, 1u32);
+        let weight = select(self.included(), weight, 0u32);
+        let before = min(self.group.capped_before(weight), whole);
+        let through = before + min(weight, whole - before);
+        portion32(amount, through, whole) - portion32(amount, before, whole)
+    }
+
+    fn flags<P: Portions>(&self, parts: &P) -> u32 {
+        let mut flags = 0u32;
+        for index in const { 0u32..const { P::count() } } {
+            let entry = parts.part(index);
+            flags |= (entry.present() as u32) << index;
+        }
+        flags
     }
 
     fn piece<P: Portions>(&self, parts: &P, index: u32) -> P::Item {
-        let value = parts.part(index % P::count());
-        P::Item::exchange(&value, &self.group, index / P::count())
+        let width = const { P::count() };
+        let value = parts.part(index % width);
+        P::Item::exchange(&value, &self.group, index / width)
     }
 
     pub fn compact<P: Portions>(&self, parts: &P) -> RankedRecord<P::Item> {
-        let mut sorted = Sorted::<P::Item>::empty();
-        let entries = (0u32..const { Ranks::<K>::COUNT } * P::count())
-            .map(|index| self.piece::<P>(parts, index))
-            .filter(|entry| entry.present());
-        for entry in entries {
-            sorted.admit(&self.group, entry, const { Ranks::<K>::COUNT });
+        let mut sorted = Sorted::<P::Item>::empty(const { Ranks::<K>::COUNT });
+        let width = const { P::count() };
+        if const { width <= u32::BITS } {
+            let span = const { u32::BITS / width.max(1) };
+            let offset = (self.position() % span) * width;
+            let flags = self.flags::<P>(parts) << offset;
+            for window in 0u32..const { Ranks::<K>::COUNT.div_ceil(span) } {
+                let local = self.position() / span == window;
+                let mut pending = self.sum(select(local, flags, 0u32));
+                while pending != 0u32 {
+                    let next = window * span * width + pending.trailing_zeros();
+                    sorted.admit(&self.group, self.piece::<P>(parts, next));
+                    pending &= pending - 1u32;
+                }
+            }
+        } else {
+            let pieces = const { Ranks::<K>::COUNT * width };
+            let entries = (0u32..pieces)
+                .map(|index| self.piece::<P>(parts, index))
+                .filter(|entry| entry.present());
+            for entry in entries {
+                sorted.admit(&self.group, entry);
+            }
         }
         sorted.record(&self.group)
     }

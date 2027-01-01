@@ -34,7 +34,7 @@ pub use declared::{
 };
 pub use dispatch::dispatch;
 pub use frame::{FrameArg, FrameContents};
-pub use group::{Group, LaneMode, Winner};
+pub use group::{Group, LaneMode, LaneReader, Winner};
 pub use instances::{Chain, Instance, InstanceArgument};
 pub use program::{
     Binding, CallInput, CallInputLaunch, Calls, Footing, Program, ProgramBuilder, ProgramHost, Rows,

@@ -829,7 +829,11 @@ fn apportion(row: &mut Order, tiers: Ranks<Tier>) {
 
 A ranked key currently supports any fixed count from 2 through 16. `#[filter(pending)]` applies to whole rows. The same rank operations must run in the same order for every participant. Use `once` inside `query` for a write shared by the entire row.
 
-For ordered merges, implement `Portions` to describe the pieces each input supplies and `RankedItem` to give each piece its order, merge cost and combination rule. Declare the item and its nested records with `#[value(exchange)]`. The compiler handles the transfer of complete records, including both halves of a `u64`. The engine's `compact` operation reserves position zero for unranked items and merges the least costly neighbors when the other positions fill up. Equal costs favor the earlier position. See [savings settlement](../../examples/distributed-wallets.md) for a working example.
+For ordered merges, implement `Portions` to describe the pieces each input supplies. Its `count()` must be a fixed value that can be evaluated when the engine compiles the rule. Use `part(index)` to select a piece and `RankedItem::present` to skip empty ones. These calculations should be free of side effects. The engine visits pieces in input order and keeps equal keys in insertion order.
+
+Implement `RankedItem::measure` to produce the data needed to compare adjacent items. The engine calculates this once per item in a merge round, then `loss` compares two measurements. Declare the item, its measurement and any nested records with `#[value(exchange)]`. The compiler generates a common source address for all their fields and preserves both halves of every `u64`.
+
+`compact` reserves position zero for unranked items. When the remaining positions overflow, it combines the adjacent pair with the smallest nonnegative loss. Equal costs favor the earlier position. The combination must preserve the ordering of the remaining items. When storing results, write only positions within the ranked key. See [savings settlement](../../examples/distributed-wallets.md) for a working example.
 
 ## What the engine compiles
 

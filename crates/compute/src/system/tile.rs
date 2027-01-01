@@ -47,3 +47,16 @@ pub(super) fn prefix_tile(value: u32, lane: u32, #[comptime] tile: Tile) -> u32 
     }
     result
 }
+
+#[cube]
+pub(super) fn before_tile(value: u32, lane: u32, #[comptime] tile: Tile) -> u32 {
+    let previous = plane_shuffle(value, UNIT_POS_PLANE - min(lane, 1u32));
+    let mut result = select(lane > 0, previous, 0u32);
+    #[unroll]
+    for level in 0..comptime!(tile.width().ilog2()) {
+        let distance = comptime!(1u32 << level).runtime();
+        let other = plane_shuffle(result, UNIT_POS_PLANE - min(lane, distance));
+        result += select(lane >= distance, min(other, u32::MAX - result), 0u32);
+    }
+    result
+}

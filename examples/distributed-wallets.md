@@ -11,9 +11,11 @@ The [checkout rule](../crates/markets/src/market/posting.rs) uses scalar settlem
 
 ## How the engine runs the rule
 
-The [compiler](../crates/macros/src/model/external.rs) reads the size of the ranked key. On the tested Metal GPU, it assigns eight adjacent lanes to each selected row. At workgroup size 64, eight rows fit into a workgroup. The [runtime](../crates/core/src/operator/rows.rs) derives an indirect dispatch from the packed count and leaves the original count intact for scalar consumers.
+The [compiler](../crates/macros/src/model/external.rs) chooses the smallest supported execution width that covers the ranked key. The simulator supplies the number of bands through `Band`. On the tested Metal GPU, the engine assigns eight adjacent lanes to each selected row. At workgroup size 64, eight rows fit into a workgroup. The [runtime](../crates/core/src/operator/rows.rs) derives an indirect dispatch from the packed count and leaves the original count intact for scalar consumers.
 
-The [ranked collection](../crates/core/src/groups/ranks.rs) maps the pieces in order and filters out empty ones. It keeps position zero separate, inserts funded entries in stable order and merges adjacent entries whenever the funded positions overflow. A minimum reduction selects the lowest loss, breaking ties by earlier rank. Generated record exchange handles neighboring entries, including 64-bit fields and nested records. When the device uses a wider group, the engine gives spare participants zero weight.
+The [ranked collection](../crates/core/src/groups/ranks.rs) first checks which pieces are present. Eight bands with three possible pieces each need 24 bits. The engine visits the set bits in order and transfers only those pieces. It handles larger collections in consecutive windows of up to 32 bits. If a single input supplies more than 32 pieces, the engine uses an ordered iterator. When the device uses a wider group, the engine gives spare participants zero weight.
+
+The [sorter](../crates/core/src/groups/ranks/sorted.rs) keeps position zero separate. It inserts funded entries in stable order by updating their ranks while leaving existing records in place. Four bits per rank identify the storage slot. When the funded positions overflow, each entry computes its living standards once for that round. Adjacent entries compare those measurements, and a minimum reduction selects the lowest loss. Ties favor the earlier rank. The winning pair combines and frees one slot for reuse. The compiler shares a source address across nested fields during record transfers and preserves both halves of every 64-bit value.
 
 ## Eligibility and fallback
 
@@ -27,26 +29,38 @@ The [mixed-wallet test](../crates/world/src/purses/cohorts/tests/distributed.rs)
 
 The [engine tests](../crates/core/src/world/tests.rs) run a filtered rule twice over 1,003 rows to check empty, sparse, partial and dense selections, including invalidation after a write. They also exchange records across a 64-thread workgroup, check both halves of a 64-bit amount, exercise a tie between multiple minimum costs and verify a three-rank allocation at two execution widths.
 
+The [ranked collection tests](../crates/core/src/groups/ranks/tests.rs) check 73 batches at each of six capacities (2, 7, 8, 10, 11 and 16). They compare the GPU result with a stable insertion and merge calculation, including empty batches, tied costs, multiple presence windows, and payloads that use the highest bit of a 64-bit word. Allocation cases include zero totals and weights whose sum exceeds 32 bits.
+
 ## Measurements on an Apple M5 Pro
 
-The focused benchmark uses one million aligned wallets with seven funded ranks and purchases of clothes. It excludes parcel selection and fallback. Each of two processes checked all 221 million wallet words for equality and took 20 paired samples with alternating launch order. The median across the 40 pairs was **50.874 ms scalar** and **69.887 ms ranked**. The ranked version took 37.4% more time.
+### One million wallets
 
-The release measurements used eight bands. The subsequent change allowing intermediate rank counts, such as three or seven, preserves the eight-band mapping. Its three-rank case was checked separately on the GPU.
+The focused benchmark uses one million aligned wallets with seven funded ranks and purchases of clothes. It excludes parcel selection and fallback. The baseline is the engine API migration at `0e21a50c`. Both builds used the same dependencies and release settings. The benchmark ran the baseline, the optimized build twice and the baseline again. Each process compared all 221 million wallet words, then took 20 pairs of samples with alternating launch order. All four comparisons matched.
 
-The full replay represents one billion people in one million groups. Both builds used Rust 1.97.1 in release mode, Metal, 64 threads per workgroup and the same local compiler and scheduler changes. After four warmup days and a priming window, each build ran two measured trials of days 5–24. The scalar build ran first.
+| Build | Scalar median | Ranked median | Ranked wins |
+| --- | ---: | ---: | ---: |
+| Engine API migration | 50.868 ms | 69.885 ms | 0 of 40 |
+| Packed ranks and shared measurements | 50.854 ms | 50.065 ms | 40 of 40 |
+
+Packing ranks, skipping empty transfers, reusing merge measurements and simplifying allocation cut the ranked median by **19.820 ms (28.36%)**. The optimized ranked median was 1.55% lower than the scalar median in the same build.
+
+### Full economy
+
+The full replay represents one billion people in one million groups. Each build used Rust 1.97.1 in release mode, Metal and 64 threads per workgroup. After four warmup days and a priming window, each build ran two measured trials of days 5–24. The table lists builds in execution order. The scalar and optimized ranked builds share the same sources and differ by the `distributed-wallets` feature.
 
 | Settlement | Trial 1 mean ms/day | Trial 2 mean ms/day | Mean ms/day | Median ms/day | Peak in use GB |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Scalar | 694.309 | 693.855 | 694.082 | 712.670 | 7.329 |
-| Ranked | 712.264 | 711.520 | 711.892 | 731.541 | 7.725 |
+| Scalar | 693.475 | 693.785 | 693.630 | 712.281 | 7.329 |
+| Ranked before packing | 709.466 | 709.877 | 709.672 | 729.372 | 7.725 |
+| Ranked after packing | 697.544 | 696.766 | 697.155 | 716.763 | 7.725 |
 
-The ranked path changed mean time by +17.810 ms/day (+2.57%) and peak memory in use by +396.2 MB. Timings are specific to this device and workload.
+The optimized build beat the first ranked build on all 40 matched days, saving **12.517 ms/day (1.76%)** on average. The full replay includes parcel selection and scalar fallback. The optimized ranked path took 3.525 ms/day (0.51%) longer than scalar and used 396.3 MB more peak memory. Scalar settlement remains the default. Timings are specific to this device and workload.
 
-The two current builds and the two earlier builds matched on starting state, audit schedule, phase order, event counts, frontier depths and final state across eight measured trials. Each trial read back 246,191,936 bytes. The day-24 state hash was `f7d9260ea7118c373a13d3d0199747a6dce5aefc5d4909ff475c17eeea75a518`.
+The six trials in the table and eight historical trials matched on starting state, audit schedule, phase order, event counts, frontier depths and final state. Each trial read back 246,191,936 bytes. The day-24 state hash was `f7d9260ea7118c373a13d3d0199747a6dce5aefc5d4909ff475c17eeea75a518`.
 
 ## Before the migration
 
-The earlier hand-written implementation used an admission bit mask, packed slot metadata and explicit lane shuffles. Its focused medians were 47.769 ms scalar and 37.255 ms tiled. In the full replay that version averaged 689.534 ms/day scalar and 688.791 ms/day tiled. These measurements describe the previous implementation. The source, compiler and generated GPU code have since changed.
+The earlier hand-written implementation used an admission bit mask, packed slot metadata and explicit lane shuffles. Its focused medians were 47.769 ms scalar and 37.255 ms tiled. In the full replay that version averaged 689.534 ms/day scalar and 688.791 ms/day tiled. The source, compiler and generated GPU code have since changed. Use the measurements from `0e21a50c` above to isolate the effect of the engine optimizations.
 
 ## Reproduction
 
@@ -55,10 +69,10 @@ The focused benchmark uses the same one million aligned wallets for both kernels
 ```sh
 cargo run --locked --release -p bad_econ_world --example wealth_cost -- 64 --compare-wallets
 cargo gpu-test -p bad_econ_world --lib -- distributed_savings_match
-cargo gpu-core -- filtered_tiles records_cross_planes ranked_keys_split
+cargo gpu-core -- filtered_tiles records_cross_planes ranked_keys_split ranked_compaction
 ```
 
-Run the two economy builds separately on an idle GPU. Replace the run IDs in the final command with the ones printed by the two replays.
+Run the two economy builds separately on an idle GPU. Set `SCALAR` and `RANKED` to the run IDs printed by the two replays. To reproduce the earlier ranked results, run the focused benchmark and the feature-enabled replay from a separate checkout of `0e21a50c`.
 
 ```sh
 cargo build --locked --release --bin bad_econ -p bad_econ -p bad_econ_markets
@@ -70,4 +84,4 @@ target/release/bad_econ compare-replays "$SCALAR" "$RANKED"
 
 ## Background
 
-[Apple's M5 GPU guidance](https://developer.apple.com/videos/play/tech-talks/111431/) describes how long-lived registers and private memory affect occupancy. [CUB's logical warps](https://github.com/NVIDIA/cccl/blob/main/cub/cub/warp/warp_reduce.cuh) illustrate how multiple independent reductions can share a hardware group. The [earlier Metal experiments](metal-replay.md#wallet-experiments) cover replicated wallet state and scalar changes.
+[Apple's M5 GPU guidance](https://developer.apple.com/videos/play/tech-talks/111431/) describes how register pressure and private memory affect occupancy. [CUB's logical warps](https://github.com/NVIDIA/cccl/blob/main/cub/cub/warp/warp_reduce.cuh) illustrate how multiple independent reductions can share a hardware group. The [earlier Metal experiments](metal-replay.md#wallet-experiments) cover replicated wallet state and scalar changes.
