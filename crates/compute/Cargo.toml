@@ -22,7 +22,7 @@ bytemuck.workspace = true
 pollster.workspace = true
 serde.workspace = true
 wgpu = { version = "=30.0.1", features = ["naga-ir", "vulkan-portability"] }
-naga = { workspace = true, features = ["wgsl-in"] }
+naga.workspace = true
 sha2.workspace = true
 sysinfo.workspace = true
 

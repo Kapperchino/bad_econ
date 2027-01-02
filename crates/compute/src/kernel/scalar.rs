@@ -1,14 +1,20 @@
-use super::{Assign, Capture, IntoExpand, KernelType, Scope, Symbol};
+use super::instruction::{Instruction, Operation, PlaneOp};
+use super::{Assign, Capture, IntoExpand, KernelElement, KernelType, KernelValue, Scope, Symbol};
+use naga::{
+    Barrier, BinaryOperator as Binary, CollectiveOperation, Literal, MathFunction, Scalar,
+    SubgroupOperation, UnaryOperator,
+};
 use std::fmt::{Debug, Display};
 
 pub trait ShaderPrimitive:
     Copy + Debug + 'static + KernelType<ExpandType = NativeExpand<Self>>
 {
-    const NAME: &'static str;
+    const SCALAR: Scalar;
+    const KIND: KernelElement = KernelElement::Scalar(Self::SCALAR);
     fn bits(self) -> i64 {
         0
     }
-    fn wgsl(self) -> String;
+    fn literal(self) -> KernelValue;
     fn integer(value: i64) -> Self;
     fn __expand_cast_from<T: ShaderPrimitive>(
         scope: &Scope,
@@ -20,7 +26,7 @@ pub trait ShaderPrimitive:
         scope: &Scope,
         value: NativeExpand<T>,
     ) -> NativeExpand<Self> {
-        scope.value(format!("bitcast<{}>({value})", Self::NAME))
+        scope.value(Operation::Bitcast(value.operand(), Self::SCALAR))
     }
     fn __expand_new(_: &Scope, n: i64) -> NativeExpand<Self> {
         NativeExpand::integer(n)
@@ -38,10 +44,13 @@ pub trait ShaderPrimitive:
         v.__expand_abs_method(s)
     }
     fn __expand_leading_zeros(s: &Scope, v: NativeExpand<Self>) -> NativeExpand<u32> {
-        s.value(format!("u32(countLeadingZeros({v}))"))
+        s.compound(1, || v.__expand_leading_zeros_method(s).cast(s))
     }
     fn __expand_mul_hi(s: &Scope, a: NativeExpand<u32>, b: NativeExpand<u32>) -> NativeExpand<u32> {
-        s.value(format!("u32((u64({a}) * u64({b})) >> 32u)"))
+        s.compound(3, || {
+            let product = a.cast::<u64>(s).__expand_mul_method(s, b.cast(s));
+            product.__expand_shr_method(s, 32u64.into()).cast(s)
+        })
     }
 }
 pub trait Numeric: ShaderPrimitive {
@@ -50,7 +59,7 @@ pub trait Numeric: ShaderPrimitive {
 }
 
 macro_rules! number {
-    ($t:ty, $name:literal,$suffix:literal) => {
+    ($t:ty, $kind:ident, $variant:ident, $repr:ty) => {
         impl KernelType for $t {
             type ExpandType = NativeExpand<Self>;
         }
@@ -63,12 +72,12 @@ macro_rules! number {
             }
         }
         impl ShaderPrimitive for $t {
-            const NAME: &'static str = $name;
+            const SCALAR: Scalar = Scalar::$kind;
             fn bits(self) -> i64 {
                 self as i64
             }
-            fn wgsl(self) -> String {
-                format!(concat!("{:?}", $suffix), self)
+            fn literal(self) -> KernelValue {
+                KernelValue::Literal(Literal::$variant(self as $repr))
             }
             fn integer(n: i64) -> Self {
                 n as $t
@@ -76,22 +85,22 @@ macro_rules! number {
         }
     };
 }
-number!(u32, "u32", "u");
-number!(usize, "u32", "u");
-number!(i32, "i32", "i");
-number!(u64, "u64", "lu");
-number!(i64, "i64", "li");
-number!(f32, "f32", "f");
+number!(u32, U32, U32, u32);
+number!(usize, U32, U32, u32);
+number!(i32, I32, I32, i32);
+number!(u64, U64, U64, u64);
+number!(i64, I64, I64, i64);
+number!(f32, F32, F32, f32);
 impl KernelType for bool {
     type ExpandType = NativeExpand<bool>;
 }
 impl ShaderPrimitive for bool {
-    const NAME: &'static str = "bool";
+    const SCALAR: Scalar = Scalar::BOOL;
     fn bits(self) -> i64 {
         self as i64
     }
-    fn wgsl(self) -> String {
-        self.to_string()
+    fn literal(self) -> KernelValue {
+        KernelValue::Literal(Literal::Bool(self))
     }
     fn integer(n: i64) -> Self {
         n != 0
@@ -118,7 +127,7 @@ impl<T: ShaderPrimitive> IntoExpand for T {
 impl<T: ShaderPrimitive> Display for NativeExpand<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match *self {
-            Self::Constant(t) => f.write_str(&t.wgsl()),
+            Self::Constant(t) => Debug::fmt(&t, f),
             Self::Value(i) | Self::Local(i) => write!(f, "v{i}"),
         }
     }
@@ -130,7 +139,7 @@ impl<T: ShaderPrimitive> Symbol for NativeExpand<T> {
             (Capture::Declare, _) => s.local(Self::integer(0)),
             (Capture::Read, Self::Local(id)) => {
                 s.alias(s.id_value(), *id);
-                s.value(self.to_string())
+                s.value(Operation::Read(self.operand()))
             }
             _ => *self,
         }
@@ -138,32 +147,46 @@ impl<T: ShaderPrimitive> Symbol for NativeExpand<T> {
 }
 impl<T: ShaderPrimitive> Assign for NativeExpand<T> {
     fn __expand_assign_method(&mut self, scope: &Scope, value: Self) {
-        assert!(
-            matches!(self, Self::Local(_)),
-            "assignment to immutable GPU value {self}"
-        );
-        if let Self::Local(id) = self {
-            scope.invalidate(*id);
-        }
-        scope.emit(format!("{self} = {value};"));
+        let Self::Local(id) = *self else {
+            panic!("assignment to immutable GPU value {self}")
+        };
+        scope.invalidate(id);
+        scope.emit(Instruction::Assign {
+            id,
+            value: value.operand(),
+        });
     }
 }
-macro_rules! binary{
-    ($($name:ident => $op:literal),*)=>{$(
-        pub fn $name(self,s:&Scope,b:Self)->Self{s.value(format!("{} {} {}",self,$op,b))}
+
+macro_rules! binary {
+    ($($name:ident => $op:ident),*) => {$(
+        pub fn $name(self, s: &Scope, b: Self) -> Self {
+            s.value(Operation::Binary(Binary::$op, self.operand(), b.operand()))
+        }
     )*}
 }
-macro_rules! compare{
-    ($($name:ident => $op:literal),*)=>{$(
-        pub fn $name(self,s:&Scope,b:Self)->NativeExpand<bool>{s.value(format!("{} {} {}",self,$op,b))}
+macro_rules! compare {
+    ($($name:ident => $op:ident),*) => {$(
+        pub fn $name(self, s: &Scope, b: Self) -> NativeExpand<bool> {
+            s.value(Operation::Binary(Binary::$op, self.operand(), b.operand()))
+        }
     )*}
 }
-macro_rules! unary{
-    ($($name:ident => $op:literal),*)=>{$(
-        pub fn $name(self,s:&Scope)->Self{s.value(format!("{}({})",$op,self))}
+macro_rules! unary {
+    ($($name:ident => $op:ident),*) => {$(
+        pub fn $name(self, s: &Scope) -> Self {
+            s.value(Operation::Math(MathFunction::$op, self.operand(), None, None))
+        }
     )*}
 }
+
 impl<T: ShaderPrimitive> NativeExpand<T> {
+    pub(super) fn operand(self) -> KernelValue {
+        match self {
+            Self::Constant(t) => t.literal(),
+            Self::Local(id) | Self::Value(id) => KernelValue::Id(id),
+        }
+    }
     pub fn integer(value: i64) -> Self {
         Self::Constant(T::integer(value))
     }
@@ -174,61 +197,83 @@ impl<T: ShaderPrimitive> NativeExpand<T> {
         }
     }
     pub fn cast<U: ShaderPrimitive>(self, s: &Scope) -> NativeExpand<U> {
-        match (self, T::NAME, U::NAME) {
-            (Self::Constant(t), a, _) if a != "f32" && a != "vec2<u32>" => {
+        match (self, T::KIND, U::KIND) {
+            (Self::Constant(t), KernelElement::Scalar(ty), _) if ty != Scalar::F32 => {
                 NativeExpand::integer(t.bits())
             }
             (Self::Value(id), a, b) if a == b => NativeExpand::Value(id),
-            (_, "bool", _) => s.value(format!(
-                "select({}, {}, {self})",
-                U::integer(0).wgsl(),
-                U::integer(1).wgsl()
+            (_, KernelElement::Scalar(Scalar::BOOL), _) => s.value(Operation::Select {
+                condition: self.operand(),
+                yes: U::integer(1).literal(),
+                no: U::integer(0).literal(),
+            }),
+            (_, _, KernelElement::Scalar(Scalar::BOOL)) => s.value(Operation::Binary(
+                Binary::NotEqual,
+                self.operand(),
+                T::integer(0).literal(),
             )),
-            (_, _, "bool") => s.value(format!("{self} != {}", T::integer(0).wgsl())),
-            _ => s.value(format!("{}({self})", U::NAME)),
+            _ => s.value(Operation::Cast(self.operand(), U::SCALAR)),
         }
     }
     pub fn __expand_eq_method(self, s: &Scope, b: &Self) -> NativeExpand<bool> {
-        s.value(format!("{self} == {b}"))
-    }
-    pub fn __expand_ne_method(self, s: &Scope, b: &Self) -> NativeExpand<bool> {
-        s.value(format!("{self} != {b}"))
-    }
-    pub fn __expand_shl_method(self, s: &Scope, b: Self) -> Self {
-        {
-            let shift = b.cast::<u32>(s);
-            s.value(format!("{self} << {shift}"))
-        }
-    }
-    pub fn __expand_shr_method(self, s: &Scope, b: Self) -> Self {
-        {
-            let shift = b.cast::<u32>(s);
-            s.value(format!("{self} >> {shift}"))
-        }
-    }
-    pub fn __expand_is_multiple_of_method(self, s: &Scope, b: Self) -> NativeExpand<bool> {
-        s.value(format!("({self} % {b}) == {}", T::integer(0).wgsl()))
-    }
-    pub fn __expand_div_ceil_method(self, s: &Scope, b: Self) -> Self {
-        s.value(format!(
-            "({self} / {b}) + select({}, {}, ({self} % {b}) != {})",
-            T::integer(0).wgsl(),
-            T::integer(1).wgsl(),
-            T::integer(0).wgsl()
+        s.value(Operation::Binary(
+            Binary::Equal,
+            self.operand(),
+            b.operand(),
         ))
     }
+    pub fn __expand_ne_method(self, s: &Scope, b: &Self) -> NativeExpand<bool> {
+        s.value(Operation::Binary(
+            Binary::NotEqual,
+            self.operand(),
+            b.operand(),
+        ))
+    }
+    pub fn __expand_shl_method(self, s: &Scope, b: Self) -> Self {
+        s.value(Operation::Binary(
+            Binary::ShiftLeft,
+            self.operand(),
+            b.cast::<u32>(s).operand(),
+        ))
+    }
+    pub fn __expand_shr_method(self, s: &Scope, b: Self) -> Self {
+        s.value(Operation::Binary(
+            Binary::ShiftRight,
+            self.operand(),
+            b.cast::<u32>(s).operand(),
+        ))
+    }
+    pub fn __expand_is_multiple_of_method(self, s: &Scope, b: Self) -> NativeExpand<bool> {
+        s.compound(3, || {
+            self.__expand_rem_method(s, b)
+                .__expand_eq_method(s, &Self::integer(0))
+        })
+    }
+    pub fn __expand_div_ceil_method(self, s: &Scope, b: Self) -> Self {
+        s.compound(5, || {
+            let quotient = self.__expand_div_method(s, b);
+            let extra = self
+                .__expand_rem_method(s, b)
+                .__expand_ne_method(s, &Self::integer(0));
+            quotient.__expand_add_method(s, extra.cast(s))
+        })
+    }
     pub fn __expand_mod_floor_method(self, s: &Scope, b: Self) -> Self {
-        s.value(format!("((({self} % {b}) + {b}) % {b})"))
+        s.compound(4, || {
+            self.__expand_rem_method(s, b)
+                .__expand_add_method(s, b)
+                .__expand_rem_method(s, b)
+        })
     }
     pub fn not(self, s: &Scope) -> Self {
-        let op = match T::NAME {
-            "bool" => "!",
-            _ => "~",
+        let op = match T::SCALAR {
+            Scalar::BOOL => UnaryOperator::LogicalNot,
+            _ => UnaryOperator::BitwiseNot,
         };
-        s.value(format!("{op}({self})"))
+        s.value(Operation::Unary(op, self.operand()))
     }
     pub fn __expand_neg_method(self, s: &Scope) -> Self {
-        s.value(format!("-({self})"))
+        s.value(Operation::Unary(UnaryOperator::Negate, self.operand()))
     }
     pub fn __expand_add_assign_method(&mut self, s: &Scope, b: Self) {
         self.__expand_assign_method(s, self.__expand_add_method(s, b));
@@ -236,23 +281,60 @@ impl<T: ShaderPrimitive> NativeExpand<T> {
     pub fn __expand_sub_assign_method(&mut self, s: &Scope, b: Self) {
         self.__expand_assign_method(s, self.__expand_sub_method(s, b));
     }
-    binary!(__expand_add_method=>"+",__expand_sub_method=>"-",__expand_mul_method=>"*",__expand_div_method=>"/",__expand_rem_method=>"%",__expand_and_method=>"&",__expand_or_method=>"|",__expand_xor_method=>"^",__expand_both_method=>"&&",__expand_either_method=>"||");
-    compare!(__expand_lt_method=>"<",__expand_le_method=>"<=",__expand_gt_method=>">",__expand_ge_method=>">=");
-    unary!(__expand_ln_method=>"log",__expand_exp_method=>"exp",__expand_leading_zeros_method=>"countLeadingZeros",__expand_trailing_zeros_method=>"countTrailingZeros",__expand_count_ones_method=>"countOneBits",__expand_abs_method=>"abs",__expand_floor_method=>"floor",__expand_ceil_method=>"ceil",__expand_sqrt_method=>"sqrt",__expand_round_method=>"round");
+    binary!(
+        __expand_add_method => Add,
+        __expand_sub_method => Subtract,
+        __expand_mul_method => Multiply,
+        __expand_div_method => Divide,
+        __expand_rem_method => Modulo,
+        __expand_and_method => And,
+        __expand_or_method => InclusiveOr,
+        __expand_xor_method => ExclusiveOr,
+        __expand_both_method => LogicalAnd,
+        __expand_either_method => LogicalOr
+    );
+    compare!(
+        __expand_lt_method => Less,
+        __expand_le_method => LessEqual,
+        __expand_gt_method => Greater,
+        __expand_ge_method => GreaterEqual
+    );
+    unary!(
+        __expand_ln_method => Log,
+        __expand_exp_method => Exp,
+        __expand_leading_zeros_method => CountLeadingZeros,
+        __expand_trailing_zeros_method => CountTrailingZeros,
+        __expand_count_ones_method => CountOneBits,
+        __expand_abs_method => Abs,
+        __expand_floor_method => Floor,
+        __expand_ceil_method => Ceil,
+        __expand_sqrt_method => Sqrt,
+        __expand_round_method => Round
+    );
 }
 pub fn min<T: ShaderPrimitive>(
     s: &Scope,
     a: NativeExpand<T>,
     b: NativeExpand<T>,
 ) -> NativeExpand<T> {
-    s.value(format!("min({a},{b})"))
+    s.value(Operation::Math(
+        MathFunction::Min,
+        a.operand(),
+        Some(b.operand()),
+        None,
+    ))
 }
 pub fn max<T: ShaderPrimitive>(
     s: &Scope,
     a: NativeExpand<T>,
     b: NativeExpand<T>,
 ) -> NativeExpand<T> {
-    s.value(format!("max({a},{b})"))
+    s.value(Operation::Math(
+        MathFunction::Max,
+        a.operand(),
+        Some(b.operand()),
+        None,
+    ))
 }
 pub fn select<T: ShaderPrimitive>(
     s: &Scope,
@@ -260,24 +342,40 @@ pub fn select<T: ShaderPrimitive>(
     a: NativeExpand<T>,
     b: NativeExpand<T>,
 ) -> NativeExpand<T> {
-    s.value(format!("select({b},{a},{c})"))
+    s.value(Operation::Select {
+        condition: c.operand(),
+        yes: a.operand(),
+        no: b.operand(),
+    })
 }
-macro_rules! subgroup{
-    ($($name:ident => $op:literal),*)=>{$(
-        pub fn $name<T:ShaderPrimitive>(s:&Scope,a:NativeExpand<T>)->NativeExpand<T>{
+macro_rules! subgroup {
+    ($($name:ident => $op:ident, $kind:ident);*) => {$(
+        pub fn $name<T: ShaderPrimitive>(s: &Scope, a: NativeExpand<T>) -> NativeExpand<T> {
             s.positioned();
-            s.value(format!("{}({a})",$op))
+            s.value(Operation::Plane(PlaneOp::Collective(SubgroupOperation::$op, CollectiveOperation::$kind), T::KIND, a.operand()))
         }
     )*}
 }
-subgroup!(plane_exclusive_sum=>"subgroupExclusiveAdd",plane_sum=>"subgroupAdd",plane_min=>"subgroupMin",plane_max=>"subgroupMax",plane_inclusive_sum=>"subgroupInclusiveAdd",plane_any=>"subgroupAny",plane_all=>"subgroupAll");
+subgroup!(
+    plane_exclusive_sum => Add, ExclusiveScan;
+    plane_sum => Add, Reduce;
+    plane_min => Min, Reduce;
+    plane_max => Max, Reduce;
+    plane_inclusive_sum => Add, InclusiveScan;
+    plane_any => Any, Reduce;
+    plane_all => All, Reduce
+);
 pub fn plane_shuffle<T: ShaderPrimitive>(
     s: &Scope,
     a: NativeExpand<T>,
     index: NativeExpand<u32>,
 ) -> NativeExpand<T> {
     s.positioned();
-    s.value(format!("subgroupShuffle({a},{index})"))
+    s.value(Operation::Plane(
+        PlaneOp::Shuffle(index.operand()),
+        T::KIND,
+        a.operand(),
+    ))
 }
 pub fn plane_shuffle_xor<T: ShaderPrimitive>(
     s: &Scope,
@@ -285,15 +383,19 @@ pub fn plane_shuffle_xor<T: ShaderPrimitive>(
     index: NativeExpand<u32>,
 ) -> NativeExpand<T> {
     s.positioned();
-    s.value(format!("subgroupShuffleXor({a},{index})"))
+    s.value(Operation::Plane(
+        PlaneOp::ShuffleXor(index.operand()),
+        T::KIND,
+        a.operand(),
+    ))
 }
 pub fn sync_group(s: &Scope) {
     s.positioned();
-    s.emit("workgroupBarrier();".into())
+    s.emit(Instruction::Barrier(Barrier::WORK_GROUP))
 }
 pub fn sync_storage(s: &Scope) {
     s.positioned();
-    s.emit("storageBarrier();".into())
+    s.emit(Instruction::Barrier(Barrier::STORAGE))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -302,9 +404,10 @@ impl KernelType for WordPair {
     type ExpandType = NativeExpand<WordPair>;
 }
 impl ShaderPrimitive for WordPair {
-    const NAME: &'static str = "vec2<u32>";
-    fn wgsl(self) -> String {
-        format!("vec2<u32>({}u,{}u)", self.0[0], self.0[1])
+    const SCALAR: Scalar = Scalar::U32;
+    const KIND: KernelElement = KernelElement::Pair;
+    fn literal(self) -> KernelValue {
+        KernelValue::Pair(self.0)
     }
     fn integer(n: i64) -> Self {
         Self([n as u32; 2])
@@ -320,13 +423,13 @@ impl WordPair {
             (NativeExpand::Constant(lo), NativeExpand::Constant(hi)) => {
                 NativeExpand::Constant(Self([lo, hi]))
             }
-            _ => s.value(format!("vec2<u32>({low},{high})")),
+            _ => s.value(Operation::Pair(low.operand(), high.operand())),
         }
     }
 }
 impl NativeExpand<WordPair> {
     pub fn __expand_extract_method(self, s: &Scope, at: NativeExpand<usize>) -> NativeExpand<u32> {
-        s.value(format!("{self}[{at}]"))
+        s.value(Operation::Extract(self.operand(), at.operand()))
     }
 }
 
@@ -345,5 +448,10 @@ pub fn clamp<T: ShaderPrimitive>(
     low: NativeExpand<T>,
     high: NativeExpand<T>,
 ) -> NativeExpand<T> {
-    s.value(format!("clamp({a},{low},{high})"))
+    s.value(Operation::Math(
+        MathFunction::Clamp,
+        a.operand(),
+        Some(low.operand()),
+        Some(high.operand()),
+    ))
 }

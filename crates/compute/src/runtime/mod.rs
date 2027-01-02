@@ -390,7 +390,7 @@ impl Client {
                 unreachable!()
             };
             let expanded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                layout.source(stage, width, *self.properties())
+                layout.module(stage, width, *self.properties())
             }))
             .map_err(|failure| {
                 anyhow::Error::msg(
@@ -401,13 +401,10 @@ impl Client {
                         .unwrap_or("kernel expansion failed")
                         .to_owned(),
                 )
-            })?;
-            let text = expanded.map_err(anyhow::Error::msg)?;
-            let mut module = naga::front::wgsl::parse_str(&text)
-                .map_err(|error| anyhow::Error::msg(error.emit_to_string(&text)))?;
-            for entry in &mut module.entry_points {
-                entry.function.named_expressions.clear();
-            }
+            });
+            let mut module = expanded
+                .and_then(|module| module.map_err(anyhow::Error::msg))
+                .map_err(|e| e.context(stage.label()))?;
             naga::compact::compact(&mut module, naga::compact::KeepUnused::Yes);
             match &self.0.api {
                 Api::Portable(api) => Ok(Pipeline::Portable(api.compile(module, layout.buffers))),

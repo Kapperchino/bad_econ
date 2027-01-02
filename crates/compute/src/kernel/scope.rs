@@ -1,17 +1,18 @@
-use super::{Assign, Capture, NativeExpand, ShaderPrimitive, Symbol};
+use super::{
+    Assign, Capture, KernelBuiltin, KernelElement, KernelLayout, NativeExpand, ShaderPrimitive,
+    Symbol,
+    instruction::{Instruction, Operation},
+    lower::Lower,
+};
 use crate::runtime::Properties;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 
-enum Statement {
-    Instruction(String),
-    Binding { id: usize, declaration: String },
-}
 #[derive(Default)]
 struct Code {
-    body: Vec<Statement>,
+    body: Vec<Instruction>,
     modified: BTreeSet<usize>,
-    globals: String,
+    buffers: Vec<KernelElement>,
     scopes: Vec<usize>,
     parents: Vec<usize>,
     shared: Vec<Scratch>,
@@ -20,7 +21,7 @@ struct Code {
     aliases: std::collections::HashMap<usize, usize>,
 }
 struct Scratch {
-    ty: &'static str,
+    ty: KernelElement,
     count: usize,
     id: usize,
     live: bool,
@@ -51,9 +52,9 @@ impl Scope {
     pub fn positioned(&self) {
         self.positions.update(|n| n + 1);
     }
-    pub fn builtin(&self, name: &str) -> NativeExpand<u32> {
+    pub fn builtin(&self, name: KernelBuiltin) -> NativeExpand<u32> {
         self.positioned();
-        self.value(name.to_owned())
+        self.value(Operation::Builtin(name))
     }
     pub fn id_value(&self) -> usize {
         self.id.get()
@@ -95,37 +96,20 @@ impl Scope {
     pub fn blocks(&self) -> usize {
         self.code.borrow().parents.len()
     }
-    pub fn emit(&self, line: String) {
-        let instructions = line
-            .split_whitespace()
-            .filter(|op| {
-                matches!(
-                    *op,
-                    "+" | "-"
-                        | "*"
-                        | "/"
-                        | "%"
-                        | "<<"
-                        | ">>"
-                        | "=="
-                        | "<"
-                        | ">"
-                        | "!="
-                        | "&&"
-                        | "||"
-                )
-            })
-            .count();
-        self.operations
-            .update(|n| n.saturating_add(1 + instructions));
-        self.code
-            .borrow_mut()
-            .body
-            .push(Statement::Instruction(line));
+    pub(super) fn compound<T>(&self, cost: usize, build: impl FnOnce() -> T) -> T {
+        let total = self.operations.get().saturating_add(cost);
+        let result = build();
+        self.operations.set(total);
+        result
     }
-    pub fn value<T>(&self, value: String) -> NativeExpand<T> {
+    pub(super) fn emit(&self, instruction: Instruction) {
+        self.operations
+            .update(|n| n.saturating_add(instruction.cost()));
+        self.code.borrow_mut().body.push(instruction);
+    }
+    pub(super) fn value<T>(&self, op: Operation) -> NativeExpand<T> {
         let id = self.id();
-        self.emit(format!("let v{id} = {value};"));
+        self.emit(Instruction::Define { id, op });
         NativeExpand::Value(id)
     }
     pub fn local<T: ShaderPrimitive>(&self, initial: NativeExpand<T>) -> NativeExpand<T> {
@@ -133,17 +117,17 @@ impl Scope {
         if let NativeExpand::Local(source) | NativeExpand::Value(source) = initial {
             self.alias(id, source);
         }
-        self.operations.update(|n| n.saturating_add(1));
-        self.code.borrow_mut().body.push(Statement::Binding {
+        self.emit(Instruction::Bind {
             id,
-            declaration: format!(" v{id}: {} = {initial};", T::NAME),
+            ty: T::KIND,
+            initial: initial.operand(),
         });
         NativeExpand::Local(id)
     }
-    pub fn global(&self, decl: String) {
-        self.code.borrow_mut().globals.push_str(&decl);
+    pub(super) fn storage(&self, ty: KernelElement) {
+        self.code.borrow_mut().buffers.push(ty);
     }
-    pub fn scratch(&self, ty: &'static str, count: usize) -> usize {
+    pub(super) fn scratch(&self, ty: KernelElement, count: usize) -> usize {
         let mut code = self.code.borrow_mut();
         match code
             .shared
@@ -162,8 +146,6 @@ impl Scope {
                     id,
                     live: true,
                 });
-                code.globals
-                    .push_str(&format!("var<workgroup> a{id}:array<{ty},{count}>;\n"));
                 id
             }
         }
@@ -182,7 +164,7 @@ impl Scope {
         self.stores.update(|n| n + 1);
         self.code.borrow_mut().writes.insert(id);
     }
-    fn start(&self, head: String) {
+    fn start(&self, head: Instruction) {
         self.emit(head);
         let parent = self.block();
         let mut code = self.code.borrow_mut();
@@ -191,16 +173,16 @@ impl Scope {
         code.scopes.push(id);
     }
     pub fn begin_if(&self, cond: NativeExpand<bool>) {
-        self.start(format!("if ({cond}) {{"));
+        self.start(Instruction::If(cond.operand()));
     }
     pub fn begin_loop(&self) {
-        self.start("loop {".into());
+        self.start(Instruction::Loop);
     }
     pub fn condition(&self, cond: NativeExpand<bool>) {
-        self.emit(format!("if (!{cond}) {{ break; }}"));
+        self.emit(Instruction::Condition(cond.operand()));
     }
     pub fn end(&self) {
-        self.emit("}".into());
+        self.emit(Instruction::End);
         self.code.borrow_mut().scopes.pop().unwrap();
     }
     pub fn branch(&self, cond: NativeExpand<bool>) -> usize {
@@ -212,9 +194,9 @@ impl Scope {
         let mut code = self.code.borrow_mut();
         let end = code.body.len();
         code.branches.push(end);
+        code.scopes.pop().unwrap();
         drop(code);
-        self.end();
-        self.start("else {".into());
+        self.start(Instruction::Else);
     }
     pub fn join<T: Symbol + Assign>(&self, at: usize, yes: T, no: T) -> T {
         let split = self.code.borrow_mut().branches.pop().unwrap();
@@ -228,37 +210,16 @@ impl Scope {
         self.end();
         output.capture(self, Capture::Read)
     }
-    pub fn finish(&self, width: u32, params: usize, words: usize) -> String {
-        let code = self.code.borrow();
-        let globals = &code.globals;
-        let mut body = String::new();
-        for statement in &code.body {
-            match statement {
-                Statement::Instruction(text) => body.push_str(text),
-                Statement::Binding { id, declaration } => {
-                    let keyword = match code.modified.contains(id) {
-                        true => "var",
-                        false => "let",
-                    };
-                    body.push_str(keyword);
-                    body.push_str(declaration);
-                }
-            }
-            body.push('\n');
+    pub(super) fn finish(self, width: u32, layout: KernelLayout) -> naga::Module {
+        let code = self.code.into_inner();
+        let mut lower = Lower::new(layout, &code.buffers, self.id.get());
+        for slot in code.shared {
+            lower.shared(slot.id, slot.ty, slot.count);
         }
-        let body = body.replace("DECIMALS", &words.to_string());
-        let subgroup = match body.contains("subgroup") {
-            true => {
-                ", @builtin(subgroup_size) subgroupWidth:u32, @builtin(subgroup_invocation_id) subgroupLane:u32"
-            }
-            false => "",
-        };
-        format!("{globals}
-@group(0) @binding({params}) var<storage,read> args:array<u32,ARGCOUNT>;
-@compute @workgroup_size({width}) fn run(@builtin(local_invocation_index) unit:u32,@builtin(workgroup_id) gid:vec3<u32>,@builtin(num_workgroups) grid:vec3<u32>{subgroup}) {{
-let groupIndex=gid.x+grid.x*(gid.y+grid.y*gid.z);
-{body}
-}}")
+        for instruction in code.body {
+            lower.instruction(instruction, &code.modified);
+        }
+        lower.finish(width)
     }
 }
 pub fn if_expand(scope: &Scope, cond: NativeExpand<bool>, body: impl FnOnce(&Scope)) {

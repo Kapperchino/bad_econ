@@ -4,7 +4,9 @@ The engine uses Naga for every compute kernel. The [runtime](../compute/src/runt
 
 ## General kernels
 
-The [device macros](../macros/src/kernel) lower Rust expressions, calls, branches, loops and iterators to shader-building operations. The [kernel builder](../compute/src/kernel) binds scalars, buffer windows and fixed settings. It also supports workgroup arrays, private arrays, atomics and subgroup operations. Naga parses the WGSL and validates the resulting module. Metal shaders use the same [MSL adapter](src/metal.rs) as the direct path.
+The [device macros](../macros/src/kernel) expand Rust expressions, calls, branches, loops and iterators into [typed instructions](../compute/src/kernel/instruction.rs). The [general compiler](../compute/src/kernel/lower.rs) builds a Naga module directly. It resolves immutable bindings to expression handles and uses function locals for values that the kernel assigns. It preserves the order of loads, stores, atomics, barriers and subgroup operations across [nested blocks](../compute/src/kernel/lower/blocks.rs).
+
+The [kernel interface](../compute/src/kernel/lower/interface.rs) binds the storage arrays in registration order. The last binding contains a base and length for each buffer, followed by integer words and the bit patterns of floating-point arguments. Storage reads outside a logical window yield zero and writes outside it are skipped. Naga also checks physical buffer bounds. General and specialized Metal shaders use the same [MSL adapter](src/metal.rs).
 
 The [stage launcher](../compute/src/system/stage.rs) supports direct, indirect, persistent, partitioned and instanced execution. An instanced stage loads scalar values, offsets and lengths from its frame table. The compiler records which buffers a stage writes and rejects writes shared by multiple instances before dispatch.
 

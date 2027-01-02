@@ -48,7 +48,7 @@ Each [logical group](../compute/src/system/tile.rs) exchanges values only within
 
 ### Shader compilation and submission
 
-General kernels lower through WGSL into Naga. Specialized kernels can build Naga IR directly. The [runtime](../compute/src/runtime) caches compiled pipelines per device. Buffer contents, lengths and ordinary scalar values can change between launches.
+General and specialized kernels both build Naga IR directly. The [general compiler](../compute/src/kernel/lower.rs) lowers typed operations after expansion has identified mutable locals and shared storage. The [runtime](../compute/src/runtime) caches compiled pipelines per device. Buffer contents, lengths and ordinary scalar values can change between launches.
 
 On [Metal](../compute/src/runtime/metal.rs), the engine uses Naga's binding access and physical buffer ranges to schedule direct and indirect dispatches. Independent operations can overlap. Conflicting accesses require a barrier. A flush submits recorded work. Synchronization also waits for completion and reports errors. Pending reads preserve request-time snapshots. The [portable backend](../compute/src/runtime/portable.rs) passes Naga modules to wgpu.
 

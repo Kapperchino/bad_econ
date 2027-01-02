@@ -1,4 +1,6 @@
-use super::{Capture, KernelType, NativeExpand, Scope, ShaderPrimitive, Symbol};
+use super::instruction::{Address, AtomicOp, Base, Instruction, Operation};
+use super::{Capture, KernelElement, KernelType, NativeExpand, Scope, ShaderPrimitive, Symbol};
+use naga::AtomicFunction;
 use std::marker::PhantomData;
 
 #[derive(Clone)]
@@ -7,13 +9,13 @@ pub struct Shared<T: ?Sized>(PhantomData<T>);
 pub struct Array<T>(PhantomData<T>);
 
 pub trait Element: 'static {
-    const TYPE: &'static str;
+    const TYPE: KernelElement;
 }
 impl<T: ShaderPrimitive> Element for T {
-    const TYPE: &'static str = T::NAME;
+    const TYPE: KernelElement = T::KIND;
 }
 impl Element for Atomic<u32> {
-    const TYPE: &'static str = "atomic<u32>";
+    const TYPE: KernelElement = KernelElement::Atomic;
 }
 
 #[derive(Copy, Clone)]
@@ -40,7 +42,10 @@ impl<T> Symbol for Slice<T> {
         match (self.space, mode) {
             (Space::Private, Capture::Local | Capture::Read) => {
                 let id = s.id();
-                s.emit(format!("var a{id} = a{};", self.id));
+                s.emit(Instruction::Copy {
+                    id,
+                    source: self.id,
+                });
                 Self { id, ..*self }
             }
             _ => *self,
@@ -71,7 +76,11 @@ impl<T: Element> Array<T> {
         let id = s.id();
         s.private_words
             .update(|n| n + count * size_of::<T>().div_ceil(4));
-        s.emit(format!("var a{id}:array<{},{count}>;", T::TYPE));
+        s.emit(Instruction::Private {
+            id,
+            ty: T::TYPE,
+            count,
+        });
         Slice {
             space: Space::Private,
             ..Slice::local(id, n)
@@ -100,70 +109,84 @@ impl<T: Element> Slice<T> {
     pub fn __expand_len_method(&self, _: &Scope) -> NativeExpand<usize> {
         self.length
     }
-    fn address(&self, index: NativeExpand<usize>) -> String {
-        match self.space {
-            Space::Storage => format!("data{}[{} + {index}]", self.id, self.start),
-            Space::Local | Space::Private => format!("a{}[{index}]", self.id),
+    fn address(&self, index: NativeExpand<usize>) -> Address {
+        let base = match self.space {
+            Space::Storage => Base::Storage {
+                binding: self.id,
+                start: self.start.operand(),
+            },
+            Space::Local | Space::Private => Base::Array(self.id),
+        };
+        Address {
+            base,
+            index: index.operand(),
         }
     }
 }
 impl<T: ShaderPrimitive> Slice<T> {
     pub fn read(&self, s: &Scope, index: NativeExpand<usize>) -> NativeExpand<T> {
-        let address = self.address(index);
+        let load = Operation::Load(self.address(index));
         match self.space {
-            Space::Local | Space::Private => s.value(address),
+            Space::Local | Space::Private => s.value(load),
             Space::Storage => {
                 s.loads.update(|n| n + 1);
-                s.value(format!("select(0u, {address}, {index} < {})", self.length))
+                s.compound(3, || {
+                    let value = s.value(load);
+                    let inside = index.__expand_lt_method(s, self.length);
+                    super::select(s, inside, value, NativeExpand::integer(0))
+                })
             }
         }
     }
     pub fn write(&self, s: &Scope, index: NativeExpand<usize>, value: NativeExpand<T>) {
-        let address = self.address(index);
-        match self.space {
+        let limit = match self.space {
             Space::Storage => {
                 s.write(self.id);
-                s.emit(format!(
-                    "if ({index} < {}) {{ {address} = {value}; }}",
-                    self.length
-                ));
+                Some(self.length.operand())
             }
-            Space::Local | Space::Private => s.emit(format!("{address} = {value};")),
-        }
+            Space::Local | Space::Private => None,
+        };
+        s.emit(Instruction::Store {
+            address: self.address(index),
+            value: value.operand(),
+            limit,
+        });
     }
 }
 pub struct AtomicAddress {
-    address: String,
-    binding: Option<usize>,
+    address: Address,
 }
 impl Slice<Atomic<u32>> {
     pub fn read(&self, _: &Scope, index: NativeExpand<usize>) -> AtomicAddress {
         AtomicAddress {
             address: self.address(index),
-            binding: matches!(self.space, Space::Storage).then_some(self.id),
         }
     }
 }
-macro_rules! fetch{
-    ($($method:ident=>$name:literal),*)=>{$(
-        pub fn $method(&self,s:&Scope,value:NativeExpand<u32>)->NativeExpand<u32>{
+macro_rules! fetch {
+    ($($method:ident => $name:ident),*) => {$(
+        pub fn $method(&self, s: &Scope, value: NativeExpand<u32>) -> NativeExpand<u32> {
             self.writing(s);
-            s.value(format!("{}(&{}, {value})",$name,self.address))
+            s.value(Operation::Atomic(AtomicOp::Fetch(AtomicFunction::$name), self.address, value.operand()))
         }
     )*}
 }
 impl AtomicAddress {
     fn writing(&self, s: &Scope) {
-        if let Some(binding) = self.binding {
+        if let Base::Storage { binding, .. } = self.address.base {
             s.write(binding);
         }
     }
     pub fn __expand_store_method(&self, s: &Scope, value: NativeExpand<u32>) {
         self.writing(s);
-        s.emit(format!("atomicStore(&{}, {value});", self.address))
+        s.emit(Instruction::Store {
+            address: self.address,
+            value: value.operand(),
+            limit: None,
+        })
     }
     pub fn __expand_load_method(&self, s: &Scope) -> NativeExpand<u32> {
-        s.value(format!("atomicLoad(&{})", self.address))
+        s.value(Operation::Load(self.address))
     }
     pub fn __expand_compare_exchange_weak_method(
         &self,
@@ -172,12 +195,19 @@ impl AtomicAddress {
         new: NativeExpand<u32>,
     ) -> NativeExpand<u32> {
         self.writing(s);
-        s.value(format!(
-            "atomicCompareExchangeWeak(&{}, {old},{new}).old_value",
-            self.address
+        s.value(Operation::Atomic(
+            AtomicOp::Compare(old.operand()),
+            self.address,
+            new.operand(),
         ))
     }
-    fetch!(__expand_fetch_add_method=>"atomicAdd",__expand_fetch_min_method=>"atomicMin",__expand_fetch_max_method=>"atomicMax",__expand_fetch_or_method=>"atomicOr",__expand_fetch_and_method=>"atomicAnd");
+    fetch!(
+        __expand_fetch_add_method => Add,
+        __expand_fetch_min_method => Min,
+        __expand_fetch_max_method => Max,
+        __expand_fetch_or_method => InclusiveOr,
+        __expand_fetch_and_method => And
+    );
 }
 
 #[derive(Clone)]

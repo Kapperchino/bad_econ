@@ -1,3 +1,4 @@
+use super::instruction::{Operation, Parameter};
 use super::{Element, KernelType, NativeExpand, Scope, Slice};
 use crate::runtime::{Client, Grid, Handle, Properties};
 use std::{cell::Cell, fmt::Debug, hash::Hash};
@@ -39,7 +40,7 @@ pub struct KernelLauncher {
 #[derive(Clone, Copy, Hash, Eq, PartialEq)]
 pub(crate) struct KernelLayout {
     pub buffers: usize,
-    words: usize,
+    pub(super) words: usize,
     decimals: usize,
 }
 
@@ -48,22 +49,18 @@ impl KernelLayout {
         self.buffers * 2 + self.words + self.decimals
     }
 
-    pub fn source(
+    pub fn module(
         self,
         stage: &crate::system::StageKey,
         width: u32,
         properties: Properties,
-    ) -> Result<String, String> {
+    ) -> Result<naga::Module, String> {
         let mut builder = KernelBuilder::new(properties);
         stage.expand(&mut builder, width);
         assert_eq!(builder.buffers, self.buffers);
         match builder.scope.refusal.take() {
             Some(reason) => Err(reason),
-            None => Ok(builder
-                .scope
-                .finish(width, self.buffers, self.words)
-                .replace("ARGCOUNT", &self.len().max(1).to_string())
-                .replace("PARAMS", &(self.buffers * 2).to_string())),
+            None => Ok(builder.scope.finish(width, self)),
         }
     }
 }
@@ -157,7 +154,7 @@ impl LaunchArg for u32 {
         b.words += 1;
         match b.row.as_mut() {
             Some(row) => row.words.remove(0),
-            None => b.scope.value(format!("args[PARAMS + {at}]")),
+            None => b.scope.value(Operation::Parameter(Parameter::Word(at))),
         }
     }
 }
@@ -172,9 +169,7 @@ impl LaunchArg for f32 {
         b.decimals += 1;
         match b.row.as_mut() {
             Some(row) => row.decimals.remove(0),
-            None => b
-                .scope
-                .value(format!("bitcast<f32>(args[PARAMS + DECIMALS + {at}])")),
+            None => b.scope.value(Operation::Parameter(Parameter::Decimal(at))),
         }
     }
 }
@@ -187,11 +182,10 @@ impl<T: Element> LaunchArg for Box<[T]> {
     fn expand(_: &(), b: &mut KernelBuilder) -> Slice<T> {
         let id = b.buffers;
         b.buffers += 1;
-        b.scope.global(format!(
-            "@group(0) @binding({id}) var<storage, read_write> data{id}:array<{}>;\n",
-            T::TYPE
-        ));
-        let base = b.scope.value(format!("args[{}]", 2 * id));
+        b.scope.storage(T::TYPE);
+        let base = b
+            .scope
+            .value(Operation::Parameter(Parameter::Window(2 * id)));
         let window = match b.row.as_mut() {
             Some(row) => {
                 let window = row.windows.remove(0);
@@ -202,7 +196,9 @@ impl<T: Element> LaunchArg for Box<[T]> {
             }
             None => Window {
                 start: base,
-                length: b.scope.value(format!("args[{}]", 2 * id + 1)),
+                length: b
+                    .scope
+                    .value(Operation::Parameter(Parameter::Window(2 * id + 1))),
             },
         };
         Slice::storage(id, window.start, window.length)

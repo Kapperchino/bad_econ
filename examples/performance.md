@@ -152,6 +152,38 @@ Across these operations, allocation requests fell 63.8% and requested bytes fell
 
 The first version reused storage only for launches. Its mean fell 0.29% across 80 timed days, with a 0.045 ms/day regression when it ran first. It also increased metadata allocations to 594,690 across 40 diagnostic days. The final version reuses storage for metadata collection as well.
 
+## Direct Naga generation for general kernels
+
+The [general compiler](../crates/compute/src/kernel/lower.rs) lowers typed instructions into Naga modules. It uses Naga's constant evaluator with WGSL arithmetic rules. It generates no WGSL text. The existing specialized shader and row compilers still run when eligible.
+
+Separate diagnostic builds timed the general kernels compiled while running the billion-person Metal replay on the Apple M5 Pro. The control was `74961e71`. The two builds compiled the same 586 general kernels in the same order, with matching argument sizes and per-binding access modes. The table sums the intervals measured on cache misses in one process per build.
+
+| Compilation stage | WGSL control | Direct Naga |
+| --- | ---: | ---: |
+| Expand, build and compact Naga modules | 5.607 s | 0.247 s |
+| Validate and translate to Metal | 0.382 s | 0.378 s |
+| Compile Metal libraries and create pipelines | 74.591 s | 75.424 s |
+| Total for these stages | 80.580 s | 76.049 s |
+
+Module construction through compaction took 95.6% less time. Median time per module fell from 0.848 to 0.086 ms. The driver accounted for most compilation time and its cache state can vary between processes. These intervals exclude other startup work and specialized pipelines.
+
+The initial direct compiler averaged 888.601 ms/day in a 40-day replay. Inspection of its Metal output found extra constant arithmetic and local initialization. The revised compiler folds constants and uses constant initializers outside loops. Inside a loop the initializer still runs on each iteration.
+
+The timing comparison used the replay command above with daily reporting, one prime and two measured trials per process. The table excludes the initial implementation and diagnostic builds. It pairs the same day and trial within each run order.
+
+| Build | Mean ms/day | Median ms/day | Direct Naga wins |
+| --- | ---: | ---: | ---: |
+| WGSL control 1 | 876.935 | 908.985 | |
+| Direct Naga 1 | 877.935 | 908.812 | 12/40 |
+| Direct Naga 2 | 878.616 | 911.738 | 8/40 |
+| WGSL control 2 | 877.132 | 909.882 | |
+| WGSL combined | 877.034 | 909.855 | |
+| Direct Naga combined | 878.275 | 911.020 | 20/80 |
+
+Warmed execution regressed by 0.14% on the mean and 0.13% on the median. Both builds peaked at 3.99 GiB of active and 6.78 GiB of reserved device memory to two decimal places. Peak resident set size rose from 17.89 to 17.96 GiB. Peak process memory footprint fell from 14.56 to 14.55 GiB.
+
+All 16 trials across the eight runs matched on starting state, audit modes, phase order, events, frontier depths and the day-24 hash above. Every trial read back 247,083,112 bytes. These measurements cover native Metal only.
+
 ## Inspect submissions and kernel execution
 
 ```sh

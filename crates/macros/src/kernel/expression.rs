@@ -29,12 +29,12 @@ fn raw(expr: &Expr) -> TokenStream {
 
 fn builtin(name: &str) -> Option<&'static str> {
     match name {
-        "GRID_SIZE" => Some("grid.x * grid.y * grid.z"),
-        "WORKGROUP_INDEX" => Some("groupIndex"),
-        "UNIT_POS" => Some("unit"),
-        "UNIT_POS_PLANE" => Some("subgroupLane"),
-        "PLANE_DIM" => Some("subgroupWidth"),
-        "PLANE_POS" => Some("unit / subgroupWidth"),
+        "GRID_SIZE" => Some("GridSize"),
+        "WORKGROUP_INDEX" => Some("GroupIndex"),
+        "UNIT_POS" => Some("Unit"),
+        "UNIT_POS_PLANE" => Some("Lane"),
+        "PLANE_DIM" => Some("PlaneWidth"),
+        "PLANE_POS" => Some("PlaneIndex"),
         _ => None,
     }
 }
@@ -215,7 +215,10 @@ impl Lower {
                 let last = &p.path.segments.last().unwrap().ident;
                 let s = last.to_string();
                 match builtin(&s) {
-                    Some(name) => quote!(__scope.builtin(#name)),
+                    Some(name) => {
+                        let builtin = format_ident!("{name}");
+                        quote!(__scope.builtin(KernelBuiltin::#builtin))
+                    }
                     None if s.starts_with(char::is_uppercase) && s != "Self" => {
                         quote_spanned!(span=>(#p).into_expand(__scope))
                     }

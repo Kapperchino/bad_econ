@@ -1,4 +1,4 @@
-use super::{NativeExpand, Scope, ShaderPrimitive};
+use super::{NativeExpand, Scope, ShaderPrimitive, instruction::Instruction};
 pub trait Iterable: Sized {
     type Item;
     fn expand(self, s: &Scope, body: &mut dyn FnMut(&Scope, Self::Item));
@@ -32,10 +32,11 @@ impl<T: ShaderPrimitive> Iterable for RangeExpand<T> {
         let item = s.local(self.start);
         s.begin_loop();
         s.condition(item.__expand_lt_method(s, self.end));
-        s.invalidate(match item {
+        let id = match item {
             NativeExpand::Local(id) => id,
             _ => unreachable!(),
-        });
+        };
+        s.invalidate(id);
         let before = s.operations.get();
         body(s, item);
         if let (Some(start), Some(end), Some(step)) = (
@@ -50,7 +51,10 @@ impl<T: ShaderPrimitive> Iterable for RangeExpand<T> {
             s.operations
                 .update(|n| n.saturating_add(more.saturating_mul(n - before)));
         }
-        s.emit(format!("{item} += {};", self.step));
+        s.emit(Instruction::Increment {
+            id,
+            step: self.step.operand(),
+        });
         s.end();
     }
 }

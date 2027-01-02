@@ -1,10 +1,13 @@
 mod array;
+mod instruction;
 mod iteration;
 mod launch;
+mod lower;
 mod scalar;
 mod scope;
 pub use array::*;
 pub use bad_econ_macros::{KernelArgs, KernelType, MutableValue, device_fn};
+pub use instruction::{KernelBuiltin, KernelElement, KernelValue};
 pub use iteration::*;
 pub use launch::*;
 pub use scalar::*;
