@@ -19,7 +19,6 @@ bad_econ_finance.workspace = true
 bad_econ_labor.workspace = true
 bad_econ_research.workspace = true
 anyhow.workspace = true
-burn.workspace = true
 bytemuck.workspace = true
 serde.workspace = true
 

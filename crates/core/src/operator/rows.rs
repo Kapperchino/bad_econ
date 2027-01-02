@@ -179,7 +179,7 @@ mod tests {
             let rows = device.tensor(&[77, 88, count, 99]);
             let candidate = device.tensor(&[47; 9]);
             let reference = device.tensor(&[47; 9]);
-            let plan = |out: &burn_wgpu::CubeTensor| TileDispatchLaunch {
+            let plan = |out: &bad_econ_compute::GpuBuffer| TileDispatchLaunch {
                 rows: RowCountLaunch {
                     counts: rows.buffer_arg(),
                     at: 2,

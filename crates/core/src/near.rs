@@ -8,13 +8,13 @@ use crate::{
     },
     world::TableStore,
 };
+use bad_econ_compute::GpuBuffer;
 use bad_econ_compute::{
     Device,
     parallel::group::{Grouped, GroupedOrder, KeyGroups, key_bits},
     storage::tiles::Words,
     system::{AsBufferArg, BoundArgument, Config, Members, Survey, SurveyKind, Tiling, dispatch},
 };
-use burn_wgpu::CubeTensor;
 use cubecl::{
     frontend::branch::{for_expand, if_expand},
     unexpanded,
@@ -163,9 +163,9 @@ fn settle_spots(input: Config<SettleInput>, members: Members) {
 }
 
 pub struct NearStore {
-    order: CubeTensor,
-    ranges: CubeTensor,
-    spots: CubeTensor,
+    order: GpuBuffer,
+    ranges: GpuBuffer,
+    spots: GpuBuffer,
     sorted: GroupedOrder,
     buckets: usize,
     scale: f32,

@@ -15,6 +15,7 @@ use crate::{
     system,
 };
 use anyhow::{Context, Result};
+use bad_econ_compute::GpuBuffer;
 use bad_econ_compute::{
     Device,
     gpu::{device::WordRange, ledger::Scope, sightings::Site, tensor::word_slice},
@@ -26,7 +27,6 @@ use bad_econ_compute::{
     },
     system::{AsBufferArg, Binding, Config, Members, Program, Tiling, dispatch},
 };
-use burn_wgpu::CubeTensor;
 use std::{
     cell::{OnceCell, RefCell},
     collections::BTreeSet,
@@ -71,7 +71,7 @@ pub struct Supply {
 #[derive(Clone)]
 pub enum Places {
     Spots { side: u32 },
-    Areas { node_of: CubeTensor, nodes: usize },
+    Areas { node_of: GpuBuffer, nodes: usize },
     Stalls { side: u32, rounds: usize },
     Shelves { side: u32, rounds: usize },
     Circles { per_mille: usize },
@@ -83,7 +83,7 @@ pub const LOT_BITS: u32 = 16;
 struct PlaceOrder {
     key: OrderKey,
     bits: u32,
-    areas: Option<CubeTensor>,
+    areas: Option<GpuBuffer>,
 }
 
 fn circle_bits(known: usize, sellers: usize) -> u32 {
@@ -282,8 +282,8 @@ fn list_left(input: Config<LeftInput>, part: Part<Leaving>, members: Members) {
 
 fn list_leaving(
     device: &Device,
-    records: &CubeTensor,
-    by_owner: &CubeTensor,
+    records: &GpuBuffer,
+    by_owner: &GpuBuffer,
     leaving: &[LeavingHost],
 ) {
     let parts = Parts::<Leaving>::new(device, leaving);
@@ -348,7 +348,7 @@ struct Outstanding {
 }
 
 struct Leftovers {
-    wants: CubeTensor,
+    wants: GpuBuffer,
     outstanding: Vec<Outstanding>,
     unmet: OnceCell<Vec<StreamStore>>,
 }
@@ -561,7 +561,7 @@ impl Queue {
         }
     }
 
-    fn left(&self, device: &Device, amount: FieldSpan) -> CubeTensor {
+    fn left(&self, device: &Device, amount: FieldSpan) -> GpuBuffer {
         let by_owner = device.empty(self.owners * TICK_WORDS);
         device.clear(&by_owner);
         self.rows.iter().for_each(|rows| {
@@ -598,11 +598,11 @@ impl Cleared {
         }
     }
 
-    pub fn wants_left(&self, device: &Device) -> CubeTensor {
+    pub fn wants_left(&self, device: &Device) -> GpuBuffer {
         self.wants.left(device, FieldSpan::of::<want::amount>())
     }
 
-    pub fn budgets_left(&self, device: &Device) -> CubeTensor {
+    pub fn budgets_left(&self, device: &Device) -> GpuBuffer {
         self.wants.left(device, FieldSpan::of::<want::budget>())
     }
 
@@ -624,7 +624,7 @@ impl Cleared {
         );
     }
 
-    pub fn supplies_left(&self, device: &Device, class: usize) -> CubeTensor {
+    pub fn supplies_left(&self, device: &Device, class: usize) -> GpuBuffer {
         self.supplies[class].left(device, FieldSpan::of::<supply::amount>())
     }
 
@@ -742,7 +742,7 @@ impl Stand<'_> {
 
 struct SavedRoom<'a> {
     room: &'a Room,
-    saved: CubeTensor,
+    saved: GpuBuffer,
 }
 
 impl<'a> SavedRoom<'a> {
@@ -1898,7 +1898,7 @@ impl Laying<'_> {
         self.strip.start(self.place) + self.first(device)
     }
 
-    fn keying(&self, device: &Device, areas: &CubeTensor, order: PlaceOrder) -> Keying {
+    fn keying(&self, device: &Device, areas: &GpuBuffer, order: PlaceOrder) -> Keying {
         let count = self.rows.capacity;
         let words = KeyGroups::words(device, count);
         let part = self.strip.part(self.place);
@@ -2966,7 +2966,7 @@ mod tests {
         Ok(())
     }
 
-    fn amounts(device: &Device, tensor: &CubeTensor) -> Result<Vec<u64>> {
+    fn amounts(device: &Device, tensor: &GpuBuffer) -> Result<Vec<u64>> {
         Ok(device
             .read(tensor)?
             .chunks_exact(TICK_WORDS)

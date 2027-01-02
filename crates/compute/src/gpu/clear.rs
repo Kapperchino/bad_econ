@@ -1,3 +1,4 @@
+use crate::GpuBuffer;
 use crate::storage::tiles::Words;
 use crate::system::AsBufferArg;
 use crate::system::Members;
@@ -5,11 +6,10 @@ use crate::{
     Device, system,
     system::{Config, Tiling, dispatch},
 };
-use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use std::ops::Range;
 
-pub(super) fn fill_words(device: &Device, tensor: &CubeTensor, scope: ClearScope, value: u32) {
+pub(super) fn fill_words(device: &Device, tensor: &GpuBuffer, scope: ClearScope, value: u32) {
     let words = tensor.meta.num_elements();
     let (spared, clearing) = match scope {
         ClearScope::Everything => (0..0, Clearing::Everything),

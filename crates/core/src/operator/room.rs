@@ -5,6 +5,7 @@ use crate::{
     stream::{FieldSpan, Part, Parts},
     system,
 };
+use bad_econ_compute::GpuBuffer;
 use bad_econ_compute::system::FrameArg;
 use bad_econ_compute::{
     Device,
@@ -12,7 +13,6 @@ use bad_econ_compute::{
     storage::{layout::TICK_WORDS, tiles::Words, words::native},
     system::{AsBufferArg, Binding, Config, Members, Program, Resource, Tiling, dispatch},
 };
-use burn_wgpu::CubeTensor;
 
 const PRECISE: u64 = 1 << 31;
 const LATECOMERS: u64 = 3;
@@ -263,8 +263,8 @@ fn share_room(mut input: Config<SplitInput>, members: Members) {
 }
 
 pub struct Room {
-    table: CubeTensor,
-    tiers: CubeTensor,
+    table: GpuBuffer,
+    tiers: GpuBuffer,
     sellers: usize,
     skipped: Vec<usize>,
 }
@@ -323,13 +323,13 @@ impl Room {
         }
     }
 
-    pub(super) fn saved(&self, device: &Device) -> CubeTensor {
+    pub(super) fn saved(&self, device: &Device) -> GpuBuffer {
         let saved = device.empty(self.table.meta.num_elements());
         copy_contiguous(device, &self.table, &saved);
         saved
     }
 
-    pub(super) fn restore(&self, device: &Device, saved: &CubeTensor) {
+    pub(super) fn restore(&self, device: &Device, saved: &GpuBuffer) {
         copy_contiguous(device, saved, &self.table);
     }
 
@@ -353,7 +353,7 @@ impl Room {
         &self,
         device: &Device,
         opened: usize,
-        supplies: &CubeTensor,
+        supplies: &GpuBuffer,
         census: Census<'_>,
         stocked: &[StockingHost],
     ) {

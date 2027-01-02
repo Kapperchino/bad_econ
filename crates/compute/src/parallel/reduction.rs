@@ -1,3 +1,4 @@
+use crate::GpuBuffer;
 use crate::{
     Device,
     parallel::{
@@ -18,7 +19,6 @@ use crate::{
         ProgramHost, Rows,
     },
 };
-use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 
 const ROWS_EACH: u32 = 16;
@@ -27,14 +27,14 @@ const PARTIAL_WORDS: usize = 2 * TICK_WORDS;
 
 #[derive(Clone, Copy)]
 pub struct TickRows<'a> {
-    pub words: &'a CubeTensor,
+    pub words: &'a GpuBuffer,
     pub rows: usize,
     pub columns: usize,
 }
 
 struct Audited<'a> {
     device: &'a Device,
-    control: &'a CubeTensor,
+    control: &'a GpuBuffer,
 }
 
 impl ProgramHost for Audited<'_> {
@@ -59,7 +59,7 @@ impl TickRows<'_> {
         self.rows.div_ceil(CREW_ROWS as usize).max(1)
     }
 
-    pub fn summed(device: &Device, tables: &[Self], control: &CubeTensor) -> Strip {
+    pub fn summed(device: &Device, tables: &[Self], control: &GpuBuffer) -> Strip {
         let partials = tables
             .iter()
             .map(|table| table.crews() * table.columns * PARTIAL_WORDS);
@@ -80,7 +80,7 @@ impl TickRows<'_> {
         totals
     }
 
-    fn summing(&self, partials: &CubeTensor, totals: &CubeTensor) -> Instance {
+    fn summing(&self, partials: &GpuBuffer, totals: &GpuBuffer) -> Instance {
         Instance::counting([
             Rows::shared_by(self.crews(), self.rows),
             Rows::shared_by(1, self.crews()),

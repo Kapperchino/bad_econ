@@ -10,11 +10,11 @@ use crate::{
     table::{Column, ColumnLoad, ColumnSpan, Link, LinkSchema, Ref, Removal, TableName, cell_word},
 };
 use anyhow::Result;
+use bad_econ_compute::GpuBuffer;
 use bad_econ_compute::{
     parallel::{ScanHierarchy, columns::Places, scan},
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
-use burn_wgpu::CubeTensor;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[value]
@@ -220,23 +220,23 @@ fn relink_rows(input: Config<RelinkInput>, members: Members) {
     }
 }
 
-type Marks = BTreeMap<&'static str, CubeTensor>;
+type Marks = BTreeMap<&'static str, GpuBuffer>;
 
 struct Fates {
-    marks: CubeTensor,
-    places: CubeTensor,
-    listed: CubeTensor,
+    marks: GpuBuffer,
+    places: GpuBuffer,
+    listed: GpuBuffer,
     survivors: usize,
 }
 
 impl World {
-    fn row_marks(&self, rows: usize) -> CubeTensor {
+    fn row_marks(&self, rows: usize) -> GpuBuffer {
         let marks = self.device.empty(rows.max(1));
         self.device.clear(&marks);
         marks
     }
 
-    fn settle_fates(&self, marks: CubeTensor, rows: usize) -> Result<Fates> {
+    fn settle_fates(&self, marks: GpuBuffer, rows: usize) -> Result<Fates> {
         let device = &self.device;
         let words = ScanHierarchy::new(0, rows, device.workgroup(), 1).end;
         let places = device.empty(words.max(1));

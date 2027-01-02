@@ -1,4 +1,5 @@
 use super::{ScanHierarchy, scan};
+use crate::GpuBuffer;
 use crate::{
     Device,
     storage::tiles::Words,
@@ -6,7 +7,6 @@ use crate::{
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
 use anyhow::{Context, Result};
-use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -65,9 +65,9 @@ pub struct Packing<'a> {
     layout: RecordLayout,
     rows: usize,
     capacity: usize,
-    records: CubeTensor,
-    offsets: CubeTensor,
-    columns: CubeTensor,
+    records: GpuBuffer,
+    offsets: GpuBuffer,
+    columns: GpuBuffer,
 }
 
 impl Packing<'_> {

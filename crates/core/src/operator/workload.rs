@@ -4,13 +4,13 @@ use crate::{
     stream::{Counts, StreamStore},
     system,
 };
+use bad_econ_compute::GpuBuffer;
 use bad_econ_compute::{
     Device,
     parallel::{ScanHierarchy, ScanMode, crew::CREW, scan, scan_prefix},
     storage::tiles::Words,
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
-use burn_wgpu::CubeTensor;
 
 const CLASSES: u32 = 3;
 const BITS: u32 = 10;
@@ -88,7 +88,7 @@ pub(crate) fn partition(
     counts: &Counts,
     source: &StreamStore,
     target: &StreamStore,
-    weights: &CubeTensor,
+    weights: &GpuBuffer,
 ) {
     let rows = source.capacity;
     let blocks = rows.div_ceil(CREW as usize);

@@ -870,7 +870,7 @@ mod tests {
     }
 
     #[test]
-    fn occupational_units_rare_risks_safety_and_cubek_draws_on_gpu() -> Result<()> {
+    fn occupational_units_rare_risks_safety_and_random_draws_on_gpu() -> Result<()> {
         let device = bad_econ_core::testing::device(64)?;
         let cases = [
             [100, 0, 1000, 0, 0, 0, 0, 0],

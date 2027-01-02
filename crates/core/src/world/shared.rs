@@ -6,8 +6,8 @@ use crate::{
     operator::RowCopy,
     table::{ColumnId, ColumnMarker, Extents, LatticeShape, Storage, Table},
 };
+use bad_econ_compute::GpuBuffer;
 use bad_econ_compute::{Device, gpu::tensor::same_buffer, parallel::columns::Places};
-use burn_wgpu::CubeTensor;
 use std::collections::BTreeSet;
 
 pub struct Plot {
@@ -100,7 +100,7 @@ impl From<&TableStore> for Plot {
     }
 }
 
-fn allocated(device: &Device, words: usize) -> CubeTensor {
+fn allocated(device: &Device, words: usize) -> GpuBuffer {
     assert!(
         u32::try_from(words).is_ok(),
         "{words} words lie past what one store can address"
@@ -136,7 +136,7 @@ impl Store {
     }
 
     pub fn over(
-        buffer: CubeTensor,
+        buffer: GpuBuffer,
         owner: &'static str,
         plots: impl IntoIterator<Item = Plot>,
     ) -> Self {
@@ -201,15 +201,15 @@ impl Store {
         self.tables.last().map_or(0, |table| table.region().end)
     }
 
-    pub(super) fn live(&self) -> &CubeTensor {
+    pub(super) fn live(&self) -> &GpuBuffer {
         self.buffer().expect("a store holds a table")
     }
 
-    pub(super) fn buffer(&self) -> Option<&CubeTensor> {
+    pub(super) fn buffer(&self) -> Option<&GpuBuffer> {
         self.tables.first().map(|table| &table.buffer)
     }
 
-    pub(super) fn moved(&self, buffer: &CubeTensor) -> Self {
+    pub(super) fn moved(&self, buffer: &GpuBuffer) -> Self {
         let tables = self.tables.iter().map(|table| TableStore {
             buffer: buffer.clone(),
             ..table.fresh()

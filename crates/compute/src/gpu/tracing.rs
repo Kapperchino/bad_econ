@@ -112,6 +112,7 @@ impl Trace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::GpuBuffer;
     use crate::{
         gpu::ledger::{Doing, Scope},
         storage::tiles::Words,
@@ -120,7 +121,6 @@ mod tests {
         testing,
     };
     use bad_econ_timing::{Effort, QueueOperation, Work};
-    use burn_wgpu::CubeTensor;
     use cubecl::prelude::*;
 
     const ROWS: usize = 1 << 16;
@@ -142,7 +142,7 @@ mod tests {
         input.words.set(members.item, word);
     }
 
-    fn churned(device: &Device, words: &CubeTensor, tiling: Tiling) {
+    fn churned(device: &Device, words: &GpuBuffer, tiling: Tiling) {
         dispatch(
             device,
             churn,

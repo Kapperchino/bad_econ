@@ -14,6 +14,7 @@ use crate::{
     },
 };
 use anyhow::Result;
+use bad_econ_compute::GpuBuffer;
 use bad_econ_compute::{
     Device,
     parallel::{
@@ -24,7 +25,6 @@ use bad_econ_compute::{
     storage::tiles::Words,
     system::{AsBufferArg, BoundArgument, Config, Members, Tiling, dispatch},
 };
-use burn_wgpu::CubeTensor;
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
@@ -255,7 +255,7 @@ impl Partition {
             })
     }
 
-    pub fn found(&self, device: &Device, rows: &[u32]) -> CubeTensor {
+    pub fn found(&self, device: &Device, rows: &[u32]) -> GpuBuffer {
         let found = device.empty(rows.len());
         dispatch(
             device,
@@ -426,7 +426,7 @@ pub struct Shortfall {
 }
 
 struct Held {
-    places: CubeTensor,
+    places: GpuBuffer,
     rows: usize,
 }
 

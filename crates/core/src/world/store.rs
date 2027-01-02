@@ -29,6 +29,7 @@ use crate::{
     },
 };
 use anyhow::{Result, anyhow};
+use bad_econ_compute::GpuBuffer;
 use bad_econ_compute::{
     Device,
     gpu::{
@@ -39,7 +40,6 @@ use bad_econ_compute::{
     storage::tiles::Words,
     system::{AsBufferArg, BoundArgument, Echoing, Journal, Survey, SurveyKind},
 };
-use burn_wgpu::CubeTensor;
 use cubecl::prelude::LaunchArg;
 use std::{
     borrow::Cow,
@@ -88,7 +88,7 @@ pub(super) type Supplies = Arc<BTreeMap<ConfigId, Supply>>;
 pub struct TableStore {
     pub schema: Arc<TableSchema>,
     pub layout: TableLayout,
-    pub buffer: CubeTensor,
+    pub buffer: GpuBuffer,
     pub storage: Storage,
     pub base: usize,
     pub stride: usize,
@@ -127,7 +127,7 @@ impl TableShape {
 impl TableStore {
     pub fn within(
         shape: &TableShape,
-        buffer: CubeTensor,
+        buffer: GpuBuffer,
         storage: Storage,
         base: usize,
         rows: usize,
@@ -169,7 +169,7 @@ impl TableStore {
         self
     }
 
-    pub fn laid_over<T: Table>(buffer: &CubeTensor, rows: usize) -> Self {
+    pub fn laid_over<T: Table>(buffer: &GpuBuffer, rows: usize) -> Self {
         let shape = TableShape::of::<T>(&Extents::default());
         assert!(
             shape.layout.row_words() * rows <= buffer.meta.num_elements(),
@@ -340,12 +340,12 @@ impl TableStore {
         }
     }
 
-    pub fn column(&self, column: ColumnId) -> CubeTensor {
+    pub fn column(&self, column: ColumnId) -> GpuBuffer {
         let cells = self.cells(&self.layout.span(column));
         tensor::word_slice(&self.buffer, cells.start, cells.len())
     }
 
-    pub fn owned(&self) -> &CubeTensor {
+    pub fn owned(&self) -> &GpuBuffer {
         assert!(
             self.base == 0,
             "{} shares its buffer with another table",
@@ -435,7 +435,7 @@ pub struct World {
     pub tables: Tables,
     pub policies: Arc<PolicyPlan>,
     pub fault_kinds: FaultKinds,
-    pub faults: CubeTensor,
+    pub faults: GpuBuffer,
     pub report: DayReport,
     pub(super) unopened: Arc<BTreeSet<ColumnId>>,
     pub(super) plans: Arc<LaunchPlans>,
@@ -491,7 +491,7 @@ pub(super) struct DerivedStores {
     stale: BTreeMap<IndexId, Arc<IndexStore>>,
     surveys: BTreeMap<Survey, Arc<SurveyStore>>,
     active: BTreeMap<&'static str, Arc<ActiveSet>>,
-    scratch: BTreeMap<Scratch, CubeTensor>,
+    scratch: BTreeMap<Scratch, GpuBuffer>,
     pasts: BTreeMap<Vec<ColumnId>, PastBuffers>,
 }
 
@@ -509,8 +509,8 @@ enum Echo {
 }
 
 struct PastBuffers {
-    front: CubeTensor,
-    back: CubeTensor,
+    front: GpuBuffer,
+    back: GpuBuffer,
     echo: Echo,
 }
 
@@ -521,8 +521,8 @@ pub(super) enum PastSource {
 }
 
 pub(super) struct OpenPast {
-    pub past: CubeTensor,
-    pub next: Option<CubeTensor>,
+    pub past: GpuBuffer,
+    pub next: Option<GpuBuffer>,
     pub source: PastSource,
 }
 
@@ -684,7 +684,7 @@ impl Derived {
         self.known(|stores| &mut stores.active, name, |_| true, build)
     }
 
-    pub(crate) fn scratch(&self, device: &Device, held: Scratch, words: usize) -> CubeTensor {
+    pub(crate) fn scratch(&self, device: &Device, held: Scratch, words: usize) -> GpuBuffer {
         let mut stores = self.stores();
         let known = stores.scratch.remove(&held).filter(|buffer| match held {
             Scratch::Gift(_) => buffer.meta.num_elements() == words,
@@ -788,7 +788,7 @@ pub struct Hosting {
     pub moment: Moment,
     pub extents: Extents,
     pub fault_kinds: FaultKinds,
-    pub faults: CubeTensor,
+    pub faults: GpuBuffer,
 }
 
 impl World {

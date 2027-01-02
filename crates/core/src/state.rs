@@ -6,13 +6,13 @@ use crate::{
     table::{ColumnId, ColumnLoad, ColumnMarker},
     world::TableStore,
 };
+use bad_econ_compute::GpuBuffer;
 use bad_econ_compute::{
     Device,
     parallel::crew::Tally,
     storage::tiles::Words,
     system::{AsBufferArg, BoundArgument, Config, Members, Survey, SurveyKind, Tiling, dispatch},
 };
-use burn_wgpu::CubeTensor;
 use std::marker::PhantomData;
 
 pub trait States: State {
@@ -95,7 +95,7 @@ fn count_states(input: Config<CountInput>, members: Members) {
 }
 
 pub struct CensusStore {
-    counts: CubeTensor,
+    counts: GpuBuffer,
 }
 
 impl CensusStore {

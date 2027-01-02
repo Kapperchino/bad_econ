@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use burn_wgpu::wgpu;
+use cubecl::wgpu::wgpu;
 use serde::Serialize;
 use std::fmt::Display;
 

@@ -6,6 +6,7 @@ use crate::{
     world::{Partition, TableShape, TableStore},
 };
 use anyhow::Result;
+use bad_econ_compute::GpuBuffer;
 use bad_econ_compute::{
     Device,
     parallel::{
@@ -13,7 +14,6 @@ use bad_econ_compute::{
         sparse::{AwaitedTicks, SparseTicks},
     },
 };
-use burn_wgpu::CubeTensor;
 
 const EXCERPT: &str = "excerpt";
 
@@ -92,7 +92,7 @@ impl Source {
         }
     }
 
-    fn places(&self, device: &Device, rows: &[u32]) -> CubeTensor {
+    fn places(&self, device: &Device, rows: &[u32]) -> GpuBuffer {
         match self {
             Self::Table(_) => device.tensor(rows),
             Self::Part(partition) => partition.found(device, rows),

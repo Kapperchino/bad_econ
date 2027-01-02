@@ -2,8 +2,8 @@ use super::{
     AsBufferArg, Config, Device, GroupedOrder, KeyGroups, MAX_BINS, Members, Tiling, Words,
     dispatch, system,
 };
+use crate::GpuBuffer;
 use crate::parallel::search::{SortedProbe, SortedProbeExpand, partition_point};
-use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 
 pub const LIMIT: usize = 8;
@@ -12,14 +12,14 @@ const TILES: usize = PATCH + 3;
 const ROWS: usize = TILES + 3;
 
 pub(super) struct Repair {
-    dispatches: CubeTensor,
+    dispatches: GpuBuffer,
 }
 
 impl Repair {
     pub fn prepare(
         device: &Device,
         groups: &KeyGroups,
-        previous: &CubeTensor,
+        previous: &GpuBuffer,
         sorted: GroupedOrder,
     ) -> Self {
         let items = groups.items;
@@ -64,7 +64,7 @@ impl Repair {
         grid.indirect(&self.dispatches, ROWS)
     }
 
-    pub fn decisions(&self) -> &CubeTensor {
+    pub fn decisions(&self) -> &GpuBuffer {
         &self.dispatches
     }
 }

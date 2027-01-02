@@ -31,6 +31,7 @@ pub mod tally;
 pub mod testing;
 pub mod world;
 
+pub use bad_econ_compute::GpuBuffer as Buffer;
 pub use bad_econ_compute::{
     Device, MemoryBudget, capabilities, gpu, parallel, storage, storage::words::Ticks, threads,
 };
@@ -40,5 +41,4 @@ pub use bad_econ_macros::{
     bitwise, bundle, calculation, extension, filter, model, parameters, proven, record, relation,
     states, system, table, value,
 };
-pub use burn_wgpu::CubeTensor as Buffer;
 pub use cubecl::{MemoryScope, MemoryUsage};

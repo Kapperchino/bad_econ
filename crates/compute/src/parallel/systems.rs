@@ -102,12 +102,12 @@ pub(super) fn carry_block_totals(input: Config<BlockOffsetInput>, members: Membe
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::GpuBuffer;
     use crate::{
         system::AsBufferArg,
         testing::{compare_shaders, device},
     };
     use anyhow::Result;
-    use burn_wgpu::CubeTensor;
 
     #[test]
     fn naga_word_scans_match_cubecl_in_both_modes_on_gpu() -> Result<()> {
@@ -121,7 +121,7 @@ mod tests {
             for mode in [ScanMode::Shared, ScanMode::new(&device)] {
                 let candidate = device.tensor(&values);
                 let reference = device.tensor(&values);
-                let blocks = |tensor: &CubeTensor| BlockScanInputLaunch {
+                let blocks = |tensor: &GpuBuffer| BlockScanInputLaunch {
                     buffer: tensor.buffer_arg(),
                     offset,
                     count,
@@ -135,7 +135,7 @@ mod tests {
                     blocks(&reference),
                 );
                 assert_eq!(device.read(&candidate)?, device.read(&reference)?);
-                let offsets = |tensor: &CubeTensor| BlockOffsetInputLaunch {
+                let offsets = |tensor: &GpuBuffer| BlockOffsetInputLaunch {
                     buffer: tensor.buffer_arg(),
                     offset,
                     count,
@@ -164,7 +164,7 @@ mod tests {
                     .collect::<Vec<_>>();
                 let candidate = device.tensor(&values);
                 let reference = device.tensor(&values);
-                let args = |tensor: &CubeTensor| FlatScanInputLaunch {
+                let args = |tensor: &GpuBuffer| FlatScanInputLaunch {
                     buffer: tensor.buffer_arg(),
                     offset,
                     count,

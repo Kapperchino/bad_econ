@@ -11,6 +11,7 @@ use crate::{
     system,
 };
 use anyhow::Result;
+use bad_econ_compute::GpuBuffer;
 use bad_econ_compute::{
     Device,
     parallel::search::{SortedProbe, SortedProbeExpand, partition_point},
@@ -21,7 +22,6 @@ use bad_econ_compute::{
     },
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
-use burn_wgpu::CubeTensor;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Side {
@@ -231,8 +231,8 @@ pub struct Sorted<'a> {
 }
 
 pub struct Leftovers {
-    pub claims: CubeTensor,
-    pub offers: CubeTensor,
+    pub claims: GpuBuffer,
+    pub offers: GpuBuffer,
 }
 
 impl Clearing {

@@ -3,6 +3,7 @@ use super::{
     StageInput, System, SystemHandle, SystemSpec, Writers, dispatch::Dispatched,
     stage::group_count, tiling::count_binding,
 };
+use crate::GpuBuffer;
 use crate::{
     Device,
     capabilities::{SIMDGROUP_WIDTH, SharedMemory},
@@ -14,7 +15,6 @@ use crate::{
     storage::{tiles::Words, words::ceildiv},
     system::AsBufferArg,
 };
-use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use std::sync::Arc;
 
@@ -74,7 +74,7 @@ impl CallInput {
 
 #[derive(Clone, Copy)]
 pub struct Calls<'a> {
-    pub words: &'a CubeTensor,
+    pub words: &'a GpuBuffer,
     pub run: usize,
 }
 
@@ -824,7 +824,7 @@ pub struct Program {
     launches: Vec<Launch>,
     rows_per_group: Vec<u32>,
     counts: Vec<u32>,
-    table: Option<CubeTensor>,
+    table: Option<GpuBuffer>,
     parts: usize,
 }
 
@@ -1044,11 +1044,11 @@ mod tests {
     }
 
     struct Ledger {
-        rows: CubeTensor,
-        counts: CubeTensor,
-        totals: CubeTensor,
-        nearest: CubeTensor,
-        scores: CubeTensor,
+        rows: GpuBuffer,
+        counts: GpuBuffer,
+        totals: GpuBuffer,
+        nearest: GpuBuffer,
+        scores: GpuBuffer,
     }
 
     impl Ledger {

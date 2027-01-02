@@ -10,13 +10,13 @@ use crate::{
     },
     world::{Scratch, World},
 };
+use bad_econ_compute::GpuBuffer;
 use bad_econ_compute::{
     storage::{tiles::Words, words::plus},
     system::{
         AsBufferArg, BoundArgument, Config, Gift, GiftKind, Members, Settling, Tiling, dispatch,
     },
 };
-use burn_wgpu::CubeTensor;
 use std::marker::PhantomData;
 
 pub struct GiftOutOfRange;
@@ -440,7 +440,7 @@ impl GiftInput {
 
 pub(crate) struct OpenGift {
     gift: Gift,
-    words: CubeTensor,
+    words: GpuBuffer,
     rows: usize,
     first: u32,
     second: u32,

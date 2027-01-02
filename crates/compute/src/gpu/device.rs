@@ -1,3 +1,4 @@
+use super::buffer::{DType, Shape};
 use super::{
     capabilities::{Backend, Capabilities},
     clear::{ClearScope, fill_words},
@@ -7,13 +8,13 @@ use super::{
     shelf::{SHELVED_BYTES, Shelf, Sweep},
     sightings::Sightings,
 };
+use crate::GpuBuffer;
 use crate::{
     storage::layout::WORD_BYTES,
     system::{Launchers, word_count},
 };
 use anyhow::{Context, Result, anyhow};
-use burn::tensor::{DType, Shape};
-use burn_wgpu::{CubeTensor, WgpuSetup, wgpu};
+use cubecl::wgpu::{WgpuSetup, wgpu};
 use cubecl::{client::Client, server::Handle};
 use std::{
     ops::Range,
@@ -32,7 +33,8 @@ const MAX_READBACK_WORDS: usize = 4 * 1024 * 1024;
 const DIRECT_READBACK_WORDS: usize = 1024;
 const FLAGGED_ROWS: usize = 1 << 16;
 
-type PendingBytes = std::result::Result<Vec<burn::tensor::Bytes>, cubecl::server::ServerError>;
+type PendingBytes =
+    std::result::Result<Vec<cubecl_common::bytes::Bytes>, cubecl::server::ServerError>;
 
 pub struct PendingRange {
     chunks: Vec<Pin<Box<dyn Future<Output = PendingBytes> + Send>>>,
@@ -127,24 +129,24 @@ pub struct Device {
     pub row_packing: super::workload::RowPacking,
     pub(crate) launchers: Launchers,
     pub(super) shelf: Shelf,
-    blank: Arc<OnceLock<CubeTensor>>,
+    blank: Arc<OnceLock<GpuBuffer>>,
 }
 #[derive(Clone, Copy)]
 pub struct WordRange<'a> {
-    pub tensor: &'a CubeTensor,
+    pub tensor: &'a GpuBuffer,
     pub start: usize,
     pub words: usize,
 }
 
 #[derive(Clone)]
 pub struct Piece {
-    tensor: CubeTensor,
+    tensor: GpuBuffer,
     start: usize,
     words: usize,
 }
 
 impl Piece {
-    pub fn whole(tensor: CubeTensor) -> Self {
+    pub fn whole(tensor: GpuBuffer) -> Self {
         Self {
             words: word_count(&tensor),
             start: 0,
@@ -152,7 +154,7 @@ impl Piece {
         }
     }
 
-    pub fn of(tensor: &CubeTensor, words: Range<usize>) -> Self {
+    pub fn of(tensor: &GpuBuffer, words: Range<usize>) -> Self {
         Self {
             tensor: tensor.clone(),
             start: words.start,
@@ -170,7 +172,7 @@ impl Piece {
 }
 
 impl<'a> WordRange<'a> {
-    pub fn prefix(tensor: &'a CubeTensor, words: usize) -> Self {
+    pub fn prefix(tensor: &'a GpuBuffer, words: usize) -> Self {
         Self {
             tensor,
             start: 0,
@@ -216,6 +218,12 @@ fn little_endian(bytes: &[u8]) -> impl Iterator<Item = u32> + '_ {
 const SHARED_WORKGROUP: u32 = 64;
 
 impl Device {
+    pub fn use_current_stream(&mut self) {
+        unsafe {
+            self.client
+                .set_stream(cubecl_common::stream::StreamId::current());
+        }
+    }
     pub fn shared() -> Result<Self> {
         static SHARED: OnceLock<std::result::Result<Device, String>> = OnceLock::new();
         SHARED
@@ -344,10 +352,10 @@ impl Device {
             .features()
             .contains(wgpu::Features::SHADER_INT64)
             .then_some(())
-            .context("CubeK integer reductions require GPU SHADER_INT64 support")?;
+            .context("Integer reductions require GPU SHADER_INT64 support")?;
         let name = format!("{} / {:?}", setup.adapter.get_info().name, setup.backend);
         let memory_budget = MemoryBudget::gpu(&setup.adapter);
-        let options = burn_wgpu::RuntimeOptions::with_tasks_max(
+        let options = cubecl::wgpu::RuntimeOptions::with_tasks_max(
             std::env::var_os("CUBECL_WGPU_MAX_TASKS")
                 .is_none()
                 .then_some(match setup.backend {
@@ -358,7 +366,7 @@ impl Device {
         )
         .map_err(|error| anyhow!("{error}"))?;
         let imported =
-            burn_wgpu::try_init_device(setup, options).map_err(|error| anyhow!("{error}"))?;
+            cubecl::wgpu::try_init_device(setup, options).map_err(|error| anyhow!("{error}"))?;
         Ok(Self::gpu(
             cubecl::Device::Wgpu(imported),
             Backend::Wgpu,
@@ -394,20 +402,20 @@ impl Device {
             blank: Arc::default(),
         }
     }
-    pub fn tensor(&self, words: &[u32]) -> CubeTensor {
+    pub fn tensor(&self, words: &[u32]) -> GpuBuffer {
         let allocation = match words.len() * WORD_BYTES {
             bytes if bytes >= DEDICATED_UPLOAD_BYTES => TensorAllocation::Dedicated,
             _ => TensorAllocation::Pooled,
         };
         self.upload(words, allocation)
     }
-    pub fn record_tensor<T: bytemuck::Pod>(&self, records: &[T]) -> CubeTensor {
+    pub fn record_tensor<T: bytemuck::Pod>(&self, records: &[T]) -> GpuBuffer {
         match records {
             [] => self.tensor(bytemuck::cast_slice(&[T::zeroed()])),
             records => self.tensor(bytemuck::cast_slice(records)),
         }
     }
-    fn upload(&self, words: &[u32], allocation: TensorAllocation) -> CubeTensor {
+    fn upload(&self, words: &[u32], allocation: TensorAllocation) -> GpuBuffer {
         let bytes: &[u8] = bytemuck::cast_slice(words);
         let handle = self.meter.transfer(
             |_| Transfer::Write {
@@ -430,27 +438,21 @@ impl Device {
         shape: impl Into<Shape>,
         handle: Handle,
         dtype: DType,
-    ) -> CubeTensor {
-        CubeTensor::new_contiguous(
-            self.client.clone(),
-            self.cube.clone(),
-            shape.into(),
-            handle,
-            dtype,
-        )
+    ) -> GpuBuffer {
+        GpuBuffer::new_contiguous(self.client.clone(), shape.into(), handle, dtype)
     }
 
-    pub fn empty(&self, words: usize) -> CubeTensor {
+    pub fn empty(&self, words: usize) -> GpuBuffer {
         let handle = match words * WORD_BYTES {
             bytes if bytes >= SHELVED_BYTES => self.shelf.take(&self.client, bytes),
             bytes => self.client.empty(bytes),
         };
         self.contiguous([words], handle, DType::U32)
     }
-    pub fn blank(&self) -> CubeTensor {
+    pub fn blank(&self) -> GpuBuffer {
         self.blank.get_or_init(|| self.empty(1)).clone()
     }
-    pub fn read(&self, tensor: &CubeTensor) -> Result<Vec<u32>> {
+    pub fn read(&self, tensor: &GpuBuffer) -> Result<Vec<u32>> {
         self.read_range(tensor, 0, word_count(tensor))
     }
     pub fn read_ranges<const N: usize>(&self, ranges: [WordRange<'_>; N]) -> Result<[Vec<u32>; N]> {
@@ -512,7 +514,7 @@ impl Device {
         }
     }
 
-    pub fn read_range(&self, tensor: &CubeTensor, start: usize, length: usize) -> Result<Vec<u32>> {
+    pub fn read_range(&self, tensor: &GpuBuffer, start: usize, length: usize) -> Result<Vec<u32>> {
         let range = |start, words| WordRange {
             tensor,
             start,
@@ -545,7 +547,7 @@ impl Device {
 
     pub fn read_counted(
         &self,
-        tensor: &CubeTensor,
+        tensor: &GpuBuffer,
         width: usize,
         expected: usize,
     ) -> Result<Vec<u32>> {
@@ -564,7 +566,7 @@ impl Device {
 
     pub fn request_range(
         &self,
-        tensor: &CubeTensor,
+        tensor: &GpuBuffer,
         start: usize,
         words: usize,
     ) -> Result<PendingRange> {
@@ -593,7 +595,7 @@ impl Device {
         Ok(requested)
     }
 
-    pub fn request_word(&self, tensor: &CubeTensor, word: usize) -> PendingWord {
+    pub fn request_word(&self, tensor: &GpuBuffer, word: usize) -> PendingWord {
         let size = tensor.handle.size_in_used();
         let handle = tensor
             .handle
@@ -607,11 +609,11 @@ impl Device {
         }
     }
 
-    pub fn write(&self, tensor: &CubeTensor, words: &[u32]) {
+    pub fn write(&self, tensor: &GpuBuffer, words: &[u32]) {
         self.write_range(tensor, 0, words.to_vec());
     }
 
-    pub fn write_range(&self, tensor: &CubeTensor, start: usize, words: Vec<u32>) {
+    pub fn write_range(&self, tensor: &GpuBuffer, start: usize, words: Vec<u32>) {
         let end = start + words.len();
         assert!(
             end <= word_count(tensor) && (end * WORD_BYTES) as u64 <= tensor.handle.size_in_used(),
@@ -625,7 +627,7 @@ impl Device {
             || {
                 self.client.write(
                     &handle.offset_start((start * WORD_BYTES) as u64),
-                    burn::tensor::Bytes::from_elems(words),
+                    cubecl_common::bytes::Bytes::from_elems(words),
                 );
             },
         );
@@ -714,15 +716,15 @@ impl Device {
         self.memory_usage().reserved_bytes.saturating_add(bytes) <= self.memory_budget.bytes()
     }
 
-    pub fn clear_outside(&self, tensor: &CubeTensor, spared: Range<usize>) {
+    pub fn clear_outside(&self, tensor: &GpuBuffer, spared: Range<usize>) {
         fill_words(self, tensor, ClearScope::Outside(spared), 0);
     }
 
-    pub fn clear(&self, tensor: &CubeTensor) {
+    pub fn clear(&self, tensor: &GpuBuffer) {
         self.fill(tensor, 0);
     }
 
-    pub fn fill(&self, tensor: &CubeTensor, value: u32) {
+    pub fn fill(&self, tensor: &GpuBuffer, value: u32) {
         fill_words(self, tensor, ClearScope::Everything, value);
     }
 }

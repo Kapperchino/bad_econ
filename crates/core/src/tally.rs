@@ -10,6 +10,7 @@ use crate::{
     world::World,
 };
 use anyhow::Result;
+use bad_econ_compute::GpuBuffer;
 use bad_econ_compute::{
     Device,
     parallel::reduction::TickRows,
@@ -24,7 +25,6 @@ use bad_econ_compute::{
         TallyUse,
     },
 };
-use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use std::{any::type_name, cell::RefCell, collections::BTreeMap, marker::PhantomData, rc::Rc};
 
@@ -466,16 +466,10 @@ impl<T: Sheet> SystemParam for Columns<T> {
 
 enum Entries {
     List(StreamStore),
-    Many {
-        rows: StreamStore,
-        added: CubeTensor,
-    },
+    Many { rows: StreamStore, added: GpuBuffer },
     ByKey(Gathered),
-    Running(CubeTensor),
-    Columns {
-        rows: CubeTensor,
-        columns: usize,
-    },
+    Running(GpuBuffer),
+    Columns { rows: GpuBuffer, columns: usize },
 }
 
 struct Opened {
@@ -485,7 +479,7 @@ struct Opened {
 }
 
 impl Entries {
-    fn words(&self) -> CubeTensor {
+    fn words(&self) -> GpuBuffer {
         match self {
             Self::List(rows) | Self::Many { rows, .. } => rows.words.clone(),
             Self::ByKey(sums) => sums.words(),
@@ -576,7 +570,7 @@ struct Gathered {
 }
 
 impl Gathered {
-    fn alone(words: &CubeTensor, rows: usize) -> Self {
+    fn alone(words: &GpuBuffer, rows: usize) -> Self {
         Self {
             strip: Rc::new(Strip::whole(words.clone())),
             part: 0,
@@ -595,7 +589,7 @@ impl Gathered {
             .collect()
     }
 
-    fn words(&self) -> CubeTensor {
+    fn words(&self) -> GpuBuffer {
         self.strip.part(self.part)
     }
 
@@ -629,7 +623,7 @@ impl Gathered {
 
 pub struct Pooled<T> {
     pub firsts: Vec<u32>,
-    words: CubeTensor,
+    words: GpuBuffer,
     tally: PhantomData<T>,
 }
 
@@ -643,7 +637,7 @@ pub struct Totals {
     gathered: RefCell<BTreeMap<&'static str, Gathered>>,
     lists: RefCell<BTreeMap<&'static str, StreamStore>>,
     rooms: RefCell<BTreeMap<&'static str, usize>>,
-    added: RefCell<BTreeMap<&'static str, CubeTensor>>,
+    added: RefCell<BTreeMap<&'static str, GpuBuffer>>,
 }
 
 pub(crate) struct Cue<'a> {
@@ -834,7 +828,7 @@ impl Totals {
         self.listed(type_name::<L>())
     }
 
-    pub fn sheet<S: Sheet>(&self) -> CubeTensor {
+    pub fn sheet<S: Sheet>(&self) -> GpuBuffer {
         let missing = "no earlier system fills the sheet";
         latest(&self.gathered, type_name::<S>(), missing).words()
     }

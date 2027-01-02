@@ -8,6 +8,7 @@ use crate::{
     world::{TableStore, World},
 };
 use anyhow::Result;
+use bad_econ_compute::GpuBuffer;
 use bad_econ_compute::{
     Device,
     parallel::{
@@ -17,7 +18,6 @@ use bad_econ_compute::{
     storage::tiles::Words,
     system::{AsBufferArg, BoundArgument, Config, Members, Tiling, dispatch},
 };
-use burn_wgpu::CubeTensor;
 pub use ranked::{Highest, Lowest, Nonzero, RankedColumns, Unfiltered};
 use std::marker::PhantomData;
 
@@ -121,8 +121,8 @@ impl Retained {
 }
 
 pub struct IndexStore {
-    pub(crate) order: CubeTensor,
-    pub(crate) ranges: CubeTensor,
+    pub(crate) order: GpuBuffer,
+    pub(crate) ranges: GpuBuffer,
     pub(crate) place: OrderPlace,
     pub(crate) domain: usize,
     pub(crate) retained: Retained,

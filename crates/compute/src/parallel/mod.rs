@@ -7,6 +7,7 @@ pub mod search;
 pub mod sparse;
 mod systems;
 pub mod workgroup;
+use crate::GpuBuffer;
 use crate::{
     Device,
     capabilities::{PlaneOps, PlaneSizes, PlaneWidth},
@@ -14,7 +15,6 @@ use crate::{
     storage::words::ceildiv,
     system::{AsBufferArg, Members, Tiling, dispatch},
 };
-use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use systems::*;
 pub use workgroup::{PrefixSum, Reduction, prefix_sum, reduce};
@@ -51,14 +51,14 @@ impl ScanHierarchy {
 
 const FLAT_SCAN_LIMIT: usize = 1 << 14;
 
-pub fn scan(device: &Device, buffer: &CubeTensor, offset: usize, count: usize) {
+pub fn scan(device: &Device, buffer: &GpuBuffer, offset: usize, count: usize) {
     match (device.workgroup() as usize + 1..=FLAT_SCAN_LIMIT).contains(&count) {
         true => flat_scan(device, buffer, offset, count),
         false => level_scan(device, buffer, offset, count),
     }
 }
 
-fn flat_scan(device: &Device, buffer: &CubeTensor, offset: usize, count: usize) {
+fn flat_scan(device: &Device, buffer: &GpuBuffer, offset: usize, count: usize) {
     dispatch(
         device,
         scan_flat,
@@ -73,7 +73,7 @@ fn flat_scan(device: &Device, buffer: &CubeTensor, offset: usize, count: usize) 
     );
 }
 
-fn level_scan(device: &Device, buffer: &CubeTensor, offset: usize, count: usize) {
+fn level_scan(device: &Device, buffer: &GpuBuffer, offset: usize, count: usize) {
     let mode = ScanMode::new(device);
     let hierarchy = ScanHierarchy::new(offset, count, device.workgroup(), 1);
     for level in &hierarchy.levels {

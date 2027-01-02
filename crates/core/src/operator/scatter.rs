@@ -11,6 +11,7 @@ use crate::{
     table::{ColumnId, ColumnSpan, amount_at, cell_word, set_amount_at},
     world::TableStore,
 };
+use bad_econ_compute::GpuBuffer;
 use bad_econ_compute::{
     Device,
     storage::{
@@ -19,7 +20,6 @@ use bad_econ_compute::{
     },
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
-use burn_wgpu::CubeTensor;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Posting {
@@ -97,7 +97,7 @@ pub struct Posted<'a> {
     pub counts: &'a Counts,
     pub table: &'a TableStore,
     pub stream: &'a StreamStore,
-    pub faults: &'a CubeTensor,
+    pub faults: &'a GpuBuffer,
     pub kinds: &'a FaultKinds,
 }
 

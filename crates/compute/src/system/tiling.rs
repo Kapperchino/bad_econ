@@ -1,4 +1,5 @@
 use super::{Group, LaneMode, Lanes, StandIns, SystemParam, Unit};
+use crate::GpuBuffer;
 use crate::parallel::workgroup::{TickTree, WorkgroupTree};
 use crate::storage::{
     layout::WORD_BYTES,
@@ -10,7 +11,6 @@ use crate::{
     capabilities::{Backend, SIMDGROUP_WIDTH},
     gpu::profiling::Workload,
 };
-use burn_wgpu::CubeTensor;
 use cubecl::tile::launch::Grid;
 use cubecl::tile::space::{CubeOrder, PlaneOrder};
 use cubecl::tile::{Dimension, Launcher, Levels, Region, Space};
@@ -117,26 +117,16 @@ pub trait AsBufferArg {
     fn buffer_arg(&self) -> BufferArg;
 }
 
-impl AsBufferArg for CubeTensor {
+impl AsBufferArg for GpuBuffer {
     fn buffer_arg(&self) -> BufferArg {
-        assert!(
-            !self.meta.is_tiled(),
-            "kernel buffer arguments require untiled tensors"
-        );
-        TensorBinding {
-            handle: self.handle.clone().binding(),
-            shape: self.meta.shape.clone(),
-            strides: self.meta.strides.clone(),
-            tiling: self.meta.tiling,
-        }
-        .into_buffer_arg()
+        unsafe { BufferArg::from_raw_parts(self.handle.clone(), self.meta.num_elements()) }
     }
 }
 
 enum Dispatch {
     Levels,
     Indirect {
-        dispatches: Box<CubeTensor>,
+        dispatches: Box<GpuBuffer>,
         slot: usize,
     },
 }
@@ -157,7 +147,7 @@ impl Dispatch {
     }
 }
 
-pub(super) fn count_binding(dispatches: &CubeTensor, slot: usize) -> server::BufferBinding {
+pub(super) fn count_binding(dispatches: &GpuBuffer, slot: usize) -> server::BufferBinding {
     let handle = dispatches.handle.clone();
     let size = handle.size_in_used();
     handle
@@ -406,7 +396,7 @@ impl Tiling {
         }
     }
 
-    pub fn indirect(self, dispatches: &CubeTensor, slot: usize) -> Self {
+    pub fn indirect(self, dispatches: &GpuBuffer, slot: usize) -> Self {
         Self {
             dispatch: Dispatch::Indirect {
                 dispatches: Box::new(dispatches.clone()),
@@ -521,6 +511,6 @@ impl Tiling {
     }
 }
 
-pub fn word_count(tensor: &CubeTensor) -> usize {
+pub fn word_count(tensor: &GpuBuffer) -> usize {
     tensor.meta.num_elements() * tensor.elem_size() / WORD_BYTES
 }

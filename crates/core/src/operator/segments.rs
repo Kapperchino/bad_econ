@@ -9,6 +9,7 @@ use crate::{
     stream::{Counts, FieldSpan, StreamStore},
     system,
 };
+use bad_econ_compute::GpuBuffer;
 use bad_econ_compute::{
     Device,
     parallel::{ScanHierarchy, scan},
@@ -19,7 +20,6 @@ use bad_econ_compute::{
     },
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
-use burn_wgpu::CubeTensor;
 
 #[value(settings)]
 #[derive(Clone)]
@@ -129,9 +129,9 @@ fn mark_segments(input: Config<SegmentInput>, members: Members) {
 pub(super) struct SegmentBuffers {
     rows: StreamStore,
     counts: Counts,
-    prefix: CubeTensor,
-    heads: CubeTensor,
-    bases: CubeTensor,
+    prefix: GpuBuffer,
+    heads: GpuBuffer,
+    bases: GpuBuffer,
     side: Side,
 }
 

@@ -1,14 +1,14 @@
+use super::buffer::{DType, Shape};
 use crate::Device;
-use anyhow::{Result, anyhow};
-use burn::tensor::{DType, Shape};
-use burn_wgpu::CubeTensor;
-use cubecl::prelude::*;
-use cubek::{
-    matmul::{definition::MatmulElems, strategy::Strategy},
-    std::InputBinding,
+use crate::GpuBuffer;
+use crate::{
+    storage::tiles::Words,
+    system,
+    system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
-
-pub fn upload(device: &Device, shape: impl Into<Shape>, values: &[f32]) -> CubeTensor {
+use anyhow::{Context, Result};
+use cubecl::prelude::*;
+pub fn upload(device: &Device, shape: impl Into<Shape>, values: &[f32]) -> GpuBuffer {
     let shape = shape.into();
     assert_eq!(
         shape.num_elements(),
@@ -24,7 +24,7 @@ pub fn upload(device: &Device, shape: impl Into<Shape>, values: &[f32]) -> CubeT
     device.contiguous(shape, handle, DType::F32)
 }
 
-pub fn empty(device: &Device, shape: impl Into<Shape>) -> CubeTensor {
+pub fn empty(device: &Device, shape: impl Into<Shape>) -> GpuBuffer {
     let shape = shape.into();
     let handle = device
         .client
@@ -32,20 +32,15 @@ pub fn empty(device: &Device, shape: impl Into<Shape>) -> CubeTensor {
     device.contiguous(shape, handle, DType::F32)
 }
 
-pub fn reshape(tensor: &CubeTensor, shape: impl Into<Shape>) -> CubeTensor {
+pub fn reshape(tensor: &GpuBuffer, shape: impl Into<Shape>) -> GpuBuffer {
     let shape = shape.into();
     assert_eq!(
         shape.num_elements(),
         tensor.meta.num_elements(),
         "reshape size mismatch"
     );
-    assert!(
-        tensor.is_contiguous() && !tensor.meta.is_tiled(),
-        "reshape requires contiguous rows"
-    );
-    CubeTensor::new_contiguous(
+    GpuBuffer::new_contiguous(
         tensor.client.clone(),
-        tensor.device.clone(),
         shape,
         tensor.handle.clone(),
         tensor.dtype,
@@ -54,43 +49,64 @@ pub fn reshape(tensor: &CubeTensor, shape: impl Into<Shape>) -> CubeTensor {
 
 pub fn matmul(
     device: &Device,
-    left: &CubeTensor,
-    right: &CubeTensor,
-    output: &CubeTensor,
+    left: &GpuBuffer,
+    right: &GpuBuffer,
+    output: &GpuBuffer,
 ) -> Result<()> {
-    let inner = left.meta.shape()[left.meta.num_dims() - 1];
-    match output.meta.num_elements() {
-        0 => Ok(()),
-        _ if inner == 0 => {
-            device.client.write(
-                &output.handle,
-                burn::tensor::Bytes::from_elems(vec![0.0f32; output.meta.num_elements()]),
-            );
-            Ok(())
-        }
-        _ => cubek::matmul::launch::launch_ref(
-            &Strategy::Heuristic,
-            &device.client,
-            InputBinding::new(left.clone().binding(), f32::elem_type_native()),
-            InputBinding::new(right.clone().binding(), f32::elem_type_native()),
-            output.clone().binding(),
-            &mut MatmulElems::from_single_dtype(f32::elem_type_native()),
-        )
-        .map_err(|error| anyhow!("Cubek matrix multiplication: {error:?}")),
+    let [batches, rows, inner] =
+        <[usize; 3]>::try_from(left.meta.shape()).context("expected a batch of matrices")?;
+    let [_, _, columns] =
+        <[usize; 3]>::try_from(right.meta.shape()).context("expected a batch of matrices")?;
+    (right.meta.shape() == [batches, inner, columns]
+        && output.meta.shape() == [batches, rows, columns]
+        && [left, right, output].iter().all(|buffer| {
+            buffer.dtype == DType::F32 && buffer.meta.num_elements() <= u32::MAX as usize
+        }))
+    .then_some(())
+    .context("incompatible GPU matrix product")?;
+    let count = output.meta.num_elements();
+    if count > 0 {
+        dispatch(
+            device,
+            product,
+            Tiling::items(count),
+            ProductLaunch {
+                left: left.buffer_arg(),
+                right: right.buffer_arg(),
+                output: output.buffer_arg(),
+                inner: inner.try_into()?,
+                rows: rows.try_into()?,
+                columns: columns.try_into()?,
+            },
+        );
     }
+    Ok(())
 }
 
-pub(crate) fn uniform(device: &Device, shape: impl Into<Shape>, seed: u64) -> Result<CubeTensor> {
-    let output = empty(device, shape);
-    if output.meta.num_elements() > 0 {
-        cubek::random::random_uniform(
-            &device.client,
-            0.0,
-            1.0,
-            output.clone().binding(),
-            f32::elem_type_native(),
-            seed,
-        )?;
+#[derive(CubeType, CubeLaunch)]
+struct Product {
+    left: Words,
+    right: Words,
+    output: Words,
+    inner: u32,
+    rows: u32,
+    columns: u32,
+}
+
+#[system(threads)]
+fn product(input: Config<Product>, members: Members) {
+    let mut p = input.value;
+    let at = members.item;
+    if at < p.output.len() {
+        let row = at / p.columns;
+        let column = at % p.columns;
+        let batch = row / p.rows;
+        let mut sum = 0.0f32;
+        for k in 0..p.inner {
+            let a = f32::reinterpret(p.left.get(row * p.inner + k));
+            let b = f32::reinterpret(p.right.get((batch * p.inner + k) * p.columns + column));
+            sum += a * b;
+        }
+        p.output.set(at, u32::reinterpret(sum));
     }
-    Ok(output)
 }

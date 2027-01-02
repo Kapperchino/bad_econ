@@ -1,16 +1,16 @@
+use crate::GpuBuffer;
 use crate::{
     Device,
     storage::tiles::Words,
     system,
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
-use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use std::sync::Arc;
 
 #[derive(Clone, Copy)]
 pub struct Columns<'a> {
-    pub words: &'a CubeTensor,
+    pub words: &'a GpuBuffer,
     pub base: usize,
     pub stride: usize,
 }
@@ -28,8 +28,8 @@ pub struct ColumnRun {
 pub enum Places<'a> {
     Padded { held: usize },
     After(usize),
-    From(&'a CubeTensor),
-    To(&'a CubeTensor),
+    From(&'a GpuBuffer),
+    To(&'a GpuBuffer),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -195,7 +195,7 @@ fn write_patches(input: Config<PatchInput>, members: Members) {
     }
 }
 
-pub fn patch_words(device: &Device, target: &CubeTensor, patches: &[WordPatch]) {
+pub fn patch_words(device: &Device, target: &GpuBuffer, patches: &[WordPatch]) {
     match patches {
         [] => {}
         _ => dispatch(

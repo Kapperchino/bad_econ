@@ -148,9 +148,7 @@ impl Simulation {
         device: Device,
     ) -> Result<Self> {
         let mut device = device.metered();
-        unsafe {
-            device.client.set_stream(burn::tensor::StreamId::current());
-        }
+        device.use_current_stream();
         let required = MemoryEstimate::of(&scenario).bytes().max(
             initial.values.bytes() as u64
                 + ledger_ticks(&scenario, initial.actors.len()) as u64

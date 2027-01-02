@@ -6,11 +6,11 @@ use crate::{
     system::{StandIn, StandIns, SystemParam, Unit},
     table::{Column, Domain, LinksTo},
 };
+use bad_econ_compute::GpuBuffer;
 use bad_econ_compute::{
     parallel::search::{SortedProbe, SortedProbeExpand, partition_point},
     system::{AsBufferArg, FrameArg, Gathering, InstanceArgument, TallyId, TallyUse},
 };
-use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use std::{any::type_name, marker::PhantomData};
 
@@ -128,7 +128,7 @@ pub struct ManyInput {
 }
 
 impl ManyInput {
-    pub(crate) fn argument(name: &str, rows: &StreamStore, added: &CubeTensor) -> InstanceArgument {
+    pub(crate) fn argument(name: &str, rows: &StreamStore, added: &GpuBuffer) -> InstanceArgument {
         InstanceArgument::of::<Self>(
             name,
             ManyInputLaunch {

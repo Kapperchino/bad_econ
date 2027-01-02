@@ -13,6 +13,7 @@ use super::terms::{Fare, PriceOrder, Sharing, Trade};
 use crate::model::prelude::*;
 use crate::stream::{Record, StreamStore, starts};
 use crate::system;
+use bad_econ_compute::GpuBuffer;
 use bad_econ_compute::{
     Device,
     gpu::{device::WordRange, tensor::word_slice},
@@ -22,7 +23,6 @@ use bad_econ_compute::{
         AsBufferArg, Binding, CallInput, Calls, Config, Members, Program, Rows, Tiling, dispatch,
     },
 };
-use burn_wgpu::CubeTensor;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u32)]
@@ -254,11 +254,11 @@ impl Lane {
 }
 
 pub(super) struct Goods {
-    pub wants: CubeTensor,
-    pub supplies: CubeTensor,
-    pub arranged: CubeTensor,
-    pub wanted: CubeTensor,
-    pub stocked: CubeTensor,
+    pub wants: GpuBuffer,
+    pub supplies: GpuBuffer,
+    pub arranged: GpuBuffer,
+    pub wanted: GpuBuffer,
+    pub stocked: GpuBuffer,
 }
 
 const NOBODY: u32 = u32::MAX;
@@ -297,13 +297,13 @@ fn seat_traders(input: Config<SeatInput>, members: Members) {
 pub(super) struct Square<'a> {
     device: &'a Device,
     goods: Goods,
-    board: CubeTensor,
-    state: CubeTensor,
-    book: CubeTensor,
-    tallies: CubeTensor,
-    unmapped: CubeTensor,
-    table: CubeTensor,
-    calls: CubeTensor,
+    board: GpuBuffer,
+    state: GpuBuffer,
+    book: GpuBuffer,
+    tallies: GpuBuffer,
+    unmapped: GpuBuffer,
+    table: GpuBuffer,
+    calls: GpuBuffer,
     lanes: Vec<Lane>,
     stands: usize,
     levels: usize,

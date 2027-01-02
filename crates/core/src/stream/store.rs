@@ -1,6 +1,7 @@
 use super::{Record, StreamInput, StreamInputLaunch, Strip};
 use crate::model::prelude::*;
 use anyhow::Result;
+use bad_econ_compute::GpuBuffer;
 use bad_econ_compute::{
     Device,
     gpu::tensor::word_slice,
@@ -9,7 +10,6 @@ use bad_econ_compute::{
     system,
     system::{AsBufferArg, Config, DISPATCH_WORDS, InstanceArgument, Members, Tiling, dispatch},
 };
-use burn_wgpu::CubeTensor;
 
 pub const DISPATCH_GROUPS: u32 = 1 << 15;
 const COUNT_WORDS: usize = 1 + DISPATCH_WORDS;
@@ -17,7 +17,7 @@ const FLAG_ALIGNMENT: usize = 64;
 
 #[derive(Clone)]
 pub struct Counts {
-    pub words: CubeTensor,
+    pub words: GpuBuffer,
 }
 
 impl Counts {
@@ -85,7 +85,7 @@ impl Counts {
         Self::count_word(stream) + 1
     }
 
-    pub fn note(&self, device: &Device, stream: usize, log: &CubeTensor, at: usize) {
+    pub fn note(&self, device: &Device, stream: usize, log: &GpuBuffer, at: usize) {
         dispatch(
             device,
             note_count,
@@ -132,7 +132,7 @@ pub(crate) enum Layout {
 #[derive(Clone)]
 pub struct StreamStore {
     pub label: std::sync::Arc<str>,
-    pub words: CubeTensor,
+    pub words: GpuBuffer,
     pub capacity: usize,
     pub slot: usize,
     pub record_words: usize,
@@ -259,7 +259,7 @@ impl StreamStore {
     }
 
     pub fn over(
-        words: CubeTensor,
+        words: GpuBuffer,
         label: &str,
         record_words: usize,
         capacity: usize,
@@ -289,7 +289,7 @@ impl StreamStore {
         device.clear(&self.flags());
     }
 
-    pub fn flags(&self) -> CubeTensor {
+    pub fn flags(&self) -> GpuBuffer {
         word_slice(&self.words, 0, self.capacity)
     }
 
@@ -297,7 +297,7 @@ impl StreamStore {
         Self::flag_words(self.capacity)
     }
 
-    pub fn records(&self) -> CubeTensor {
+    pub fn records(&self) -> GpuBuffer {
         word_slice(
             &self.words,
             self.records_start(),
@@ -313,7 +313,7 @@ impl StreamStore {
         self.argument(&self.records())
     }
 
-    fn argument(&self, words: &CubeTensor) -> InstanceArgument {
+    fn argument(&self, words: &GpuBuffer) -> InstanceArgument {
         InstanceArgument::of::<StreamInput>(
             &self.label,
             StreamInputLaunch {

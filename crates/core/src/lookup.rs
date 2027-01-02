@@ -1,9 +1,9 @@
 use crate::table::{Column, ColumnLoad};
+use bad_econ_compute::GpuBuffer;
 use bad_econ_compute::{
     storage::tiles::Words,
     system::{AsBufferArg, Resource},
 };
-use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use std::marker::PhantomData;
 
@@ -31,7 +31,7 @@ impl<N: Numbers> Resource for Lookup<N> {
 }
 
 impl<N: Numbers> Lookup<N> {
-    pub fn over(numbers: &CubeTensor) -> LookupLaunch<N> {
+    pub fn over(numbers: &GpuBuffer) -> LookupLaunch<N> {
         LookupLaunch {
             words: numbers.buffer_arg(),
             numbers: PhantomData,

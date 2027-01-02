@@ -3,6 +3,7 @@ use crate::model::prelude::*;
 use crate::stream::{Counts, FieldSpan, Record, StreamStore};
 use crate::system;
 use anyhow::Result;
+use bad_econ_compute::GpuBuffer;
 use bad_econ_compute::system::FrameArg;
 use bad_econ_compute::{
     Device,
@@ -14,7 +15,6 @@ use bad_econ_compute::{
     storage::tiles::Words,
     system::{AsBufferArg, Chain, Config, Instance, Members, Rows, Tiling, dispatch},
 };
-use burn_wgpu::CubeTensor;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -167,7 +167,7 @@ fn key_limit(bits: u32) -> u32 {
 pub(super) struct Keying {
     pub counts: Counts,
     pub stream: StreamStore,
-    pub areas: CubeTensor,
+    pub areas: GpuBuffer,
     pub key: OrderKey,
     pub key_bits: u32,
     pub groups: KeyGroups,
@@ -412,7 +412,7 @@ impl Arranging<'_> {
         );
     }
 
-    fn keying(&self, areas: &CubeTensor, groups: KeyGroups) -> Keying {
+    fn keying(&self, areas: &GpuBuffer, groups: KeyGroups) -> Keying {
         Keying {
             counts: self.read.clone(),
             stream: self.source.clone(),

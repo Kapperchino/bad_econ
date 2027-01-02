@@ -10,6 +10,7 @@ use crate::{
     world::{Version, World, day::Balance},
 };
 use anyhow::{Context, Result};
+use bad_econ_compute::GpuBuffer;
 use bad_econ_compute::{
     Device,
     gpu::{
@@ -20,7 +21,6 @@ use bad_econ_compute::{
     },
     system::{AccessScope, AsBufferArg, BoundArgument, Cast},
 };
-use burn_wgpu::CubeTensor;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -59,10 +59,10 @@ struct Raise {
 
 struct FaultWatch {
     device: Device,
-    faults: CubeTensor,
+    faults: GpuBuffer,
     kinds: FaultKinds,
     held: Vec<u32>,
-    marks: CubeTensor,
+    marks: GpuBuffer,
 }
 
 impl FaultWatch {

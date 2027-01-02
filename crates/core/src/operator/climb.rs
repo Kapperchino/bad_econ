@@ -3,6 +3,7 @@ use super::square::{Plot, SquareBuffers};
 use super::terms::{Fare, PriceOrder, Sharing, Trade, Welcome, gap, trade};
 use crate::model::prelude::*;
 use crate::{Ticks, stream::FieldSpan, system};
+use bad_econ_compute::GpuBuffer;
 use bad_econ_compute::{
     Device,
     gpu::random::mix,
@@ -24,7 +25,6 @@ use bad_econ_compute::{
     },
     system::{CallInput, Config, Members},
 };
-use burn_wgpu::CubeTensor;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u32)]
@@ -2060,7 +2060,7 @@ pub(super) fn settle(input: Config<SquareInput>, members: Members) {
 pub(super) struct Grounds {
     pub place: PlaceRule,
     pub choosing: Choosing,
-    pub node_of: Option<CubeTensor>,
+    pub node_of: Option<GpuBuffer>,
     pub scale: u32,
     pub bits: u32,
     pub shortest_trip: u32,

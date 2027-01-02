@@ -1,10 +1,10 @@
 use crate::fault::{ClaimAudit, ClaimAuditLaunch};
+use bad_econ_compute::GpuBuffer;
 use bad_econ_compute::{
     Device,
     storage::layout::WORD_BYTES,
     system::{AsBufferArg, BoundArgument, Cast, Writers},
 };
-use burn_wgpu::CubeTensor;
 use std::sync::Mutex;
 
 #[derive(Clone, Debug, serde::Serialize)]
@@ -14,7 +14,7 @@ pub(super) struct ClaimPeak {
 }
 
 struct Marks {
-    tensor: CubeTensor,
+    tensor: GpuBuffer,
     peak: ClaimPeak,
     last: u32,
 }

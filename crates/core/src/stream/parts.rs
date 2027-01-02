@@ -1,10 +1,10 @@
 use super::{Record, Words};
 use crate::system::{ConfigId, Sharing, SystemParam, Unit};
+use bad_econ_compute::GpuBuffer;
 use bad_econ_compute::{
     Device,
     system::{AsBufferArg, Binding, BoundArgument, ResourceId, ResourceTouch},
 };
-use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use std::marker::PhantomData;
 
@@ -51,7 +51,7 @@ impl<R: Record> SystemParam for Part<R> {
 }
 
 pub struct Parts<R> {
-    words: CubeTensor,
+    words: GpuBuffer,
     count: usize,
     record: PhantomData<R>,
 }

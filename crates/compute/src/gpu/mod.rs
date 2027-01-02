@@ -1,5 +1,6 @@
 #[cfg(test)]
 pub mod batch;
+pub mod buffer;
 pub mod capabilities;
 pub(super) mod clear;
 pub mod device;

@@ -5,6 +5,7 @@ use crate::{
     table::{Column, ColumnId, ColumnLoad, ColumnMarker, ColumnSpan},
     world::TableStore,
 };
+use bad_econ_compute::GpuBuffer;
 use bad_econ_compute::{
     Device,
     parallel::{Reduction, reduce},
@@ -14,7 +15,6 @@ use bad_econ_compute::{
     },
     system::{AsBufferArg, BoundArgument, Config, Members, Survey, SurveyKind, Tiling, dispatch},
 };
-use burn_wgpu::CubeTensor;
 
 pub(crate) const ROWS_EACH: u32 = 16;
 const SUM: u32 = 0;
@@ -35,7 +35,7 @@ pub(crate) enum Source {
 }
 
 pub(crate) struct Level {
-    pub words: CubeTensor,
+    pub words: GpuBuffer,
     pub count: usize,
     pub from: Source,
 }
@@ -45,8 +45,8 @@ impl Level {
         device: &Device,
         table: &TableStore,
         column: ColumnId,
-        reduce: impl Fn(&Self, usize) -> CubeTensor,
-    ) -> CubeTensor {
+        reduce: impl Fn(&Self, usize) -> GpuBuffer,
+    ) -> GpuBuffer {
         let each = device.workgroup() as usize * ROWS_EACH as usize;
         let above = |level: &Self| {
             let groups = level.count.div_ceil(each).max(1);
@@ -156,7 +156,7 @@ fn summarise_rows(input: Config<SummaryInput>, members: Members) {
 }
 
 pub struct OverallStore {
-    summary: CubeTensor,
+    summary: GpuBuffer,
     rows: usize,
 }
 

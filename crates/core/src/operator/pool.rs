@@ -9,6 +9,7 @@ use crate::{
     stream::{Counts, FieldSpan, Part, Parts},
     system,
 };
+use bad_econ_compute::GpuBuffer;
 use bad_econ_compute::{
     Device,
     storage::{
@@ -18,7 +19,6 @@ use bad_econ_compute::{
     },
     system::{AsBufferArg, Binding, Config, Members, Program, Tiling, dispatch},
 };
-use burn_wgpu::CubeTensor;
 
 const PRECISE: u64 = 1 << 32;
 
@@ -29,7 +29,7 @@ pub enum Unspent {
 }
 
 pub struct Purse<'a> {
-    pub cells: &'a CubeTensor,
+    pub cells: &'a GpuBuffer,
     pub stride: usize,
     pub buyers: usize,
     pub count: usize,
@@ -37,11 +37,11 @@ pub struct Purse<'a> {
 
 pub struct Pool<'a> {
     pub purse: Purse<'a>,
-    pub shares: &'a CubeTensor,
-    pub floors: &'a CubeTensor,
+    pub shares: &'a GpuBuffer,
+    pub floors: &'a GpuBuffer,
     pub room: &'a Room,
-    pub reserves: &'a CubeTensor,
-    pub gates: &'a CubeTensor,
+    pub reserves: &'a GpuBuffer,
+    pub gates: &'a GpuBuffer,
     pub tiers: &'a [u32],
     pub unspent: Unspent,
 }
@@ -93,8 +93,8 @@ struct ChangeInput {
 
 #[derive(Clone, Copy)]
 pub(super) struct Census<'a> {
-    pub wanted: &'a CubeTensor,
-    pub stocked: &'a CubeTensor,
+    pub wanted: &'a GpuBuffer,
+    pub stocked: &'a GpuBuffer,
 }
 
 #[calculation]
@@ -314,7 +314,7 @@ impl Pool<'_> {
         &self,
         device: &Device,
         opened: usize,
-        wants: &CubeTensor,
+        wants: &GpuBuffer,
         census: Census<'_>,
         contributions: &[ContributionHost],
     ) {

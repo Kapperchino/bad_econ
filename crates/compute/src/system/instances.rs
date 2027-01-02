@@ -534,6 +534,7 @@ impl<'a, H: ProgramHost> Chain<'a, H> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::GpuBuffer;
     use crate::{
         Device,
         capabilities::Backend,
@@ -545,7 +546,6 @@ mod tests {
         testing::device,
     };
     use anyhow::Result;
-    use burn_wgpu::CubeTensor;
 
     const LOTS: [usize; 6] = [3, 700, 0, 64, 129, 1];
     const SMALL_LOTS: [usize; 5] = [3, 400, 0, 64, 1];
@@ -640,11 +640,11 @@ mod tests {
 
     struct Market {
         lots: Vec<usize>,
-        totals: CubeTensor,
-        prices: Vec<CubeTensor>,
-        stock: Vec<CubeTensor>,
-        output: Vec<CubeTensor>,
-        shared: CubeTensor,
+        totals: GpuBuffer,
+        prices: Vec<GpuBuffer>,
+        stock: Vec<GpuBuffer>,
+        output: Vec<GpuBuffer>,
+        shared: GpuBuffer,
     }
 
     impl Market {
@@ -829,7 +829,7 @@ mod tests {
     const CROWD_BUFFERS: usize = 30;
 
     struct Crowd {
-        buffers: Vec<CubeTensor>,
+        buffers: Vec<GpuBuffer>,
     }
 
     impl Crowd {
@@ -890,7 +890,7 @@ mod tests {
         Ok(())
     }
 
-    fn add_to(device: &Device, outputs: [&CubeTensor; 2]) {
+    fn add_to(device: &Device, outputs: [&GpuBuffer; 2]) {
         let words = device.tensor(&[1, 2, 3, 4]);
         Chain::on(device)
             .items(price_lot)
@@ -940,7 +940,7 @@ mod tests {
         let device = device(64)?;
         let spare = device.tensor(&[0; 4]);
         let sources = [0, 1, 2].map(|seed| device.tensor(&[seed; 4]));
-        let instance = |source: &CubeTensor, spare: Option<&CubeTensor>| {
+        let instance = |source: &GpuBuffer, spare: Option<&GpuBuffer>| {
             Instance::of::<SpareInput>(
                 4,
                 SpareInputLaunch {

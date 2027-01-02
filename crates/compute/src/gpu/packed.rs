@@ -1,3 +1,4 @@
+use crate::GpuBuffer;
 use crate::{
     Device,
     gpu::device::WordRange,
@@ -6,7 +7,6 @@ use crate::{
     system,
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
-use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use std::ops::Range;
 
@@ -16,22 +16,22 @@ const BLOCK_WORDS: usize = MASK_WORDS * u32::BITS as usize;
 const SPARE_SHARE: usize = 8;
 
 pub struct PackedBuffer {
-    places: CubeTensor,
-    packed: CubeTensor,
+    places: GpuBuffer,
+    packed: GpuBuffer,
     words: usize,
 }
 
 pub struct Packing {
     buffer: PackedBuffer,
-    used: CubeTensor,
+    used: GpuBuffer,
 }
 
-fn capacity(tensor: &CubeTensor) -> usize {
+fn capacity(tensor: &GpuBuffer) -> usize {
     tensor.meta.num_elements()
 }
 
 impl Packing {
-    pub fn of(device: &Device, source: &CubeTensor, held: Option<PackedBuffer>) -> Self {
+    pub fn of(device: &Device, source: &GpuBuffer, held: Option<PackedBuffer>) -> Self {
         let words = capacity(source);
         let blocks = words.div_ceil(BLOCK_WORDS);
         let (places, packed) = held.map(|held| (held.places, held.packed)).unzip();
@@ -50,7 +50,7 @@ impl Packing {
         )
     }
 
-    fn into_room(device: &Device, source: &CubeTensor, buffer: PackedBuffer) -> Self {
+    fn into_room(device: &Device, source: &GpuBuffer, buffer: PackedBuffer) -> Self {
         let used = device.tensor(&[0]);
         let blocks = capacity(&buffer.places);
         dispatch(
@@ -76,7 +76,7 @@ impl Packing {
         }
     }
 
-    pub fn settled(self, device: &Device, source: &CubeTensor, total: usize) -> PackedBuffer {
+    pub fn settled(self, device: &Device, source: &GpuBuffer, total: usize) -> PackedBuffer {
         let roomy = (total + total / SPARE_SHARE)
             .next_multiple_of(BLOCK_WORDS)
             .max(BLOCK_WORDS);
@@ -105,7 +105,7 @@ impl PackedBuffer {
         capacity(&self.places) + capacity(&self.packed)
     }
 
-    pub fn unpack(&self, device: &Device, words: Range<usize>, target: &CubeTensor) {
+    pub fn unpack(&self, device: &Device, words: Range<usize>, target: &GpuBuffer) {
         let first = words.start / BLOCK_WORDS;
         let blocks = words.end.div_ceil(BLOCK_WORDS) - first;
         dispatch(

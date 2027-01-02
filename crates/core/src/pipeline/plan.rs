@@ -9,8 +9,8 @@ use crate::{
     world::{StreamSet, World},
 };
 use anyhow::{Error, Result};
+use bad_econ_compute::GpuBuffer;
 use bad_econ_compute::{gpu::device::PendingWord, parallel::group::key_bits};
-use burn_wgpu::CubeTensor;
 use std::collections::{BTreeSet, VecDeque};
 
 const ROUNDS_IN_FLIGHT: u32 = 2;
@@ -75,7 +75,7 @@ enum Halt {
 struct Rounds<'a> {
     world: &'a World,
     streams: &'a StreamSet,
-    log: CubeTensor,
+    log: GpuBuffer,
     slot: usize,
     limit: u32,
 }
@@ -263,7 +263,7 @@ impl CompiledPipeline {
             .words
             .iter()
             .map(|&words| world.device.empty(words))
-            .collect::<Vec<CubeTensor>>();
+            .collect::<Vec<GpuBuffer>>();
         self.execute(world, &capacities, &placement, &buffers)
     }
 
@@ -281,7 +281,7 @@ impl CompiledPipeline {
         world: &World,
         capacities: &[usize],
         placement: &Placement,
-        buffers: &[CubeTensor],
+        buffers: &[GpuBuffer],
     ) -> Result<StreamSet> {
         let counts = Counts::new(&world.device, self.streams.len());
         let stores = self

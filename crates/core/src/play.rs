@@ -11,6 +11,7 @@ use crate::{
     world::{Offer, World},
 };
 use anyhow::Result;
+use bad_econ_compute::GpuBuffer;
 use bad_econ_compute::{
     Device,
     parallel::group::key_bits,
@@ -18,7 +19,6 @@ use bad_econ_compute::{
         Cast, Chain, Footing, FrameArg, Instance, InstanceArgument, KeyCount, StandIn, Standings,
     },
 };
-use burn_wgpu::CubeTensor;
 use std::{
     any::TypeId,
     cell::RefCell,
@@ -170,7 +170,7 @@ impl<'a> Play<'a> {
         self.totals.list::<L>()
     }
 
-    pub fn sheet<S: Sheet>(&self) -> CubeTensor {
+    pub fn sheet<S: Sheet>(&self) -> GpuBuffer {
         self.totals.sheet::<S>()
     }
 

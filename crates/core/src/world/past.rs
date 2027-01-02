@@ -4,12 +4,12 @@ use crate::{
     system,
     table::{ColumnId, ColumnSpan, PastInput, PastInputLaunch, TableLayout, cell_word, span_word},
 };
+use bad_econ_compute::GpuBuffer;
 use bad_econ_compute::{
     Device,
     storage::tiles::Words,
     system::{AsBufferArg, BoundArgument, Config, Echoing, Members, Tiling, dispatch},
 };
-use burn_wgpu::CubeTensor;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -76,7 +76,7 @@ impl Past {
             PastSource::Table => Self::keep(device, table, &layout, &open.past),
             PastSource::Echo => {}
         }
-        let bound = |label: &str, words: &CubeTensor| {
+        let bound = |label: &str, words: &GpuBuffer| {
             BoundArgument::new::<PastInput>(
                 label,
                 PastInputLaunch {
@@ -99,7 +99,7 @@ impl Past {
         table.derived.echoed(&self.ids());
     }
 
-    fn keep(device: &Device, table: &TableStore, layout: &TableLayout, past: &CubeTensor) {
+    fn keep(device: &Device, table: &TableStore, layout: &TableLayout, past: &GpuBuffer) {
         let rows = table.rows.max(1);
         let columns = layout
             .spans()

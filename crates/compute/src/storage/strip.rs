@@ -1,13 +1,13 @@
+use crate::GpuBuffer;
 use crate::{
     Device,
     gpu::tensor::{copy_contiguous, word_slice},
 };
-use burn_wgpu::CubeTensor;
 use std::ops::Range;
 
 #[derive(Clone)]
 pub struct Strip {
-    pub words: CubeTensor,
+    pub words: GpuBuffer,
     starts: Vec<usize>,
 }
 
@@ -40,14 +40,14 @@ impl Strip {
         }
     }
 
-    pub fn whole(words: CubeTensor) -> Self {
+    pub fn whole(words: GpuBuffer) -> Self {
         Self {
             starts: vec![0, words.meta.num_elements()],
             words,
         }
     }
 
-    pub fn joining(device: &Device, parts: &[CubeTensor]) -> Self {
+    pub fn joining(device: &Device, parts: &[GpuBuffer]) -> Self {
         let strip = Self::new(device, parts.iter().map(|part| part.meta.num_elements()));
         parts
             .iter()
@@ -60,13 +60,13 @@ impl Strip {
         self.starts[part]
     }
 
-    pub fn parts(&self) -> Vec<CubeTensor> {
+    pub fn parts(&self) -> Vec<GpuBuffer> {
         (0..self.starts.len() - 1)
             .map(|part| self.part(part))
             .collect()
     }
 
-    pub fn part(&self, part: usize) -> CubeTensor {
+    pub fn part(&self, part: usize) -> GpuBuffer {
         self.span(part..part + 1).words
     }
 

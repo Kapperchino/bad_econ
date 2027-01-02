@@ -8,6 +8,7 @@ use crate::{
     system,
 };
 use anyhow::Result;
+use bad_econ_compute::GpuBuffer;
 use bad_econ_compute::{
     Device,
     gpu::tensor::word_slice,
@@ -15,7 +16,6 @@ use bad_econ_compute::{
     storage::tiles::Words,
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
-use burn_wgpu::CubeTensor;
 use std::sync::Arc;
 
 #[value(settings)]
@@ -96,7 +96,7 @@ pub fn line_up<R: Record>(
 }
 
 struct Packing {
-    words: CubeTensor,
+    words: GpuBuffer,
     slot: usize,
     counts: Counts,
     source: StreamStore,

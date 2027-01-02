@@ -167,24 +167,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "aligned"
-version = "0.4.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ee4508988c62edf04abd8d92897fca0c2995d907ce1dfeaf369dac3716a40685"
-dependencies = [
- "as-slice",
-]
-
-[[package]]
-name = "aligned-vec"
-version = "0.6.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc890384c8602f339876ded803c97ad529f3842aba97f6392b3dba0dd171769b"
-dependencies = [
- "equator",
-]
-
-[[package]]
 name = "allocator-api2"
 version = "0.2.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -351,12 +333,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "arbitrary"
-version = "1.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
-
-[[package]]
 name = "arboard"
 version = "3.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -367,7 +343,7 @@ dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
- "parking_lot 0.12.5",
+ "parking_lot",
  "percent-encoding",
  "windows-sys 0.61.2",
  "wl-clipboard-rs",
@@ -381,17 +357,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "380962b3d93b99642e50b9febf72c071e97e8b32d86eae9cf4ef582bb960ae6e"
 dependencies = [
  "rustversion",
-]
-
-[[package]]
-name = "arg_enum_proc_macro"
-version = "0.3.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0ae92a5119aa49cdbcf6b9f893fe4e1d98b04ccbf82ee0584ad948a44a734dea"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -431,15 +396,6 @@ name = "as-raw-xcb-connection"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "175571dd1d178ced59193a6fc02dde1b972eb0bc56c892cde9beeceac5bf0f6b"
-
-[[package]]
-name = "as-slice"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "516b6b4f0e40d50dcda9365d53964ec74560ad4284da2e7fc97122cd83174516"
-dependencies = [
- "stable_deref_trait",
-]
 
 [[package]]
 name = "ash"
@@ -640,49 +596,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
-name = "av-scenechange"
-version = "0.14.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0f321d77c20e19b92c39e7471cf986812cbb46659d2af674adc4331ef3f18394"
-dependencies = [
- "aligned",
- "anyhow",
- "arg_enum_proc_macro",
- "arrayvec",
- "log",
- "num-rational",
- "num-traits",
- "pastey 0.1.1",
- "rayon",
- "thiserror 2.0.21",
- "v_frame",
- "y4m",
-]
-
-[[package]]
-name = "av1-grain"
-version = "0.2.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8cfddb07216410377231960af4fcab838eaa12e013417781b78bd95ee22077f8"
-dependencies = [
- "anyhow",
- "arrayvec",
- "log",
- "nom 8.0.0",
- "num-rational",
- "v_frame",
-]
-
-[[package]]
-name = "avif-serialize"
-version = "0.8.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7178fe5f7d460b13895ebb9dcb28a3a6216d2df2574a0806cb51b555d297f38"
-dependencies = [
- "arrayvec",
-]
-
-[[package]]
 name = "awint"
 version = "0.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -821,17 +734,15 @@ dependencies = [
  "bad_econ_timing",
  "bad_econ_words",
  "bitflags 2.13.2",
- "burn",
- "burn-wgpu",
  "bytemuck",
  "cubecl",
  "cubecl-common",
  "cubecl-opt",
  "cubecl-runtime",
- "cubek",
  "objc2 0.6.5",
  "objc2-metal 0.3.2",
  "pollster",
+ "rand 0.10.3",
  "serde",
  "sha2",
  "sysinfo",
@@ -848,7 +759,6 @@ dependencies = [
  "bad_econ_macros",
  "bad_econ_timing",
  "bad_econ_words",
- "burn-wgpu",
  "cubecl",
  "serde",
  "serde_json",
@@ -1038,7 +948,6 @@ dependencies = [
  "bad_econ_research",
  "bad_econ_routing",
  "bad_econ_world",
- "burn",
  "bytemuck",
  "serde",
  "serde_json",
@@ -2332,12 +2241,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b71798fca2c1fe1086445a7258a4bc81e6e49dcd24c8d0dd9a1e57395b603f51"
 
 [[package]]
-name = "bit_field"
-version = "0.10.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1e4b40c7323adcfc0a41c4b88143ed58346ff65a288fc144329c5c45e05d70c6"
-
-[[package]]
 name = "bitflags"
 version = "1.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2350,15 +2253,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ded4057c258ba199e2d26386d3af3780957ecaee6c4ef4041c6b4b8b97c0b06"
 dependencies = [
  "serde_core",
-]
-
-[[package]]
-name = "bitstream-io"
-version = "4.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7eff00be299a18769011411c9def0d827e8f2d7bf0c3dbf53633147a8867fd1f"
-dependencies = [
- "no_std_io2",
 ]
 
 [[package]]
@@ -2427,29 +2321,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "bon"
-version = "3.10.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a05442cd7005532d0cfedec676b5b9333d2b4c7c3afabe2b1a9ce2742fbe2ee6"
-dependencies = [
- "bon-macros",
-]
-
-[[package]]
-name = "bon-macros"
-version = "3.10.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "93833e97ac7c46ba97045afcf247238c27057538fcf2f06344662ddd5f567be6"
-dependencies = [
- "darling 0.24.1",
- "ident_case",
- "prettyplease 0.3.0",
- "proc-macro2",
- "quote",
- "syn 3.0.9",
-]
-
-[[package]]
 name = "branches"
 version = "0.4.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2471,468 +2342,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "built"
-version = "0.8.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5c0e531d93d39c34eef561e929e8a7f86d77a5af08aac4f6d6e39976c51858e9"
-
-[[package]]
 name = "bumpalo"
 version = "3.20.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
-
-[[package]]
-name = "burn"
-version = "0.23.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6ae68b1b03501d1d37b1677f20dc57e9d1dc981b4979e0a85776bd5e357f4ab0"
-dependencies = [
- "burn-core",
- "burn-linalg",
- "burn-nn",
- "burn-optim",
- "burn-signal",
- "burn-std",
- "burn-store",
- "burn-vision",
-]
-
-[[package]]
-name = "burn-autodiff"
-version = "0.23.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "540f627278c911b890aa43492f0bd41d9fa8ccca946724349469cfb717a63832"
-dependencies = [
- "burn-backend",
- "burn-std",
- "derive-new",
- "hashbrown 0.17.1",
- "num-traits",
- "parking_lot 0.13.0",
- "portable-atomic",
- "spin",
-]
-
-[[package]]
-name = "burn-backend"
-version = "0.23.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9472c4a20f571204bc0f9bb1e2745b7d7a11658c94a1056d5abaa57e6c76ad41"
-dependencies = [
- "burn-std",
- "cubecl",
- "derive-new",
- "enumset",
- "hashbrown 0.17.1",
- "log",
- "num-traits",
- "oneshot",
- "rand 0.10.3",
- "rand_distr",
- "serde",
- "spin",
-]
-
-[[package]]
-name = "burn-backend-extension"
-version = "0.23.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "426c2bdfa70048ac606e755c817c683dc688c99f71531de93cf4f8ab861e01d2"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.9",
-]
-
-[[package]]
-name = "burn-core"
-version = "0.23.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1da7d6d88990c2fa4f88a8befe790d6afc6ab914eae724ad315c1c0918cd8bad"
-dependencies = [
- "burn-backend",
- "burn-backend-extension",
- "burn-cpu",
- "burn-cuda",
- "burn-derive",
- "burn-dispatch",
- "burn-instrument",
- "burn-pack",
- "burn-rocm",
- "burn-std",
- "burn-tensor",
- "burn-wgpu",
- "derive-new",
- "half",
- "hashbrown 0.17.1",
- "log",
- "num-traits",
- "rand 0.10.3",
- "regex",
- "serde",
- "serde_json",
- "spin",
-]
-
-[[package]]
-name = "burn-cpu"
-version = "0.23.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ffd825d5774767f90f14fc43df3b0610da6acd4af985c629222a87c227ff8654"
-dependencies = [
- "burn-backend",
- "burn-cubecl",
- "cubecl",
-]
-
-[[package]]
-name = "burn-cubecl"
-version = "0.23.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e3503bed6ad2a52379fd70a0929e9322faee90af5037cc2f9828c4836ef17b60"
-dependencies = [
- "burn-backend",
- "burn-cubecl-fusion",
- "burn-fusion",
- "burn-ir",
- "burn-std",
- "cubecl",
- "cubecl-common",
- "cubek",
- "derive-new",
- "futures-lite",
- "log",
- "serde",
-]
-
-[[package]]
-name = "burn-cubecl-fusion"
-version = "0.23.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e01fa5ec44179c4a465a8381a8f8ae7d8730766697122a48c928d58515d3381c"
-dependencies = [
- "burn-backend",
- "burn-fusion",
- "burn-ir",
- "burn-std",
- "ciborium",
- "cubecl",
- "cubek",
- "derive-new",
- "hashbrown 0.17.1",
- "serde",
- "spin",
-]
-
-[[package]]
-name = "burn-cuda"
-version = "0.23.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6c465bbcd86e16b74075f37cb030cecfb4a6c01a593f117562a365717cd786e1"
-dependencies = [
- "burn-backend",
- "burn-cubecl",
- "cubecl",
-]
-
-[[package]]
-name = "burn-derive"
-version = "0.23.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e1838a2ca49109ccf35fd40472cce0ddd8a1866075da3ea5aec0cb1b1bb1d779"
-dependencies = [
- "burn-einsum",
- "derive-new",
- "proc-macro-crate",
- "proc-macro2",
- "quote",
- "syn 3.0.9",
-]
-
-[[package]]
-name = "burn-dispatch"
-version = "0.23.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6371628c8b329d60c5f08f4d045d1e7ca3ec512dacc91e63494d956ca623955a"
-dependencies = [
- "burn-autodiff",
- "burn-backend",
- "burn-backend-extension",
- "burn-cubecl",
- "burn-flex",
- "burn-router",
- "paste",
- "portable-atomic",
-]
-
-[[package]]
-name = "burn-einsum"
-version = "0.23.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f3eb5a00a3d924e1735d732a40f76fdbe0af7f48ad5872c439a5d0f694113dfe"
-
-[[package]]
-name = "burn-flex"
-version = "0.23.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "852a60cf42a9f4d204d7185698bd0ceebce8b732910f2368ed8f3fca67f2d1a1"
-dependencies = [
- "burn-backend",
- "burn-ir",
- "burn-std",
- "bytemuck",
- "gemm",
- "half",
- "libm",
- "num-traits",
- "once_cell",
- "portable-atomic",
-]
-
-[[package]]
-name = "burn-fusion"
-version = "0.23.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "69b52f91d5d8ed149b53e76fdf2326506c0c86b34fe35d387b251a64871fd130"
-dependencies = [
- "burn-backend",
- "burn-ir",
- "burn-std",
- "derive-new",
- "hashbrown 0.17.1",
- "log",
- "serde",
- "spin",
-]
-
-[[package]]
-name = "burn-instrument"
-version = "0.23.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4dca5a27045c5e268a8b2b47ba3447fa24d25e91db12722de5f44efbac74e185"
-dependencies = [
- "burn-fusion",
- "burn-instrument-macros",
- "burn-ir",
- "burn-tensor",
- "cubecl",
- "cubecl-common",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "burn-instrument-macros"
-version = "0.23.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "70542836830782864656abd2129813fd32587323512b513da8001996bf5dce69"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.9",
-]
-
-[[package]]
-name = "burn-ir"
-version = "0.23.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "00d17cca0df3bc66c103f46064acd1577894c7f5100415e54b68858ac7703f29"
-dependencies = [
- "burn-backend",
- "burn-derive",
- "burn-std",
- "hashbrown 0.17.1",
- "serde",
- "strum_macros 0.28.0",
-]
-
-[[package]]
-name = "burn-linalg"
-version = "0.23.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0ac4d0ef5ed70d15f58745a8eeaa4ee67058803fbec76bb90749c90e69ea4a05"
-dependencies = [
- "burn-core",
- "burn-cubecl",
- "burn-fusion",
- "burn-std",
- "gemm",
- "num-traits",
-]
-
-[[package]]
-name = "burn-nn"
-version = "0.23.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2a4f32a28de25e3774c7d56f5815d7c026abaea5a7439be269cd9f5d8db6bda4"
-dependencies = [
- "burn-core",
- "burn-linalg",
- "num-traits",
-]
-
-[[package]]
-name = "burn-optim"
-version = "0.23.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7fed6812749b0a96021ff1f8e835ab5479528148b7066dc3de6f7845cf473ca4"
-dependencies = [
- "burn-core",
- "burn-derive",
- "burn-pack",
- "derive-new",
- "hashbrown 0.17.1",
- "log",
- "num-traits",
- "serde",
-]
-
-[[package]]
-name = "burn-pack"
-version = "0.23.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "512ad65e906b87ac45f72de9bca23747274e10c85e3c580d9ef35cf8d2dece1f"
-dependencies = [
- "burn-std",
- "byteorder",
- "ciborium",
- "serde",
-]
-
-[[package]]
-name = "burn-rocm"
-version = "0.23.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6f624b7b3a29f03dd4f04757d99613b7c3d62a1b62c16bfe88a2522954d27e0b"
-dependencies = [
- "burn-backend",
- "burn-cubecl",
- "cubecl",
-]
-
-[[package]]
-name = "burn-router"
-version = "0.23.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "82686f1bdb3143cc74558448b1ebbaa972f5beca29616ae64a3d2fc6faf92f22"
-dependencies = [
- "burn-backend",
- "burn-ir",
- "burn-std",
- "hashbrown 0.17.1",
- "log",
- "portable-atomic",
- "spin",
-]
-
-[[package]]
-name = "burn-signal"
-version = "0.23.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "85755f718694c694c28920ba7348b7e08e8705853b778ecdc5076a713cfc22b6"
-dependencies = [
- "burn-autodiff",
- "burn-core",
- "burn-cubecl",
- "burn-fusion",
- "burn-std",
- "libm",
-]
-
-[[package]]
-name = "burn-std"
-version = "0.23.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a8305c6d1749a8b2c9aa49ebce1fb1d8e9cbc3f5cc55aa6de237894f2aef2718"
-dependencies = [
- "ahash",
- "bytemuck",
- "bytes",
- "cubecl-common",
- "cubecl-environment",
- "cubecl-zspace",
- "data-encoding",
- "derive-new",
- "half",
- "hashbrown 0.17.1",
- "num-traits",
- "rand 0.10.3",
- "rand_distr",
- "serde",
- "smallvec",
- "spin",
- "thiserror 2.0.21",
- "uuid",
-]
-
-[[package]]
-name = "burn-store"
-version = "0.23.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7e650a673e48dbd77e001f49b3a220a0a5f5e410599ad63a633dea993fd4cf76"
-dependencies = [
- "burn-core",
- "burn-pack",
- "byteorder",
- "bytes",
- "half",
- "hashbrown 0.17.1",
- "memmap2",
- "regex",
- "safetensors",
- "textdistance",
-]
-
-[[package]]
-name = "burn-tensor"
-version = "0.23.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "adf572cf88d2f217877c71ecf47e425eb463651fd50998e8fabc702f665766a1"
-dependencies = [
- "burn-backend",
- "burn-derive",
- "burn-dispatch",
- "burn-einsum",
- "burn-std",
- "colored",
- "derive-new",
- "num-traits",
- "serde",
-]
-
-[[package]]
-name = "burn-vision"
-version = "0.23.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "762565814971f55536ef3caeb251b98415eab6d482bd7edef604eb3ef2d41c25"
-dependencies = [
- "aligned-vec",
- "bon",
- "burn-core",
- "burn-cubecl",
- "burn-std",
- "bytemuck",
- "cubecl",
- "derive-new",
- "image",
- "macerator",
- "ndarray",
- "num-traits",
- "serde",
-]
-
-[[package]]
-name = "burn-wgpu"
-version = "0.23.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e17f18b505bdd47db73af783be745600a575c8937df453f02c16a9c76c010a42"
-dependencies = [
- "burn-backend",
- "burn-cubecl",
- "cubecl",
-]
 
 [[package]]
 name = "bytemuck"
@@ -2971,9 +2384,6 @@ name = "bytes"
 version = "1.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
-dependencies = [
- "portable-atomic",
-]
 
 [[package]]
 name = "c2rust-bitfields"
@@ -3199,25 +2609,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "color_quant"
-version = "1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b"
-
-[[package]]
 name = "colorchoice"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1d07550c9036bf2ae0c684c4297d503f838287c83c53686d05370d0e139ae570"
-
-[[package]]
-name = "colored"
-version = "3.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "faf9468729b8cbcea668e36183cb69d317348c2e08e994829fb56ebfdfbaac34"
-dependencies = [
- "windows-sys 0.61.2",
-]
 
 [[package]]
 name = "combine"
@@ -3579,7 +2974,6 @@ dependencies = [
  "async-channel",
  "bad_econ_timing",
  "bytemuck",
- "bytes",
  "cfg-if",
  "cfg_aliases",
  "derive-new",
@@ -3595,7 +2989,7 @@ dependencies = [
  "log",
  "num-traits",
  "oneshot",
- "parking_lot 0.12.5",
+ "parking_lot",
  "portable-atomic",
  "portable-atomic-util",
  "rand 0.10.3",
@@ -4067,237 +3461,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cubek"
-version = "0.4.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9ee91c6dad52bca7d2d58b7afa5afaeafab6afc3ceaffed1994bd71efa6d787a"
-dependencies = [
- "cubecl",
- "cubek-attention",
- "cubek-attention-backward",
- "cubek-compose",
- "cubek-convolution",
- "cubek-fft",
- "cubek-interpolate",
- "cubek-matmul",
- "cubek-microkernel",
- "cubek-pool",
- "cubek-quant",
- "cubek-random",
- "cubek-reduce",
- "cubek-rms-norm",
- "cubek-std",
- "cubek-swiglu",
-]
-
-[[package]]
-name = "cubek-attention"
-version = "0.4.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bd8e8df9d3be079fe77157fbe20732475f45609eca287eb457669c3af285b0a8"
-dependencies = [
- "bytemuck",
- "cubecl",
- "cubecl-common",
- "cubek-microkernel",
- "cubek-std",
- "half",
- "serde",
-]
-
-[[package]]
-name = "cubek-attention-backward"
-version = "0.4.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5ff63e86938773c0fbe2983e8b031f8edcf893bfe94b2586c89666f726dbc418"
-dependencies = [
- "cubecl",
- "cubek-microkernel",
- "cubek-std",
- "serde",
-]
-
-[[package]]
-name = "cubek-compose"
-version = "0.4.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "015318c0705abab1fcd5eb3e2e3c8696f7cfc7b515d27fc5218533bf3c1955b8"
-dependencies = [
- "cubecl",
- "cubek-microkernel",
- "cubek-std",
- "serde",
-]
-
-[[package]]
-name = "cubek-convolution"
-version = "0.4.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f2f6120658fa8bca7c28412403a9e3181aeecf60227592ab8103466802f96bc2"
-dependencies = [
- "bytemuck",
- "cubecl",
- "cubecl-common",
- "cubecl-ir",
- "cubek-matmul",
- "cubek-microkernel",
- "cubek-std",
- "half",
- "serde",
-]
-
-[[package]]
-name = "cubek-fft"
-version = "0.4.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6659de632b8466f9bc6ce2d52194ce93aa46066c6777aae14926f14ff20eb438"
-dependencies = [
- "cubecl",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "cubek-interpolate"
-version = "0.4.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8085aa1dff7ed77c636a405afefb610533d0eb53dbeec8903f5e46b9b0f4d278"
-dependencies = [
- "cubecl",
- "cubecl-common",
- "cubek-microkernel",
- "cubek-std",
- "half",
- "serde",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "cubek-matmul"
-version = "0.4.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6aab47a74ba5c720fa43c68e22a7c66f2649233e494c0d7bed20538c377a7ccb"
-dependencies = [
- "cubecl",
- "cubecl-common",
- "cubecl-environment",
- "cubek-microkernel",
- "cubek-std",
- "half",
- "serde",
-]
-
-[[package]]
-name = "cubek-microkernel"
-version = "0.4.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "560ede91ecce08773cab6af0d00ac9d1b43398b32171b509bfad622bd49a6c18"
-dependencies = [
- "cubecl",
- "cubek-std",
- "half",
- "serde",
-]
-
-[[package]]
-name = "cubek-pool"
-version = "0.4.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "36edc004f20c353cc61587dd02156bec29488b32c1240ec92b3f812d31232beb"
-dependencies = [
- "cubecl",
- "cubecl-common",
- "cubek-microkernel",
- "cubek-std",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "cubek-quant"
-version = "0.4.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4bc5d06c157d869a069f83408a16c98670f16001312938ceba118e318df55071"
-dependencies = [
- "cubecl",
- "cubecl-common",
- "cubek-std",
- "half",
- "serde",
-]
-
-[[package]]
-name = "cubek-random"
-version = "0.4.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9e3d2c4ea6e3a16229fb0c1feeb9ba9d267aff0e632cf0bdba41d6ecad2f6c77"
-dependencies = [
- "cubecl",
- "cubecl-common",
- "cubecl-environment",
- "cubek-microkernel",
- "cubek-std",
- "half",
- "num-traits",
- "rand 0.10.3",
- "serde",
-]
-
-[[package]]
-name = "cubek-reduce"
-version = "0.4.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "814a1796b0ccad780231e8b2c256b60949a3a7ebeaf158261e9bc75d353a63cc"
-dependencies = [
- "cubecl",
- "cubek-microkernel",
- "cubek-std",
- "half",
- "serde",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "cubek-rms-norm"
-version = "0.4.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8e3e109a1b2dd82137f1bd9289603e6f2f1287b3ddd4e91bc232949a7ea6a21d"
-dependencies = [
- "cubecl",
- "cubek-compose",
- "cubek-matmul",
- "cubek-microkernel",
- "cubek-std",
- "serde",
-]
-
-[[package]]
-name = "cubek-std"
-version = "0.4.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6cf72493c24dd8aa533c0cb68365287f48aa308c985402c656919ad0c5c61aa1"
-dependencies = [
- "cubecl",
- "cubecl-common",
- "cubecl-environment",
- "cubecl-ir",
- "log",
- "serde",
-]
-
-[[package]]
-name = "cubek-swiglu"
-version = "0.4.0-pre.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ee5ef7083f832674c57864c26a3411808945c1bd8109cb4555f4daced62ed255"
-dependencies = [
- "cubecl",
- "cubek-compose",
- "cubek-matmul",
- "cubek-microkernel",
- "cubek-std",
- "serde",
-]
-
-[[package]]
 name = "cudarc"
 version = "0.19.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4341,16 +3504,6 @@ dependencies = [
 
 [[package]]
 name = "darling"
-version = "0.21.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9cdf337090841a411e2a7f3deb9187445851f91b309c0c0a29e05f74a00a48c0"
-dependencies = [
- "darling_core 0.21.3",
- "darling_macro 0.21.3",
-]
-
-[[package]]
-name = "darling"
 version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed17f5901b6630b993ca003def43f2f8ef4014fc13b047b57aad617ff32bc2ec"
@@ -4370,19 +3523,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "strsim",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "darling_core"
-version = "0.21.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1247195ecd7e3c85f83c8d2a366e4210d588e802133e1e355180a9870b517ea4"
-dependencies = [
- "fnv",
- "ident_case",
- "proc-macro2",
- "quote",
  "syn 2.0.119",
 ]
 
@@ -4412,17 +3552,6 @@ dependencies = [
 
 [[package]]
 name = "darling_macro"
-version = "0.21.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d38308df82d1080de0afee5d069fa14b0326a88c14f15c5ccda35b4a6c414c81"
-dependencies = [
- "darling_core 0.21.3",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "darling_macro"
 version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2ac7135c3ef02b2f7833bbeb1be5ba7f966dcde8a87c6b87f65a778d71a02785"
@@ -4437,12 +3566,6 @@ name = "dasp_sample"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c87e182de0887fd5361989c677c4e8f5000cd9491d6d563161a8f3a5519fc7f"
-
-[[package]]
-name = "data-encoding"
-version = "2.11.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
 name = "deranged"
@@ -4594,22 +3717,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
-name = "dyn-stack"
-version = "0.13.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c4713e43e2886ba72b8271aa66c93d722116acf7a75555cce11dcde84388fe8"
-dependencies = [
- "bytemuck",
- "dyn-stack-macros",
-]
-
-[[package]]
-name = "dyn-stack-macros"
-version = "0.1.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e1d926b4d407d372f141f93bb444696142c29d32962ccbd3531117cf3aa0bfa9"
-
-[[package]]
 name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4709,18 +3816,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 
 [[package]]
-name = "enum-as-inner"
-version = "0.6.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a1e6a265c649f3f5979b601d26f1d05ada116434c87741c9493cb56218f76cbc"
-dependencies = [
- "heck",
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "enumflags2"
 version = "0.7.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4736,27 +3831,6 @@ version = "0.7.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "67c78a4d8fdf9953a5c9d458f9efe940fd97a0cab0941c075a813ac594733827"
 dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "enumset"
-version = "1.1.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2e6bd2d7c76d078cd7a460fa169f778c42c026fe16d90e37d7a45d37181bdce5"
-dependencies = [
- "enumset_derive",
-]
-
-[[package]]
-name = "enumset_derive"
-version = "0.15.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f60587c2044cabd91c4d4c73e3912e9f1ea7d76905f31c7eec51869305dae044"
-dependencies = [
- "darling 0.21.3",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -4780,26 +3854,6 @@ checksum = "de671bd27a75a797dc9ae289ba1e77276e75e2026408aab65185384e2d5cd3f6"
 dependencies = [
  "env_filter",
  "log",
-]
-
-[[package]]
-name = "equator"
-version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4711b213838dfee0117e3be6ac926007d7f433d7bbe33595975d4190cb07e6fc"
-dependencies = [
- "equator-macro",
-]
-
-[[package]]
-name = "equator-macro"
-version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "44f23cf4b44bfce11a86ace86f8a73ffdec849c9fd00a386a53d278bd9e81fb3"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -4877,23 +3931,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "exr"
-version = "1.74.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "711fe42c9964295e01ee3fba3f9fe0e1d24b98886950d68efe81b1c76e21adf3"
-dependencies = [
- "bit_field",
- "half",
- "lebe",
- "miniz_oxide 0.8.9",
- "num-complex",
- "pulp",
- "rayon-core",
- "smallvec",
- "zune-inflate",
-]
-
-[[package]]
 name = "fallible-iterator"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4921,12 +3958,6 @@ name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
-
-[[package]]
-name = "fax"
-version = "0.2.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "caf1079563223d5d59d83c85886a56e586cfd5c1a26292e971a0fa266531ac5a"
 
 [[package]]
 name = "fdeflate"
@@ -5114,123 +4145,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "gemm"
-version = "0.19.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa0673db364b12263d103b68337a68fbecc541d6f6b61ba72fe438654709eacb"
-dependencies = [
- "dyn-stack",
- "gemm-c32",
- "gemm-c64",
- "gemm-common",
- "gemm-f16",
- "gemm-f32",
- "gemm-f64",
- "num-complex",
- "num-traits",
- "paste",
- "raw-cpuid",
- "seq-macro",
-]
-
-[[package]]
-name = "gemm-c32"
-version = "0.19.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "086936dbdcb99e37aad81d320f98f670e53c1e55a98bee70573e83f95beb128c"
-dependencies = [
- "dyn-stack",
- "gemm-common",
- "num-complex",
- "num-traits",
- "paste",
- "raw-cpuid",
- "seq-macro",
-]
-
-[[package]]
-name = "gemm-c64"
-version = "0.19.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "20c8aeeeec425959bda4d9827664029ba1501a90a0d1e6228e48bef741db3a3f"
-dependencies = [
- "dyn-stack",
- "gemm-common",
- "num-complex",
- "num-traits",
- "paste",
- "raw-cpuid",
- "seq-macro",
-]
-
-[[package]]
-name = "gemm-common"
-version = "0.19.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "88027625910cc9b1085aaaa1c4bc46bb3a36aad323452b33c25b5e4e7c8e2a3e"
-dependencies = [
- "bytemuck",
- "dyn-stack",
- "half",
- "libm",
- "num-complex",
- "num-traits",
- "once_cell",
- "paste",
- "pulp",
- "raw-cpuid",
- "seq-macro",
- "sysctl",
-]
-
-[[package]]
-name = "gemm-f16"
-version = "0.19.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e3df7a55202e6cd6739d82ae3399c8e0c7e1402859b30e4cb780e61525d9486e"
-dependencies = [
- "dyn-stack",
- "gemm-common",
- "gemm-f32",
- "half",
- "num-complex",
- "num-traits",
- "paste",
- "raw-cpuid",
- "seq-macro",
-]
-
-[[package]]
-name = "gemm-f32"
-version = "0.19.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "02e0b8c9da1fbec6e3e3ab2ce6bc259ef18eb5f6f0d3e4edf54b75f9fd41a81c"
-dependencies = [
- "dyn-stack",
- "gemm-common",
- "num-complex",
- "num-traits",
- "paste",
- "raw-cpuid",
- "seq-macro",
-]
-
-[[package]]
-name = "gemm-f64"
-version = "0.19.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "056131e8f2a521bfab322f804ccd652520c79700d81209e9d9275bbdecaadc6a"
-dependencies = [
- "dyn-stack",
- "gemm-common",
- "num-complex",
- "num-traits",
- "paste",
- "raw-cpuid",
- "seq-macro",
-]
-
-[[package]]
 name = "genawaiter"
 version = "0.99.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5329,16 +4243,6 @@ checksum = "f0d8a4362ccb29cb0b265253fb0a2728f592895ee6854fd9bc13f2ffda266ff1"
 dependencies = [
  "opaque-debug",
  "polyval",
-]
-
-[[package]]
-name = "gif"
-version = "0.14.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ee8cfcc411d9adbbaba82fb72661cc1bcca13e8bba98b364e62b2dba8f960159"
-dependencies = [
- "color_quant",
- "weezl",
 ]
 
 [[package]]
@@ -5796,37 +4700,10 @@ checksum = "85ab80394333c02fe689eaf900ab500fbd0c2213da414687ebf995a65d5a6104"
 dependencies = [
  "bytemuck",
  "byteorder-lite",
- "color_quant",
- "exr",
- "gif",
- "image-webp",
  "moxcms",
  "num-traits",
  "png",
- "qoi",
- "ravif",
- "rayon",
- "rgb",
- "tiff",
- "zune-core",
- "zune-jpeg",
 ]
-
-[[package]]
-name = "image-webp"
-version = "0.2.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "525e9ff3e1a4be2fbea1fdf0e98686a6d98b4d8f937e1bf7402245af1909e8c3"
-dependencies = [
- "byteorder-lite",
- "quick-error",
-]
-
-[[package]]
-name = "imgref"
-version = "1.12.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e44b0a4eaa4c82f441d50a963f2d5f05a787240aeee097597033e72accfd22f"
 
 [[package]]
 name = "indexmap"
@@ -5863,17 +4740,6 @@ checksum = "636d4b0f6a39fd684effe2a73f5310df16a3fa7954c26d36833e98f44d1977a2"
 dependencies = [
  "hashbrown 0.15.5",
  "serde",
-]
-
-[[package]]
-name = "interpolate_name"
-version = "0.2.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c34819042dc3d3971c46c2190835914dfbe0c3c13f61449b2997f4e9722dfa60"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
 ]
 
 [[package]]
@@ -6078,12 +4944,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "830d08ce1d1d941e6b30645f1a0eb5643013d835ce3779a5fc208261dbe10f55"
 
 [[package]]
-name = "lebe"
-version = "0.5.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7a79a3332a6609480d7d0c9eab957bca6b455b91bb84e66d19f5ff66294b85b8"
-
-[[package]]
 name = "lexical"
 version = "7.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6154,16 +5014,6 @@ name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
-
-[[package]]
-name = "libfuzzer-sys"
-version = "0.4.13"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a9fd2f41a1cba099f79a0b6b6c35656cf7c03351a7bae8ff0f28f25270f929d2"
-dependencies = [
- "arbitrary",
- "cc",
-]
 
 [[package]]
 name = "libloading"
@@ -6297,15 +5147,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lock_api"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65d91b22da179613dcf4d6ec8349563f52a363f6849e03b00dd0a185ec4a59af"
-dependencies = [
- "scopeguard",
-]
-
-[[package]]
 name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6357,15 +5198,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "loop9"
-version = "0.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0fae87c125b03c1d2c0150c90365d7d6bcc53fb73a9acaef207d2d065860f062"
-dependencies = [
- "imgref",
-]
-
-[[package]]
 name = "lzma-rs"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6373,33 +5205,6 @@ checksum = "297e814c836ae64db86b36cf2a557ba54368d03f6afcd7d947c266692f71115e"
 dependencies = [
  "byteorder",
  "crc",
-]
-
-[[package]]
-name = "macerator"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ae7d29013a91eb42837b8670f8a1b1b4d2d2377592e337d6671e5b0ea65c2c0"
-dependencies = [
- "bytemuck",
- "cfg_aliases",
- "half",
- "macerator-macros",
- "moddef",
- "num-traits",
- "paste",
-]
-
-[[package]]
-name = "macerator-macros"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a8d927d5d465578f951764c5a6a19856eceeb064a040823b3ed1e5668712da3a"
-dependencies = [
- "darling 0.24.1",
- "proc-macro2",
- "quote",
- "syn 3.0.9",
 ]
 
 [[package]]
@@ -6418,26 +5223,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d1525a2a28c7f4fa0fc98bb91ae755d1e2d1505079e05539e35bc876b5d65ae9"
 dependencies = [
  "regex-automata",
-]
-
-[[package]]
-name = "matrixmultiply"
-version = "0.3.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f607c237553f086e7043417a51df26b2eb899d3caff94e6a67592ff992fedc7"
-dependencies = [
- "autocfg",
- "rawpointer",
-]
-
-[[package]]
-name = "maybe-rayon"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8ea1f30cedd69f0a2954655f7188c6a834246d2bcf1e315e2ac40c4b24dc9519"
-dependencies = [
- "cfg-if",
- "rayon",
 ]
 
 [[package]]
@@ -6532,12 +5317,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "moddef"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4a0b3262dc837d2513fe2ef31ff8461352ef932dcca31ba0c0abe33547cf6b9b"
-
-[[package]]
 name = "moxcms"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6608,21 +5387,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8d5439c4ad607c3c23abf66de8c8bf57ba8adcd1f129e699851a6e43935d339d"
 
 [[package]]
-name = "ndarray"
-version = "0.17.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "520080814a7a6b4a6e9070823bb24b4531daac8c4627e08ba5de8c5ef2f2752d"
-dependencies = [
- "matrixmultiply",
- "num-complex",
- "num-integer",
- "num-traits",
- "portable-atomic",
- "portable-atomic-util",
- "rawpointer",
-]
-
-[[package]]
 name = "ndk"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6653,12 +5417,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "new_debug_unreachable"
-version = "1.0.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
-
-[[package]]
 name = "nix"
 version = "0.31.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6668,15 +5426,6 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
-]
-
-[[package]]
-name = "no_std_io2"
-version = "0.9.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "418abd1b6d34fbf6cae440dc874771b0525a604428704c76e48b29a5e67b8003"
-dependencies = [
- "memchr",
 ]
 
 [[package]]
@@ -6703,12 +5452,6 @@ name = "nonmax"
 version = "0.5.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "610a5acd306ec67f907abe5567859a3c693fb9886eb1f012ab8f2a47bef3db51"
-
-[[package]]
-name = "noop_proc_macro"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0676bb32a98c1a483ce53e500a81ad9c3d5b3f7c920c28c24e9cb0980d0b5bc8"
 
 [[package]]
 name = "ntapi"
@@ -7230,10 +5973,6 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
-dependencies = [
- "critical-section",
- "portable-atomic",
-]
 
 [[package]]
 name = "once_cell_polyfill"
@@ -7340,18 +6079,8 @@ version = "0.12.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93857453250e3077bd71ff98b6a65ea6621a19bb0f559a85248955ac12c45a1a"
 dependencies = [
- "lock_api 0.4.14",
- "parking_lot_core 0.9.12",
-]
-
-[[package]]
-name = "parking_lot"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a9cf937ca4e1d0b7578784559063422fc39ae7c5a00f02471f2614d5486fd226"
-dependencies = [
- "lock_api 0.5.0",
- "parking_lot_core 0.10.0",
+ "lock_api",
+ "parking_lot_core",
 ]
 
 [[package]]
@@ -7363,18 +6092,6 @@ dependencies = [
  "cfg-if",
  "libc",
  "redox_syscall 0.5.18",
- "smallvec",
- "windows-link",
-]
-
-[[package]]
-name = "parking_lot_core"
-version = "0.10.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9cfff060068cc18aa7815010fcaf80c68c7fb9e85fc7f5c0f9bf142c21d19826"
-dependencies = [
- "libc",
- "redox_syscall 0.9.5",
  "smallvec",
  "windows-link",
 ]
@@ -7417,12 +6134,6 @@ name = "paste"
 version = "1.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
-
-[[package]]
-name = "pastey"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "35fb2e5f958ec131621fdd531e9fc186ed768cbe395337403ae56c17a74c68ec"
 
 [[package]]
 name = "pastey"
@@ -7617,7 +6328,6 @@ version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
 dependencies = [
- "critical-section",
  "serde",
 ]
 
@@ -7705,19 +6415,6 @@ name = "profiling"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
-dependencies = [
- "profiling-procmacros",
-]
-
-[[package]]
-name = "profiling-procmacros"
-version = "1.0.18"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4488a4a36b9a4ba6b9334a32a39971f77c1436ec82c38707bce707699cc3bbcb"
-dependencies = [
- "quote",
- "syn 2.0.119",
-]
 
 [[package]]
 name = "prost"
@@ -7743,48 +6440,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "pulp"
-version = "0.22.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "046aa45b989642ec2e4717c8e72d677b13edd831a4d3b6cf37d9a3e54912496a"
-dependencies = [
- "bytemuck",
- "cfg-if",
- "libm",
- "num-complex",
- "paste",
- "pulp-wasm-simd-flag",
- "raw-cpuid",
- "reborrow",
- "version_check",
-]
-
-[[package]]
-name = "pulp-wasm-simd-flag"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1d8f70e07b9c3962945a74e59ca1c511bba65b6419468acc217c457d93f3c740"
-
-[[package]]
 name = "pxfm"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
-
-[[package]]
-name = "qoi"
-version = "0.4.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f6d64c71eb498fe9eae14ce4ec935c555749aef511cca85b5568910d6e48001"
-dependencies = [
- "bytemuck",
-]
-
-[[package]]
-name = "quick-error"
-version = "2.0.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a993555f31e5a609f617c12db6250dedcac1b0a85076912c436e6fc9b2c8e6a3"
 
 [[package]]
 name = "quick-xml"
@@ -7939,65 +6598,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rav1e"
-version = "0.8.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "43b6dd56e85d9483277cde964fd1bdb0428de4fec5ebba7540995639a21cb32b"
-dependencies = [
- "aligned-vec",
- "arbitrary",
- "arg_enum_proc_macro",
- "arrayvec",
- "av-scenechange",
- "av1-grain",
- "bitstream-io",
- "built",
- "cfg-if",
- "interpolate_name",
- "itertools 0.14.0",
- "libc",
- "libfuzzer-sys",
- "log",
- "maybe-rayon",
- "new_debug_unreachable",
- "noop_proc_macro",
- "num-derive",
- "num-traits",
- "paste",
- "profiling",
- "rand 0.9.5",
- "rand_chacha 0.9.0",
- "simd_helpers",
- "thiserror 2.0.21",
- "v_frame",
- "wasm-bindgen",
-]
-
-[[package]]
-name = "ravif"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e52310197d971b0f5be7fe6b57530dcd27beb35c1b013f29d66c1ad73fbbcc45"
-dependencies = [
- "avif-serialize",
- "imgref",
- "loop9",
- "quick-error",
- "rav1e",
- "rayon",
- "rgb",
-]
-
-[[package]]
-name = "raw-cpuid"
-version = "11.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "498cd0dc59d73224351ee52a95fee0f1a617a2eae0e7d9d720cc622c73a54186"
-dependencies = [
- "bitflags 2.13.2",
-]
-
-[[package]]
 name = "raw-window-handle"
 version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8014,12 +6614,6 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-quartz-core 0.3.2",
 ]
-
-[[package]]
-name = "rawpointer"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "60a357793950651c4ed0f3f52338f53b2f809f32d83a07f72909fa13e4c6c1e3"
 
 [[package]]
 name = "rayon"
@@ -8051,12 +6645,6 @@ dependencies = [
  "font-types",
  "once_cell",
 ]
-
-[[package]]
-name = "reborrow"
-version = "0.5.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "03251193000f4bd3b042892be858ee50e8b3719f2b08e5833ac4353724632430"
 
 [[package]]
 name = "recasting"
@@ -8147,12 +6735,6 @@ name = "renderdoc-sys"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
-
-[[package]]
-name = "rgb"
-version = "0.8.53"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "47b34b781b31e5d73e9fbc8689c70551fd1ade9a19e3e28cfec8580a79290cc4"
 
 [[package]]
 name = "roaring"
@@ -8304,19 +6886,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "safetensors"
-version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "79b079b829cb27a1c3c374341345ed2e8b2c0c839034522cee576c140bd7f846"
-dependencies = [
- "hashbrown 0.16.1",
- "libc",
- "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
 name = "same-file"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8370,12 +6939,6 @@ name = "send_wrapper"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cd0b0ec5f1c1ca621c432a25813d8d60c88abe6d3e08a3eb9cf37d97a0fe3d73"
-
-[[package]]
-name = "seq-macro"
-version = "0.3.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1bc711410fbe7399f390ca1c3b60ad0f53f80e95c5eb935e52268a0e2cd49acc"
 
 [[package]]
 name = "serde"
@@ -8535,15 +7098,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "simd_helpers"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "95890f873bec569a0362c235787f3aca6e1e887302ba4840839bcc6459c42da6"
-dependencies = [
- "quote",
-]
-
-[[package]]
 name = "simdutf8"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8644,7 +7198,7 @@ version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0134f9043ed38b087ac4f7d4af44c79e2c9e5094421fe3164f435ce585953b10"
 dependencies = [
- "lock_api 0.4.14",
+ "lock_api",
  "portable-atomic",
 ]
 
@@ -8706,7 +7260,7 @@ version = "0.26.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8fec0f0aef304996cf250b31b5a10dee7980c85da9d759361292b8bca5a18f06"
 dependencies = [
- "strum_macros 0.26.4",
+ "strum_macros",
 ]
 
 [[package]]
@@ -8719,18 +7273,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "rustversion",
- "syn 2.0.119",
-]
-
-[[package]]
-name = "strum_macros"
-version = "0.28.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab85eea0270ee17587ed4156089e10b9e6880ee688791d45a905f5b1ca36f664"
-dependencies = [
- "heck",
- "proc-macro2",
- "quote",
  "syn 2.0.119",
 ]
 
@@ -8811,20 +7353,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sysctl"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01198a2debb237c62b6826ec7081082d951f46dbb64b0e8c7649a452230d1dfc"
-dependencies = [
- "bitflags 2.13.2",
- "byteorder",
- "enum-as-inner",
- "libc",
- "thiserror 1.0.69",
- "walkdir",
-]
-
-[[package]]
 name = "sysinfo"
 version = "0.39.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8880,12 +7408,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "textdistance"
-version = "1.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa672c55ab69f787dbc9126cc387dbe57fdd595f585e4524cf89018fa44ab819"
-
-[[package]]
 name = "thiserror"
 version = "1.0.69"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8932,20 +7454,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
 dependencies = [
  "cfg-if",
-]
-
-[[package]]
-name = "tiff"
-version = "0.11.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b63feaf3343d35b6ca4d50483f94843803b0f51634937cc2ec519fc32232bc52"
-dependencies = [
- "fax",
- "flate2",
- "half",
- "quick-error",
- "weezl",
- "zune-jpeg",
 ]
 
 [[package]]
@@ -9294,8 +7802,8 @@ dependencies = [
  "num-bigint",
  "num-traits",
  "pack1",
- "parking_lot 0.12.5",
- "pastey 0.2.3",
+ "parking_lot",
+ "pastey",
  "polling",
  "rand 0.9.5",
  "rapidhash",
@@ -9311,7 +7819,7 @@ dependencies = [
  "simsimd",
  "smallvec",
  "strum",
- "strum_macros 0.26.4",
+ "strum_macros",
  "tempfile",
  "thiserror 2.0.21",
  "tracing",
@@ -9357,7 +7865,7 @@ dependencies = [
  "memchr",
  "miette",
  "strum",
- "strum_macros 0.26.4",
+ "strum_macros",
  "thiserror 2.0.21",
  "turso_macros",
 ]
@@ -9370,7 +7878,7 @@ checksum = "819a17926d04dbeb5b03f00cdab6ed7351bbb6778d00840364b9af62bca02914"
 dependencies = [
  "bindgen",
  "env_logger",
- "parking_lot 0.12.5",
+ "parking_lot",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
@@ -9422,7 +7930,7 @@ dependencies = [
  "bindgen",
  "env_logger",
  "genawaiter",
- "parking_lot 0.12.5",
+ "parking_lot",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
@@ -9588,17 +8096,6 @@ dependencies = [
  "js-sys",
  "serde_core",
  "sha1_smol",
- "wasm-bindgen",
-]
-
-[[package]]
-name = "v_frame"
-version = "0.3.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "666b7727c8875d6ab5db9533418d7c764233ac9c0cff1d469aec8fa127597be2"
-dependencies = [
- "aligned-vec",
- "num-traits",
  "wasm-bindgen",
 ]
 
@@ -9868,12 +8365,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "weezl"
-version = "0.1.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88"
-
-[[package]]
 name = "wesl"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9929,7 +8420,7 @@ dependencies = [
  "js-sys",
  "log",
  "naga",
- "parking_lot 0.12.5",
+ "parking_lot",
  "portable-atomic",
  "profiling",
  "raw-window-handle",
@@ -9962,7 +8453,7 @@ dependencies = [
  "naga",
  "naga-types",
  "once_cell",
- "parking_lot 0.12.5",
+ "parking_lot",
  "portable-atomic",
  "profiling",
  "raw-window-handle",
@@ -10039,7 +8530,7 @@ dependencies = [
  "objc2-quartz-core 0.3.2",
  "once_cell",
  "ordered-float",
- "parking_lot 0.12.5",
+ "parking_lot",
  "portable-atomic",
  "portable-atomic-util",
  "profiling",
@@ -10632,12 +9123,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "550a2b930b62486a393c52d5c3b84bff264b28aa437ed64694d31e93b1757af7"
 
 [[package]]
-name = "y4m"
-version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7a5a4b21e1a62b67a2970e6831bc091d7b87e119e7f9791aef9702e3bef04448"
-
-[[package]]
 name = "yazi"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10829,30 +9314,6 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
-
-[[package]]
-name = "zune-core"
-version = "0.5.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d56377fd46368984a170bc5aac5567e52ca5da874caa60bea39fcbca78fb658b"
-
-[[package]]
-name = "zune-inflate"
-version = "0.2.54"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "73ab332fe2f6680068f3582b16a24f90ad7096d5d39b974d1c0aff0125116f02"
-dependencies = [
- "simd-adler32",
-]
-
-[[package]]
-name = "zune-jpeg"
-version = "0.5.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "27bc9d5b815bc103f142aa054f561d9187d191692ec7c2d1e2b4737f8dbd7296"
-dependencies = [
- "zune-core",
-]
 
 [[package]]
 name = "zvariant"

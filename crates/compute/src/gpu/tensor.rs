@@ -1,3 +1,5 @@
+use super::buffer::{DType, Shape};
+use crate::GpuBuffer;
 use crate::system::AsBufferArg;
 use crate::system::Members;
 use crate::{
@@ -6,11 +8,9 @@ use crate::{
     system,
     system::{Config, Tiling, dispatch},
 };
-use burn::tensor::{DType, Shape};
-use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 
-pub fn same_buffer(recorded: &CubeTensor, current: &CubeTensor) -> bool {
+pub fn same_buffer(recorded: &GpuBuffer, current: &GpuBuffer) -> bool {
     (
         recorded.handle.memory.descriptor(),
         recorded.handle.service,
@@ -30,16 +30,11 @@ pub fn same_buffer(recorded: &CubeTensor, current: &CubeTensor) -> bool {
     )
 }
 
-pub fn copy(device: &Device, source: &CubeTensor, target: &CubeTensor) {
-    cubecl::std::tensor::copy_into(
-        &device.client,
-        source.clone().binding(),
-        target.clone().binding(),
-        u32::elem_type_native(),
-    );
+pub fn copy(device: &Device, source: &GpuBuffer, target: &GpuBuffer) {
+    copy_contiguous(device, source, target);
 }
 
-pub fn copy_contiguous(device: &Device, source: &CubeTensor, target: &CubeTensor) {
+pub fn copy_contiguous(device: &Device, source: &GpuBuffer, target: &GpuBuffer) {
     let words = source.meta.num_elements();
     dispatch(
         device,
@@ -53,16 +48,15 @@ pub fn copy_contiguous(device: &Device, source: &CubeTensor, target: &CubeTensor
     );
 }
 
-pub fn word_slice(tensor: &CubeTensor, offset: usize, words: usize) -> CubeTensor {
+pub fn word_slice(tensor: &GpuBuffer, offset: usize, words: usize) -> GpuBuffer {
     let length = tensor.meta.num_elements();
     let handle = tensor
         .handle
         .clone()
         .offset_start((offset * size_of::<u32>()) as u64)
         .offset_end(((length - offset - words) * size_of::<u32>()) as u64);
-    CubeTensor::new_contiguous(
+    GpuBuffer::new_contiguous(
         tensor.client.clone(),
-        tensor.device.clone(),
         Shape::new([words]),
         handle,
         DType::U32,

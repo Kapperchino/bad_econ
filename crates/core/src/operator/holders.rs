@@ -7,6 +7,7 @@ use crate::{
     world::TableStore,
 };
 use anyhow::{Context, Result};
+use bad_econ_compute::GpuBuffer;
 use bad_econ_compute::{
     Device,
     gpu::device::WordRange,
@@ -14,7 +15,6 @@ use bad_econ_compute::{
     storage::tiles::Words,
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
-use burn_wgpu::CubeTensor;
 
 const SEAT_WORDS: u32 = 2;
 
@@ -192,7 +192,7 @@ pub struct Holders<'a> {
 }
 
 struct Marked {
-    marks: CubeTensor,
+    marks: GpuBuffer,
     tiles: usize,
     all: usize,
 }

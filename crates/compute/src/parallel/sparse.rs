@@ -1,4 +1,5 @@
 use super::{ScanHierarchy, scan};
+use crate::GpuBuffer;
 use crate::{
     Device,
     storage::{
@@ -9,7 +10,6 @@ use crate::{
     system::{AsBufferArg, Config, Members, Tiling, dispatch, word_count},
 };
 use anyhow::Result;
-use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 use std::hint::black_box;
 
@@ -73,7 +73,7 @@ fn pack_strips(input: Config<StripInput>, members: Members) {
 }
 
 struct PackedStrips {
-    words: CubeTensor,
+    words: GpuBuffer,
     strips: usize,
 }
 
@@ -83,7 +83,7 @@ impl PackedStrips {
     }
 }
 
-fn pack(device: &Device, ticks: &CubeTensor) -> PackedStrips {
+fn pack(device: &Device, ticks: &GpuBuffer) -> PackedStrips {
     let strips = word_count(ticks).div_ceil(STRIP * TICK_WORDS) * TICK_WORDS;
     let places = device.empty(ScanHierarchy::new(0, strips, device.workgroup(), 1).end);
     let packed = device.empty(1 + strips * PACKED_STRIP);
@@ -134,7 +134,7 @@ enum HeldTicks {
 enum Awaited {
     Nothing,
     Strips(PackedStrips),
-    Whole(CubeTensor),
+    Whole(GpuBuffer),
 }
 
 pub fn resident_zeros(count: usize) -> Vec<u64> {
@@ -158,7 +158,7 @@ impl AwaitedTicks {
         }
     }
 
-    pub fn of(device: &Device, ticks: &CubeTensor) -> Self {
+    pub fn of(device: &Device, ticks: &GpuBuffer) -> Self {
         let count = word_count(ticks) / TICK_WORDS;
         Self {
             count,

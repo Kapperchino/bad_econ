@@ -4,6 +4,7 @@ use super::{
     crew::{CREW, Chunk, DIGIT_BITS, RowPass, RowSorter, hand_over, one_crew},
     scan,
 };
+use crate::GpuBuffer;
 use crate::{
     Device,
     gpu::tensor::word_slice,
@@ -11,7 +12,6 @@ use crate::{
     system,
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
-use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 pub use repair::LIMIT as REPAIR_LIMIT;
 use repair::Repair;
@@ -175,8 +175,8 @@ impl GroupedOrder {
 
 #[derive(Clone)]
 pub struct KeyGroups {
-    pub keys: CubeTensor,
-    pub buffer: CubeTensor,
+    pub keys: GpuBuffer,
+    pub buffer: GpuBuffer,
     items: usize,
 }
 
@@ -236,7 +236,7 @@ impl KeyGroups {
             .collect()
     }
 
-    pub fn over(buffer: CubeTensor, items: usize) -> Self {
+    pub fn over(buffer: GpuBuffer, items: usize) -> Self {
         let items = items.max(1);
         Self {
             keys: word_slice(&buffer, 0, items),
@@ -325,8 +325,8 @@ impl KeyGroups {
         &self,
         device: &Device,
         key_bits: u32,
-        previous: &CubeTensor,
-    ) -> CubeTensor {
+        previous: &GpuBuffer,
+    ) -> GpuBuffer {
         assert_eq!(self.route(key_bits), SortRoute::Groups);
         let repair = Repair::prepare(device, self, previous, self.order(key_bits));
         self.sort_digits(device, key_bits, Arranged::AsListed, Some(&repair));

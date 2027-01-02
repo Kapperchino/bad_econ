@@ -10,6 +10,7 @@ use crate::{
     table::{ColumnId, ColumnMarker, ColumnSpan, cell_word},
 };
 use anyhow::{Context, Result};
+use bad_econ_compute::GpuBuffer;
 use bad_econ_compute::{
     gpu::device::WordRange,
     parallel::workgroup::{TickTree, WorkgroupTree},
@@ -20,7 +21,6 @@ use bad_econ_compute::{
     },
     system::{AsBufferArg, Config, Journal, Members, Tiling, dispatch},
 };
-use burn_wgpu::CubeTensor;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -150,7 +150,7 @@ struct ColumnTotals {
     blocks: usize,
     log: Option<Arc<Log>>,
     version: Revisions,
-    words: CubeTensor,
+    words: GpuBuffer,
     start: usize,
     channels: usize,
 }

@@ -1,12 +1,12 @@
 use crate::model::prelude::*;
 use crate::system;
+use bad_econ_compute::GpuBuffer;
 use bad_econ_compute::{
     Device,
     parallel::ScanHierarchy,
     storage::{layout::TICK_WORDS, tiles::Words},
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
-use burn_wgpu::CubeTensor;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum PrefixPass {
@@ -62,11 +62,11 @@ pub fn prefix_words(device: &Device, count: usize) -> usize {
         + TICK_WORDS
 }
 
-pub fn tick_prefix(device: &Device, words: &CubeTensor, count: usize) {
+pub fn tick_prefix(device: &Device, words: &GpuBuffer, count: usize) {
     tick_prefix_at(device, words, 0, count);
 }
 
-pub fn tick_prefix_at(device: &Device, words: &CubeTensor, start: usize, count: usize) {
+pub fn tick_prefix_at(device: &Device, words: &GpuBuffer, start: usize, count: usize) {
     let hierarchy = ScanHierarchy::new(start, count, device.workgroup(), TICK_WORDS);
     let launch = |level: &bad_econ_compute::parallel::ScanLevel, pass| {
         dispatch(device, accumulate_ticks, Tiling::items(level.count), {
@@ -112,7 +112,7 @@ mod tests {
                 let candidate = device.tensor(&data);
                 let reference = device.tensor(&data);
                 for pass in [PrefixPass::Blocks, PrefixPass::Carries] {
-                    let input = |words: &CubeTensor| PrefixInputLaunch {
+                    let input = |words: &GpuBuffer| PrefixInputLaunch {
                         words: words.buffer_arg(),
                         offset: 3,
                         count: count as u32,
