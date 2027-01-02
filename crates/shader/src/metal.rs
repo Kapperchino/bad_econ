@@ -63,6 +63,7 @@ impl Metal {
             lang_version: (3, 0),
             per_entry_point_map: [(name, bindings)].into(),
             fake_missing_bindings: false,
+            zero_initialize_workgroup_memory: false,
             bounds_check_policies: BoundsCheckPolicies {
                 buffer: BoundsCheckPolicy::ReadZeroSkipWrite,
                 ..Default::default()

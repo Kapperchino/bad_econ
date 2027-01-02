@@ -85,6 +85,13 @@ impl Domain {
     }
 
     fn compile(mut self, mut item: ItemFn) -> Result<TokenStream> {
+        let shader = match (&self.group, &self.key, &self.partition) {
+            (None, None, None) => self
+                .entities
+                .first()
+                .and_then(|owner| crate::shader::row(&item, owner)),
+            _ => None,
+        };
         let analysis = super::ir::flow::summary(&item.sig, &item.block, None, &Default::default())?;
         super::optimizer::named(&self.entities, &item.sig, &mut item.block);
         let table = self
@@ -206,7 +213,7 @@ impl Domain {
         let rule = system::expand(
             quote!(over = #source #per #group #filter),
             quote!(#item),
-            system::Source::Device,
+            system::Source::Model(shader),
         )?;
         Ok(quote!(#checks #helpers #rule))
     }

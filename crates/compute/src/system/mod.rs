@@ -393,6 +393,7 @@ impl Cast {
 
 pub trait System: Clone + Debug + Eq + Hash + Send + Sync + 'static {
     const FORM: Form;
+    const ROW_SHADER: Option<shader::RowShader> = None;
     const MEASURE_ROW_WORK: bool = false;
     const RULE_INPUT: Option<fn(&StandIn) -> bool> = None;
     const QUERY_WORK: &'static [QueryWork] = &[];
@@ -408,7 +409,7 @@ pub trait System: Clone + Debug + Eq + Hash + Send + Sync + 'static {
 pub trait Launched: System {
     type Input: LaunchArg<RuntimeArg: 'static>;
 
-    fn shader(_input: &mut Input<Self>, _width: u32) -> Option<shader::Prepared> {
+    fn shader(_input: &mut Input<Self>, _target: shader::Target) -> Option<shader::Prepared> {
         None
     }
 }

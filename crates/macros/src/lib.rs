@@ -113,6 +113,16 @@ pub fn device_system(arguments: TokenStream, item: TokenStream) -> TokenStream {
     ))
 }
 
+#[proc_macro_attribute]
+pub fn device_calculation(_arguments: TokenStream, item: TokenStream) -> TokenStream {
+    expanded(shader::calculation(item.into()))
+}
+
+#[proc_macro_derive(ShaderRecord)]
+pub fn shader_record(item: TokenStream) -> TokenStream {
+    expanded(shader::record(item.into()))
+}
+
 #[proc_macro_derive(ShaderInput, attributes(cube))]
 pub fn shader_input(item: TokenStream) -> TokenStream {
     expanded(shader::input(item.into()))

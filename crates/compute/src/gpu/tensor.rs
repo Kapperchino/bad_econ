@@ -69,7 +69,7 @@ pub fn word_slice(tensor: &CubeTensor, offset: usize, words: usize) -> CubeTenso
     )
 }
 
-#[derive(CubeType, CubeLaunch, crate::system::shader::ShaderInput)]
+#[derive(CubeType, CubeLaunch)]
 struct CopyInput {
     source: Words,
     target: Words,
@@ -77,14 +77,11 @@ struct CopyInput {
 }
 
 #[system(threads)]
-#[shader]
 fn copy_words(input: Config<CopyInput>, members: Members) {
     let mut input = input.value;
-    let source = input.source;
-    let mut target = input.target;
     let index = members.item;
     if index < input.count {
-        target.set(index, source.get(index));
+        input.target.set(index, input.source.get(index));
     }
 }
 

@@ -9,5 +9,5 @@ pub mod system;
 pub mod testing;
 pub mod threads;
 
-pub use bad_econ_macros::device_system as system;
+pub use bad_econ_macros::{device_calculation as calculation, device_system as system};
 pub use gpu::{capabilities, device::Device, memory::MemoryBudget};

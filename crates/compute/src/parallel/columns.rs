@@ -15,7 +15,7 @@ pub struct Columns<'a> {
     pub stride: usize,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ColumnRun {
     pub source: u32,
     pub target: u32,
@@ -32,7 +32,7 @@ pub enum Places<'a> {
     To(&'a CubeTensor),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Placing {
     Padded,
     After,
@@ -48,7 +48,7 @@ pub struct ColumnCopy<'a> {
     pub places: Places<'a>,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(CubeType, CubeLaunch, crate::system::shader::ShaderInput)]
 struct ColumnCopyInput {
     source: Words,
     target: Words,
@@ -65,7 +65,7 @@ struct ColumnCopyInput {
     placing: Placing,
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[derive(CubeType, Clone, Copy, crate::system::shader::ShaderRecord)]
 #[expand(derive(Clone, Copy))]
 struct RowPair {
     source: u32,
@@ -73,7 +73,8 @@ struct RowPair {
     held: bool,
 }
 
-#[cube]
+#[crate::calculation]
+#[shader]
 impl ColumnCopyInput {
     fn pair(&self, item: u32) -> RowPair {
         match comptime!(self.placing) {
@@ -127,6 +128,7 @@ impl ColumnCopyInput {
 }
 
 #[system(threads)]
+#[shader]
 fn copy_columns(input: Config<ColumnCopyInput>, members: Members) {
     let mut input = input.value;
     if members.item < input.rows {
@@ -186,8 +188,10 @@ struct PatchInput {
 fn write_patches(input: Config<PatchInput>, members: Members) {
     let mut input = input.value;
     if members.item < input.count {
-        let patch = input.patches.window(2 * members.item);
-        input.target.set(patch.get(0u32), patch.get(1u32));
+        let patch = 2 * members.item;
+        input
+            .target
+            .set(input.patches.get(patch), input.patches.get(patch + 1));
     }
 }
 

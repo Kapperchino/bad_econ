@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 use burn_wgpu::CubeTensor;
 use cubecl::prelude::*;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RecordLayout {
     pub slots: usize,
     pub words: usize,
@@ -98,7 +98,7 @@ impl Packing<'_> {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(CubeType, CubeLaunch, crate::system::shader::ShaderInput)]
 struct Records {
     dense: Words,
     offsets: Words,
@@ -109,7 +109,8 @@ struct Records {
     layout: RecordLayout,
 }
 
-#[cube]
+#[crate::calculation]
+#[shader]
 impl Records {
     fn index(&self, row: u32, slot: u32) -> u32 {
         (row * comptime!(self.layout.slots as u32) + slot) * comptime!(self.layout.words as u32)
@@ -123,13 +124,14 @@ impl Records {
 }
 
 #[system(threads)]
+#[shader]
 fn measure(input: Config<Records>, members: Members) {
     let mut records = input.value;
     let row = members.item;
     if row < records.rows {
         let mut count = 0u32;
         for slot in 0..comptime!(records.layout.slots as u32) {
-            count += u32::cast_from(records.present(records.index(row, slot)));
+            count += records.present(records.index(row, slot)) as u32;
         }
         records.offsets.set(row + 1, count);
     }
@@ -139,6 +141,7 @@ fn measure(input: Config<Records>, members: Members) {
 }
 
 #[system(threads)]
+#[shader]
 fn pack(input: Config<Records>, members: Members) {
     let mut records = input.value;
     let row = members.item;
@@ -156,5 +159,80 @@ fn pack(input: Config<Records>, members: Members) {
                 next += 1;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{compare_shaders, device};
+
+    #[test]
+    fn naga_record_compaction_matches_cubecl_for_partial_and_empty_rows_on_gpu() -> Result<()> {
+        let device = device(64)?;
+        for layout in [
+            RecordLayout {
+                slots: 3,
+                words: 2,
+                presence: 0,
+            },
+            RecordLayout {
+                slots: 5,
+                words: 4,
+                presence: 2,
+            },
+        ] {
+            let rows = 257;
+            let records = (0..rows * layout.slots)
+                .flat_map(|index| {
+                    (0..layout.words).map(move |field| match field {
+                        field if field == layout.presence => {
+                            u32::from(index % 5 != 0 && (index / layout.slots) % 7 != 0)
+                        }
+                        _ => (index * 37 + field) as u32,
+                    })
+                })
+                .collect::<Vec<_>>();
+            let candidate = layout.prepare(&device, &records, 1)?;
+            let reference = layout.prepare(&device, &records, 1)?;
+            let arguments = |p: &Packing<'_>| RecordsLaunch {
+                dense: p.records.buffer_arg(),
+                offsets: p.offsets.buffer_arg(),
+                columns: p.columns.buffer_arg(),
+                rows: p.rows as u32,
+                stride: p.capacity as u32,
+                layout,
+            };
+            compare_shaders(
+                &device,
+                measure,
+                rows,
+                arguments(&candidate),
+                arguments(&reference),
+            );
+            assert_eq!(candidate.offsets()?, reference.offsets()?);
+            for p in [&candidate, &reference] {
+                device.fill(&p.columns, u32::MAX);
+                scan(&device, &p.offsets, 0, rows + 1);
+            }
+            compare_shaders(
+                &device,
+                pack,
+                rows,
+                arguments(&candidate),
+                arguments(&reference),
+            );
+            let columns = candidate.columns()?;
+            assert_eq!(columns, reference.columns()?);
+            let occupied = records
+                .chunks_exact(layout.words)
+                .filter(|r| r[layout.presence] != 0);
+            for (row, record) in occupied.enumerate() {
+                for (field, value) in record.iter().enumerate() {
+                    assert_eq!(columns[field * candidate.capacity() + row], *value);
+                }
+            }
+        }
+        Ok(())
     }
 }

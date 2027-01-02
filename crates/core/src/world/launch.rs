@@ -1,4 +1,5 @@
 mod derived;
+mod rows;
 use super::incremental::{Action, Subject, Work, record};
 use super::{Recorder, World, audit::ClaimMarks, past::Past, store::Supply};
 use crate::{
@@ -27,7 +28,7 @@ use derived::{Derivation, Refresh};
 use std::{
     collections::{BTreeMap, BTreeSet},
     ops::Range,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 struct PlannedTable {
@@ -40,6 +41,7 @@ struct PlannedTable {
 }
 
 pub(super) struct LaunchPlan {
+    rows: OnceLock<Option<rows::Rows>>,
     sources: Vec<Arc<bad_econ_compute::system::RuleSource>>,
     derivation: Option<Derivation>,
     tables: Vec<PlannedTable>,
@@ -358,6 +360,7 @@ impl World {
             _ => Marking::Cells,
         };
         LaunchPlan {
+            rows: OnceLock::new(),
             sources: casts
                 .iter()
                 .filter_map(|cast| cast.spec.tracing.source().cloned())
@@ -858,13 +861,23 @@ impl World {
             }
             _ => None,
         };
-        self.host_stage(&casts, tiling.writers(), replaced, |standing| {
-            let arguments = own.into_iter().chain(configs).chain(standing);
-            Stage::holding(
-                instances.iter().map(|instance| instance.handle.clone()),
-                arguments,
-            )
-            .launch(&self.device, tiling);
+        self.host_stage(&casts, tiling.writers(), replaced, |plan, standing| {
+            let launch = || {
+                (own.is_empty() && configs.is_empty()).then_some(())?;
+                instances.first()?.shader?;
+                plan.rows
+                    .get_or_init(|| rows::Rows::of(plan, instances))
+                    .as_ref()?
+                    .launch(self, instances, &tiling)
+            };
+            if launch().is_none() {
+                let arguments = own.into_iter().chain(configs).chain(standing);
+                Stage::holding(
+                    instances.iter().map(|instance| instance.handle.clone()),
+                    arguments,
+                )
+                .launch(&self.device, tiling);
+            }
         });
     }
 }
@@ -883,7 +896,7 @@ impl ProgramHost for World {
     }
 
     fn host(&self, casts: &[Cast], writers: Writers, launch: impl FnOnce(Vec<BoundArgument>)) {
-        self.host_stage(casts, writers, None, launch);
+        self.host_stage(casts, writers, None, |_, standing| launch(standing));
     }
 }
 
@@ -893,7 +906,7 @@ impl World {
         casts: &[Cast],
         writers: Writers,
         replaced: Option<IndexId>,
-        launch: impl FnOnce(Vec<BoundArgument>),
+        launch: impl FnOnce(&LaunchPlan, Vec<BoundArgument>),
     ) {
         let recorder = Recorder::on(&self.device);
         if let Some(recorder) = &recorder {
@@ -924,7 +937,7 @@ impl World {
             .chain(self.supplied(casts))
             .chain(witness)
             .collect();
-        self.tracked(casts, || launch(standing));
+        self.tracked(casts, || launch(&plan, standing));
         gifts.into_iter().for_each(|gift| gift.settle(self));
         self.wrote(&plan.written);
         for filter in casts.iter().filter_map(|cast| cast.spec.filter.as_ref()) {
@@ -1019,6 +1032,97 @@ mod tests {
     pub struct Firm {
         wage: u32,
         score: u32,
+    }
+
+    #[crate::model]
+    fn award(firm: &mut Firm) {
+        let previous = firm.score;
+        if firm.wage > 12 {
+            firm.score = firm.wage * 3 + previous;
+        }
+        firm.wage += previous;
+    }
+
+    #[crate::model]
+    fn settle_award(firm: &mut Firm) {
+        firm.wage = firm.wage + firm.score;
+    }
+
+    #[test]
+    fn naga_fuses_row_updates_in_order_on_gpu() -> Result<()> {
+        let count = 131;
+        let mut world = world(1, count)?;
+        let mut market = world.empty::<Firm, FirmMirror>();
+        for row in 0..count {
+            market.set_wage(row, row as u32);
+            market.set_score(row, 7);
+        }
+        world.upload::<Firm>(&market.cells);
+        let systems = [world.instance(award), world.instance(settle_award)];
+        let plan = world.admitted(&systems.each_ref().map(SystemInstance::cast));
+        world.launch(&systems);
+        world.check()?;
+        let firms = world.read::<Firm>()?;
+        for row in 0..count {
+            let wage = row as u32;
+            let score = if wage > 12 { wage * 3 + 7 } else { 7 };
+            assert_eq!(firms.score(row), score);
+            assert_eq!(firms.wage(row), wage + 7 + score);
+        }
+        let compiled = plan
+            .rows
+            .get()
+            .and_then(Option::as_ref)
+            .is_some_and(rows::Rows::compiled);
+        assert_eq!(
+            compiled,
+            world.device.capabilities.backend == bad_econ_compute::capabilities::Backend::Metal
+        );
+        Ok(())
+    }
+
+    #[table]
+    pub struct Account {
+        balance: i32,
+        entries: u32,
+    }
+
+    #[crate::model]
+    fn post_entry(account: &mut Account) {
+        account.entries += 1;
+    }
+
+    #[crate::model]
+    fn count_overdraft(account: &mut Account) {
+        if account.balance < 0 {
+            account.entries += 4;
+        }
+    }
+
+    #[test]
+    fn naga_falls_back_before_writing_a_stage_with_a_signed_input_on_gpu() -> Result<()> {
+        let mut builder = WorldBuilder::default();
+        builder.populate::<Account>(97, |accounts, row| {
+            accounts.set_balance(row, row as i32 - 30);
+            accounts.set_entries(row, 7);
+        });
+        let world = builder.build(device(64)?, 9)?;
+        let systems = [world.instance(post_entry), world.instance(count_overdraft)];
+        let plan = world.admitted(&systems.each_ref().map(SystemInstance::cast));
+        world.launch(&systems);
+        world.check()?;
+        let proposed = plan
+            .rows
+            .get()
+            .and_then(Option::as_ref)
+            .expect("word operations");
+        assert!(!proposed.compiled());
+        let accounts = world.read::<Account>()?;
+        for row in 0..97 {
+            assert_eq!(accounts.balance(row), row as i32 - 30);
+            assert_eq!(accounts.entries(row), if row < 30 { 12 } else { 8 });
+        }
+        Ok(())
     }
 
     #[system(over = Household, per = Good)]

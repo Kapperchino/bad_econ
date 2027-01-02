@@ -1,8 +1,9 @@
+mod rows;
 use super::{FrameArg, FrameContents, Tiling};
 use crate::{Device, memo::Memo};
-pub use bad_econ_macros::ShaderInput;
+pub use bad_econ_macros::{ShaderInput, ShaderRecord};
 use bad_econ_shader::{Access, Metal, Parameter};
-pub use bad_econ_shader::{BinaryOperator, Builder, Config, Operand, Value};
+pub use bad_econ_shader::{BinaryOperator, Builder, Config, Operand, Target, Value};
 use cubecl::{
     ir::{
         AddressType,
@@ -15,11 +16,12 @@ use cubecl_runtime::{
     kernel::{BufferIOAttr, CubeKernel, KernelDefinition, KernelMetadata, PrecompiledSource},
     server::{KernelArguments, MetadataBindingInfo},
 };
+pub use rows::{RowProgram, RowShader};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 
 pub trait ShaderInput: LaunchArg {
-    type Fields: Copy + Ord;
+    type Fields: Clone + Ord;
     fn bind(input: &mut Self::RuntimeArg, frame: &mut FrameContents) -> Option<Self::Fields>;
 }
 
@@ -36,14 +38,26 @@ impl ShaderInput for u32 {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Variant<F> {
     fields: F,
-    width: u32,
+    target: Target,
 }
 
-pub struct Shaders<C: ShaderInput> {
-    cache: Memo<Variant<C::Fields>, Option<Kernel>>,
+pub fn field<C, F: 'static, T: ShaderInput + 'static>(
+    _field: fn(&C) -> &F,
+    input: &mut dyn std::any::Any,
+    frame: &mut FrameContents,
+) -> Option<T::Fields>
+where
+    T::RuntimeArg: 'static,
+{
+    (std::any::TypeId::of::<F>() == std::any::TypeId::of::<T>()).then_some(())?;
+    T::bind(input.downcast_mut()?, frame)
 }
 
-impl<C: ShaderInput> Shaders<C> {
+pub struct Shaders<F> {
+    cache: Memo<Variant<F>, Option<Kernel>>,
+}
+
+impl<F: Clone + Ord> Shaders<F> {
     pub const fn new() -> Self {
         Self { cache: Memo::new() }
     }
@@ -51,18 +65,20 @@ impl<C: ShaderInput> Shaders<C> {
     pub fn prepare(
         &self,
         name: &'static str,
-        width: u32,
-        input: &mut C::RuntimeArg,
-        build: impl FnOnce(&Builder, Config<C::Fields>),
+        target: Target,
+        frame: FrameContents,
+        fields: F,
+        build: impl FnOnce(&Builder, Config<F>),
     ) -> Option<Prepared> {
-        let mut frame = FrameContents::default();
-        let fields = C::bind(input, &mut frame)?;
-        let variant = Variant { fields, width };
+        let variant = Variant {
+            fields: fields.clone(),
+            target,
+        };
         let shader = self.cache.get(variant, || {
-            let code = Builder::new(width, frame.buffers.len(), frame.scalars.words.len());
+            let code = Builder::new(target, frame.buffers.len(), frame.scalars.words.len());
             build(&code, Config { value: fields });
             match code.finish(name) {
-                Ok(metal) => Some(Kernel::new(metal, width)),
+                Ok(metal) => Some(Kernel::new(metal, target.width)),
                 Err(error) => {
                     eprintln!("Naga could not compile {name}, using CubeCL. {error:#}");
                     None
@@ -74,7 +90,7 @@ impl<C: ShaderInput> Shaders<C> {
     }
 }
 
-impl<C: ShaderInput> Default for Shaders<C> {
+impl<F: Clone + Ord> Default for Shaders<F> {
     fn default() -> Self {
         Self::new()
     }
@@ -136,7 +152,7 @@ pub struct Prepared {
 }
 
 impl Prepared {
-    pub(super) fn launch(self, device: &Device, tiling: &Tiling, label: &'static str) {
+    pub(super) fn launch(self, device: &Device, tiling: &Tiling, label: impl FnOnce() -> String) {
         let workload = tiling.workload();
         let count = CubeCount::Static(workload.groups as u32, 1, 1);
         let mut metadata = self
@@ -166,7 +182,7 @@ impl Prepared {
                 args.with_buffer_io(binding, io)
             });
         let arguments = arguments.with_info(MetadataBindingInfo::custom(info));
-        let notice = device.meter.notice(|| label.to_owned());
+        let notice = device.meter.notice(label);
         device.meter.measure(device, notice, workload, || {
             device
                 .client

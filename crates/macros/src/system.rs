@@ -703,13 +703,14 @@ pub(crate) fn partition_row(item: &ItemFn) -> Result<Option<Ident>> {
 pub enum Source {
     Rule,
     Device,
+    Model(Option<TokenStream>),
 }
 
 pub fn expand(arguments: TokenStream, item: TokenStream, source: Source) -> Result<TokenStream> {
     let arguments: SystemArguments = parse2(arguments)?;
     let mut item: ItemFn = parse2(item)?;
     let shader = match crate::syntax::marked(&item.attrs, "shader") {
-        true if matches!(arguments.over, Over::Dispatched) && arguments.lanes.is_none() => {
+        _ if matches!(arguments.over, Over::Dispatched) && arguments.lanes.is_none() => {
             crate::shader::kernel(&item)?
         }
         true => Err(syn::Error::new_spanned(
@@ -735,6 +736,10 @@ pub fn expand(arguments: TokenStream, item: TokenStream, source: Source) -> Resu
         }
         crate::model::calculation::Calculation.visit_block_mut(&mut item.block);
     }
+    let row_shader = match source {
+        Source::Model(shader) => shader,
+        Source::Device | Source::Rule => None,
+    };
     let targets = item
         .attrs
         .iter()
@@ -1055,6 +1060,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream, source: Source) -> Resu
             const MEASURE_ROW_WORK: bool = #measure;
             #inputs
             #work
+            #row_shader
 
             fn spec_under(
                 &self,

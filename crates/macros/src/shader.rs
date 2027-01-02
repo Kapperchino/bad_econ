@@ -1,14 +1,58 @@
+mod infer;
+pub(crate) use infer::row;
+mod lower;
 use crate::{
     columns::{argument, type_name},
     syntax::{comptime, marked, named_fields},
 };
+use lower::Lower;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use syn::{
-    BinOp, Error, Expr, FnArg, Ident, ImplItem, Item, ItemFn, ItemStruct, Lit, Result, ReturnType,
-    parse_quote, parse2,
-    visit_mut::{self, VisitMut},
+    Error, FnArg, ImplItem, Item, ItemFn, ItemStruct, Result, ReturnType, parse_quote, parse2,
 };
+
+pub fn calculation(input: TokenStream) -> Result<TokenStream> {
+    let mut item = parse2(input)?;
+    let shader = methods(&mut item)?;
+    crate::model::calculation::lower(&mut item);
+    Ok(quote!(#[cube(debug_symbols)] #item #shader))
+}
+
+fn record_type(ty: &syn::Type) -> Result<syn::Type> {
+    match ty {
+        syn::Type::Path(path) if path.path.get_ident().is_some() => {
+            let layout = format_ident!("{}Shader", type_name(ty));
+            Ok(parse_quote!(#layout))
+        }
+        _ => Err(Error::new_spanned(ty, "expected a named shader record")),
+    }
+}
+
+pub fn record(input: TokenStream) -> Result<TokenStream> {
+    let item: ItemStruct = parse2(input)?;
+    let layout = format_ident!("{}Shader", item.ident);
+    let visibility = &item.vis;
+    let fields = named_fields(&item, "shader records need named fields")?
+        .iter()
+        .map(|field| {
+            let id = &field.ident;
+            let visibility = &field.vis;
+            let ty = match type_name(&field.ty).as_str() {
+                "u32" | "bool" => quote!(bad_econ_compute::system::shader::Value),
+                _ => Err(Error::new_spanned(
+                    &field.ty,
+                    "shader records hold u32 and bool fields",
+                ))?,
+            };
+            Ok(quote!(#visibility #id: #ty))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(quote! {
+        #[derive(Clone, Copy)]
+        #visibility struct #layout { #(#fields,)* }
+    })
+}
 
 pub fn input(item: TokenStream) -> Result<TokenStream> {
     let item: ItemStruct = parse2(item)?;
@@ -23,7 +67,7 @@ pub fn input(item: TokenStream) -> Result<TokenStream> {
         let ty = &field.ty;
         if comptime(field) {
             declarations.push(quote!(#id: #ty));
-            bindings.push(quote!(#id: input.#id));
+            bindings.push(quote!(#id: input.#id.clone()));
         } else {
             declarations
                 .push(quote!(#id: <#ty as bad_econ_compute::system::shader::ShaderInput>::Fields));
@@ -31,7 +75,7 @@ pub fn input(item: TokenStream) -> Result<TokenStream> {
         }
     }
     Ok(quote! {
-        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
         #visibility struct #layout {
             #(#declarations,)*
         }
@@ -52,33 +96,47 @@ pub fn input(item: TokenStream) -> Result<TokenStream> {
 pub fn kernel(item: &ItemFn) -> Result<TokenStream> {
     let name = &item.sig.ident;
     let args = item.sig.inputs.iter().collect::<Vec<_>>();
-    match args.as_slice() {
+    let explicit = marked(&item.attrs, "shader");
+    let selected = match args.as_slice() {
         [FnArg::Typed(config), FnArg::Typed(members)]
-            if argument(&config.ty, "Config").is_some()
-                && type_name(&members.ty) == "Members"
-                && item.sig.generics.params.is_empty() =>
+            if type_name(&members.ty) == "Members" && item.sig.generics.params.is_empty() =>
         {
-            let ty = argument(&config.ty, "Config").unwrap();
-            let input = &config.pat;
-            let members = &members.pat;
-            let mut block = item.block.clone();
-            Lower.visit_block_mut(&mut block);
-            Ok(quote! {
-                #[allow(unused_mut)]
-                fn shader(
-                    input: &mut bad_econ_compute::system::Input<Self>,
-                    width: u32,
-                ) -> Option<bad_econ_compute::system::shader::Prepared> {
-                    use bad_econ_compute::system::shader::Shaders;
-                    static SHADERS: Shaders<#ty> = Shaders::new();
-                    SHADERS.prepare(stringify!(#name), width, input, |__code, #input| {
-                        let #members = __code.members();
-                        #block
-                    })
-                }
+            argument(&config.ty, "Config").and_then(|ty| {
+                let input = &config.pat;
+                let members = &members.pat;
+                let layout = match explicit {
+                    true => quote! {
+                        type Fields = <#ty as __shader::ShaderInput>::Fields;
+                        let fields = <#ty as __shader::ShaderInput>::bind(input, &mut frame)?;
+                    },
+                    false => infer::layout(item, ty, input, members)?,
+                };
+                let mut block = item.block.clone();
+                Lower::block(&mut block);
+                Some(quote! {
+                    #[allow(unused_mut)]
+                    fn shader(
+                        input: &mut bad_econ_compute::system::Input<Self>,
+                        target: bad_econ_compute::system::shader::Target,
+                    ) -> Option<bad_econ_compute::system::shader::Prepared> {
+                        use bad_econ_compute::system::shader as __shader;
+                        let mut frame = bad_econ_compute::system::FrameContents::default();
+                        #layout
+                        static SHADERS: __shader::Shaders<Fields> = __shader::Shaders::new();
+                        SHADERS.prepare(stringify!(#name), target, frame, fields, |__code, #input| {
+                            let #members = __code.members();
+                            #block
+                        })
+                    }
+                })
             })
         }
-        _ => Err(Error::new_spanned(
+        _ => None,
+    };
+    match (selected, explicit) {
+        (Some(code), _) => Ok(code),
+        (None, false) => Ok(TokenStream::new()),
+        (None, true) => Err(Error::new_spanned(
             &item.sig,
             "a shader needs a concrete Config followed by Members",
         )),
@@ -117,10 +175,17 @@ fn lower_method(method: &mut syn::ImplItemFn) -> Result<()> {
     for arg in &mut signature.inputs {
         match arg {
             FnArg::Receiver(_) => {}
+            FnArg::Typed(typed)
+                if marked(&typed.attrs, "comptime") || marked(&typed.attrs, "fixed") =>
+            {
+                typed.attrs.retain(|attr| {
+                    !attr.path().is_ident("comptime") && !attr.path().is_ident("fixed")
+                });
+            }
             FnArg::Typed(typed) if type_name(&typed.ty) == "u32" => {
                 *typed.ty = parse_quote!(impl bad_econ_compute::system::shader::Operand);
             }
-            _ => Err(Error::new_spanned(arg, "shader helper parameters are u32"))?,
+            FnArg::Typed(typed) => *typed.ty = record_type(&typed.ty)?,
         }
     }
     signature.inputs.insert(
@@ -132,101 +197,8 @@ fn lower_method(method: &mut syn::ImplItemFn) -> Result<()> {
         ReturnType::Type(_, ty) if matches!(type_name(ty).as_str(), "u32" | "bool") => {
             **ty = parse_quote!(bad_econ_compute::system::shader::Value);
         }
-        result => Err(Error::new_spanned(
-            result,
-            "shader helpers return a word or condition",
-        ))?,
+        ReturnType::Type(_, ty) => **ty = record_type(ty)?,
     }
-    Lower.visit_block_mut(&mut method.block);
+    Lower::block(&mut method.block);
     Ok(())
-}
-
-struct Lower;
-
-impl Lower {
-    fn operator(op: &BinOp) -> Result<Ident> {
-        let name = match op {
-            BinOp::Add(_) => "Add",
-            BinOp::Sub(_) => "Subtract",
-            BinOp::Mul(_) => "Multiply",
-            BinOp::Div(_) => "Divide",
-            BinOp::Rem(_) => "Modulo",
-            BinOp::And(_) => "LogicalAnd",
-            BinOp::Or(_) => "LogicalOr",
-            BinOp::BitXor(_) => "ExclusiveOr",
-            BinOp::BitAnd(_) => "And",
-            BinOp::BitOr(_) => "InclusiveOr",
-            BinOp::Shl(_) => "ShiftLeft",
-            BinOp::Shr(_) => "ShiftRight",
-            BinOp::Eq(_) => "Equal",
-            BinOp::Lt(_) => "Less",
-            BinOp::Le(_) => "LessEqual",
-            BinOp::Ne(_) => "NotEqual",
-            BinOp::Ge(_) => "GreaterEqual",
-            BinOp::Gt(_) => "Greater",
-            _ => Err(Error::new_spanned(
-                op,
-                "shader assignments need an explicit store",
-            ))?,
-        };
-        Ok(format_ident!("{name}"))
-    }
-}
-
-impl VisitMut for Lower {
-    fn visit_expr_mut(&mut self, expr: &mut Expr) {
-        match expr {
-            Expr::Const(value) => {
-                if let [syn::Stmt::Expr(fixed, None)] = value.block.stmts.as_slice() {
-                    *expr = fixed.clone();
-                }
-            }
-            Expr::Macro(value) if value.mac.path.is_ident("comptime") => {
-                let tokens = &value.mac.tokens;
-                *expr = parse_quote!(#tokens);
-            }
-            _ => {
-                visit_mut::visit_expr_mut(self, expr);
-                match expr {
-                    Expr::Paren(inner) => *expr = *inner.expr.clone(),
-                    Expr::Binary(binary) => {
-                        let left = &binary.left;
-                        let right = &binary.right;
-                        *expr = match Self::operator(&binary.op) {
-                            Ok(op) => {
-                                parse_quote!(__code.binary(bad_econ_compute::system::shader::BinaryOperator::#op, #left, #right))
-                            }
-                            Err(error) => Expr::Verbatim(error.into_compile_error()),
-                        };
-                    }
-                    Expr::If(branch) => {
-                        let test = &branch.cond;
-                        let yes = &branch.then_branch;
-                        let no = branch.else_branch.as_ref().map(|(_, value)| quote!(#value));
-                        *expr = parse_quote!({ __code.branch(#test, || #yes, || { #no }); });
-                    }
-                    Expr::MethodCall(call) => call.args.insert(0, parse_quote!(__code)),
-                    Expr::Call(call) => {
-                        if let Expr::Path(path) = call.func.as_ref()
-                            && let Some(name) = path.path.get_ident()
-                        {
-                            let args = &call.args;
-                            *expr = parse_quote!(__code.#name(#args));
-                        }
-                    }
-                    Expr::Cast(cast) if type_name(&cast.ty) == "u32" => {
-                        let value = &cast.expr;
-                        *expr = parse_quote!(__code.flag(#value));
-                    }
-                    Expr::Lit(value) if matches!(&value.lit, Lit::Bool(_)) => {
-                        *expr = match &value.lit {
-                            Lit::Bool(value) if value.value => parse_quote!(__code.truth()),
-                            _ => parse_quote!(__code.falsity()),
-                        };
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
 }

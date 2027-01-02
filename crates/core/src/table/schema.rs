@@ -96,6 +96,7 @@ pub struct Share {
 
 #[derive(Clone, Debug)]
 pub struct ColumnSchema {
+    pub value_type: std::any::TypeId,
     pub id: ColumnId,
     pub words: u32,
     pub width: Width,
@@ -131,6 +132,7 @@ impl ColumnSchema {
     pub fn new<C: Column>(id: ColumnId, extents: [KeyCount; 2], link: Option<LinkSchema>) -> Self {
         Self {
             id,
+            value_type: std::any::TypeId::of::<C>(),
             words: C::WORDS as u32,
             width: Width::Whole,
             extents,

@@ -19,7 +19,7 @@ const PACKED_MIN_TICKS: usize = 16_384;
 const STRIPS_PER_EXPECTED: usize = 8;
 const PAGE_TICKS: usize = 512;
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(CubeType, CubeLaunch, crate::system::shader::ShaderInput)]
 struct StripInput {
     ticks: Words,
     places: Words,
@@ -27,7 +27,8 @@ struct StripInput {
     strips: u32,
 }
 
-#[cube]
+#[crate::calculation]
+#[shader]
 impl StripInput {
     fn word(&self, strip: u32, at: u32) -> u32 {
         let ticks = strip / comptime!(TICK_WORDS as u32) * comptime!(STRIP as u32) + at;
@@ -37,6 +38,7 @@ impl StripInput {
 }
 
 #[system(threads)]
+#[shader]
 fn find_strips(input: Config<StripInput>, members: Members) {
     let mut input = input.value;
     let strip = members.item;
@@ -45,11 +47,12 @@ fn find_strips(input: Config<StripInput>, members: Members) {
         for at in 0..comptime!(STRIP as u32) {
             held |= input.word(strip, at);
         }
-        input.places.set(strip, u32::cast_from(held != 0));
+        input.places.set(strip, (held != 0) as u32);
     }
 }
 
 #[system(threads)]
+#[shader]
 fn pack_strips(input: Config<StripInput>, members: Members) {
     let mut input = input.value;
     let strip = members.item;

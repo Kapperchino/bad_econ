@@ -6,7 +6,7 @@ use crate::{
 };
 use cubecl::prelude::*;
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(CubeType, CubeLaunch, crate::system::shader::ShaderInput)]
 pub(super) struct BlockScanInput {
     pub buffer: Words,
     pub offset: u32,
@@ -16,16 +16,14 @@ pub(super) struct BlockScanInput {
 }
 
 #[system(threads)]
+#[shader]
 pub(super) fn accumulate_blocks(input: Config<BlockScanInput>, members: Members) {
     let mut input = input.value;
     let mut words = input.buffer;
     let place = input.offset + members.item;
     let block = members.group;
     let present = members.item < input.count;
-    let mut value = 0u32;
-    if present {
-        value = words.get(place);
-    }
+    let value = if present { words.get(place) } else { 0u32 };
     let prefix = scan_prefix(value, comptime!(input.mode), &members);
     if present {
         words.set(place, prefix.inclusive);
@@ -35,7 +33,7 @@ pub(super) fn accumulate_blocks(input: Config<BlockScanInput>, members: Members)
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(CubeType, CubeLaunch, crate::system::shader::ShaderInput)]
 pub(super) struct FlatScanInput {
     pub buffer: Words,
     pub offset: u32,
@@ -46,6 +44,7 @@ pub(super) struct FlatScanInput {
 }
 
 #[system(threads)]
+#[shader]
 pub(super) fn scan_flat(input: Config<FlatScanInput>, members: Members) {
     let input = input.value;
     let mut words = input.buffer;
@@ -92,11 +91,100 @@ pub(super) struct BlockOffsetInput {
 #[system(threads)]
 pub(super) fn carry_block_totals(input: Config<BlockOffsetInput>, members: Members) {
     let mut input = input.value;
-    let mut words = input.buffer;
     let place = input.offset + members.item;
     let block = members.group;
     if members.item < input.count && block > 0 {
-        let preceding = words.get(input.offset + input.count + block - 1);
-        words.set(place, words.get(place) + preceding);
+        let preceding = input.buffer.get(input.offset + input.count + block - 1);
+        input.buffer.set(place, input.buffer.get(place) + preceding);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        system::AsBufferArg,
+        testing::{compare_shaders, device},
+    };
+    use anyhow::Result;
+    use burn_wgpu::CubeTensor;
+
+    #[test]
+    fn naga_word_scans_match_cubecl_in_both_modes_on_gpu() -> Result<()> {
+        for width in [32u32, 64, 128, 256] {
+            let device = device(width)?;
+            let count = width * 3 - 9;
+            let offset = 5u32;
+            let values = (0..offset + count + 12)
+                .map(|index| u32::MAX.wrapping_sub(index * 37))
+                .collect::<Vec<_>>();
+            for mode in [ScanMode::Shared, ScanMode::new(&device)] {
+                let candidate = device.tensor(&values);
+                let reference = device.tensor(&values);
+                let blocks = |tensor: &CubeTensor| BlockScanInputLaunch {
+                    buffer: tensor.buffer_arg(),
+                    offset,
+                    count,
+                    mode,
+                };
+                compare_shaders(
+                    &device,
+                    accumulate_blocks,
+                    count as usize,
+                    blocks(&candidate),
+                    blocks(&reference),
+                );
+                assert_eq!(device.read(&candidate)?, device.read(&reference)?);
+                let offsets = |tensor: &CubeTensor| BlockOffsetInputLaunch {
+                    buffer: tensor.buffer_arg(),
+                    offset,
+                    count,
+                };
+                compare_shaders(
+                    &device,
+                    carry_block_totals,
+                    count as usize,
+                    offsets(&candidate),
+                    offsets(&reference),
+                );
+                assert_eq!(device.read(&candidate)?, device.read(&reference)?);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn naga_flat_scans_keep_loop_state_across_levels_on_gpu() -> Result<()> {
+        let device = device(256)?;
+        for span in [32u32, 64, 128, 256] {
+            for count in [1u32, 257, 4097, 16384] {
+                let offset = 7;
+                let values = (0..offset + 2 * count + 9)
+                    .map(|i| i.wrapping_mul(2_654_435_761))
+                    .collect::<Vec<_>>();
+                let candidate = device.tensor(&values);
+                let reference = device.tensor(&values);
+                let args = |tensor: &CubeTensor| FlatScanInputLaunch {
+                    buffer: tensor.buffer_arg(),
+                    offset,
+                    count,
+                    span,
+                    mode: ScanMode::new(&device),
+                };
+                compare_shaders(&device, scan_flat, 256, args(&candidate), args(&reference));
+                let result = device.read(&candidate)?;
+                assert_eq!(
+                    result,
+                    device.read(&reference)?,
+                    "count {count} span {span}"
+                );
+                let mut running = 0u32;
+                for index in offset as usize..(offset + count) as usize {
+                    running = running.wrapping_add(values[index]);
+                    assert_eq!(result[index], running);
+                }
+            }
+        }
+        Ok(())
     }
 }

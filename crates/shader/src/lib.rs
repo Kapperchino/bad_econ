@@ -1,7 +1,10 @@
+mod flow;
 mod metal;
+pub use flow::{Flow, Local};
 mod scan;
+mod subgroup;
 use scan::Array;
-pub use scan::{Members, Prefix, Ticks};
+pub use scan::{Members, Prefix, Scan, Ticks, WordPrefix};
 
 pub use metal::{Access, Metal};
 pub use naga::BinaryOperator;
@@ -83,12 +86,18 @@ pub struct Config<T> {
     pub value: T,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Target {
+    pub width: u32,
+    pub subgroup: Option<u32>,
+}
+
 pub struct Builder {
     module: RefCell<Module>,
     function: RefCell<Function>,
     buffers: Vec<Value>,
     parameters: Option<Value>,
-    width: u32,
+    target: Target,
 }
 
 fn ty(module: &mut Module, inner: TypeInner) -> Handle<Type> {
@@ -96,7 +105,7 @@ fn ty(module: &mut Module, inner: TypeInner) -> Handle<Type> {
 }
 
 impl Builder {
-    pub fn new(width: u32, buffers: usize, words: usize) -> Self {
+    pub fn new(target: Target, buffers: usize, words: usize) -> Self {
         let mut module = Module::default();
         let mut function = Function::default();
         let base = ty(&mut module, TypeInner::Scalar(Scalar::U32));
@@ -164,7 +173,7 @@ impl Builder {
             function: RefCell::new(function),
             buffers: storage,
             parameters,
-            width,
+            target,
         }
     }
 
@@ -177,7 +186,7 @@ impl Builder {
             item: coordinate(0),
             unit: coordinate(1),
             group: coordinate(2),
-            width: self.width,
+            width: self.target.width,
         }
     }
 
@@ -201,6 +210,27 @@ impl Builder {
         let outer = std::mem::take(&mut self.function.borrow_mut().body);
         build();
         std::mem::replace(&mut self.function.borrow_mut().body, outer)
+    }
+
+    pub fn flow(&self) -> Flow<'_> {
+        Flow(self)
+    }
+
+    pub fn scan_prefix(
+        &self,
+        value: impl Operand,
+        mode: impl Into<Scan>,
+        members: &Members,
+    ) -> WordPrefix {
+        members.word_prefix(self, value.value(self), mode.into())
+    }
+
+    pub fn sync_storage(&self) {
+        self.statement(Statement::ControlBarrier(naga::Barrier::STORAGE));
+    }
+
+    pub fn sync_cube(&self) {
+        self.statement(Statement::ControlBarrier(naga::Barrier::WORK_GROUP));
     }
 
     pub fn branch(&self, test: Value, yes: impl FnOnce(), no: impl FnOnce()) {
@@ -231,6 +261,24 @@ impl Builder {
         })
     }
 
+    pub fn max(&self, a: impl Operand, b: impl Operand) -> Value {
+        self.expression(Expression::Math {
+            fun: MathFunction::Max,
+            arg: a.value(self).0,
+            arg1: Some(b.value(self).0),
+            arg2: None,
+            arg3: None,
+        })
+    }
+
+    pub fn select(&self, condition: Value, yes: impl Operand, no: impl Operand) -> Value {
+        self.expression(Expression::Select {
+            condition: condition.0,
+            accept: yes.value(self).0,
+            reject: no.value(self).0,
+        })
+    }
+
     pub fn truth(&self) -> Value {
         self.expression(Expression::Literal(Literal::Bool(true)))
     }
@@ -240,11 +288,7 @@ impl Builder {
     }
 
     pub fn flag(&self, condition: Value) -> Value {
-        self.expression(Expression::Select {
-            condition: condition.0,
-            accept: 1u32.value(self).0,
-            reject: 0u32.value(self).0,
-        })
+        self.select(condition, 1, 0)
     }
 
     pub fn ceildiv(&self, a: impl Operand, b: impl Operand) -> Value {
@@ -268,7 +312,7 @@ impl Builder {
             name: name.to_owned(),
             stage: ShaderStage::Compute,
             early_depth_test: None,
-            workgroup_size: [self.width, 1, 1],
+            workgroup_size: [self.target.width, 1, 1],
             workgroup_size_overrides: None,
             function,
             mesh_info: None,

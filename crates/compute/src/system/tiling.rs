@@ -350,7 +350,15 @@ impl Tiling {
         }
     }
 
-    pub(super) fn shader_width(&self, device: &Device) -> Option<u32> {
+    pub(super) fn shader_target(&self, device: &Device) -> Option<bad_econ_shader::Target> {
+        use crate::capabilities::{PlaneOps, PlaneWidth};
+        let subgroup = match (
+            device.capabilities.plane_ops,
+            crate::parallel::scan_planes(device.capabilities.planes),
+        ) {
+            (PlaneOps::Supported, PlaneWidth::Fixed(width)) => Some(width),
+            _ => None,
+        };
         match (
             &self.dispatch,
             self.shape.launch,
@@ -362,7 +370,10 @@ impl Tiling {
                     && self.shape.width <= crate::gpu::device::MAX_WORKGROUP_SIZE
                     && self.groups() <= u16::MAX as usize =>
             {
-                Some(self.shape.width)
+                Some(bad_econ_shader::Target {
+                    width: self.shape.width,
+                    subgroup,
+                })
             }
             _ => None,
         }

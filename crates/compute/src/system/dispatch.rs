@@ -50,11 +50,11 @@ pub(crate) fn launch<S: Launched>(
     let lanes = spec.lanes;
     let tiling = tiling.fitted(device, lanes);
     let shader = tiling
-        .shader_width(device)
-        .and_then(|width| S::shader(&mut input, width));
+        .shader_target(device)
+        .and_then(|target| S::shader(&mut input, target));
     match shader {
         Some(shader) => {
-            shader.launch(device, &tiling, spec.name);
+            shader.launch(device, &tiling, || spec.name.to_owned());
             Compiler::Naga
         }
         None => {
@@ -81,6 +81,55 @@ mod tests {
         testing::device,
     };
     use anyhow::Result;
+
+    #[derive(CubeType, CubeLaunch)]
+    struct Backwards {
+        data: Words,
+    }
+
+    #[crate::calculation]
+    impl Backwards {
+        fn get(&self, index: u32) -> u32 {
+            self.data.get(3u32 - index)
+        }
+    }
+
+    #[derive(CubeType, CubeLaunch)]
+    struct Reverse {
+        source: Backwards,
+        output: Words,
+        length: u32,
+    }
+
+    #[system(threads)]
+    fn reverse(input: Config<Reverse>, members: Members) {
+        let mut input = input.value;
+        if members.item < input.length {
+            input
+                .output
+                .set(members.item, input.source.get(members.item));
+        }
+    }
+
+    #[test]
+    fn naga_inference_checks_the_buffer_type_before_lowering_get_on_gpu() -> Result<()> {
+        let device = device(64)?;
+        let data = device.tensor(&[1, 2, 3, 4]);
+        let output = device.tensor(&[0; 4]);
+        let args = ReverseLaunch {
+            source: BackwardsLaunch {
+                data: data.buffer_arg(),
+            },
+            output: output.buffer_arg(),
+            length: 4,
+        };
+        assert_eq!(
+            launch(&device, reverse, Tiling::items(4), args),
+            Compiler::CubeCl
+        );
+        assert_eq!(device.read(&output)?, [4, 3, 2, 1]);
+        Ok(())
+    }
 
     #[derive(CubeType, CubeLaunch)]
     struct VisitInput {

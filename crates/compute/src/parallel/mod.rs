@@ -222,10 +222,19 @@ mod tests {
     }
 }
 
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ScanMode {
     Shared,
     Plane,
+}
+
+impl From<ScanMode> for bad_econ_shader::Scan {
+    fn from(mode: ScanMode) -> Self {
+        match mode {
+            ScanMode::Shared => Self::Shared,
+            ScanMode::Plane => Self::Subgroup,
+        }
+    }
 }
 
 impl ScanMode {
@@ -237,7 +246,7 @@ impl ScanMode {
     }
 }
 
-fn scan_planes(planes: PlaneSizes) -> PlaneWidth {
+pub(crate) fn scan_planes(planes: PlaneSizes) -> PlaneWidth {
     match (
         cfg!(all(target_os = "macos", target_arch = "x86_64")),
         planes.min,

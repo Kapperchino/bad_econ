@@ -98,35 +98,39 @@ mod tests {
 
     #[test]
     fn naga_scans_match_cubecl_across_workgroups_and_overflow_on_gpu() -> Result<()> {
-        use bad_econ_compute::testing::compare_shaders;
+        use bad_econ_compute::{capabilities::PlaneOps, testing::compare_shaders};
         for width in [32, 64, 128, 256] {
-            let device = device(width)?;
-            let count = width as usize * 2 + 1;
-            let mut data = vec![99; 3];
-            data.extend((0..count).flat_map(|i| [u32::MAX - i as u32, u32::MAX - i as u32]));
-            let totals = data.len();
-            data.extend([7; 9]);
-            let candidate = device.tensor(&data);
-            let reference = device.tensor(&data);
-            for pass in [PrefixPass::Blocks, PrefixPass::Carries] {
-                let input = |words: &CubeTensor| PrefixInputLaunch {
-                    words: words.buffer_arg(),
-                    offset: 3,
-                    count: count as u32,
-                    totals: totals as u32,
-                    pass,
-                };
-                compare_shaders(
-                    &device,
-                    accumulate_ticks,
-                    count,
-                    input(&candidate),
-                    input(&reference),
-                );
-                let actual = device.read(&candidate)?;
-                assert_eq!(actual, device.read(&reference)?, "width {width}, {pass:?}");
-                assert_eq!(&actual[..3], &[99; 3]);
-                assert_eq!(&actual[totals + 6..], &[7; 3]);
+            let native = device(width)?;
+            let mut shared = native.clone();
+            shared.capabilities.plane_ops = PlaneOps::Unsupported;
+            for device in [native, shared] {
+                let count = width as usize * 2 + 1;
+                let mut data = vec![99; 3];
+                data.extend((0..count).flat_map(|i| [u32::MAX - i as u32, u32::MAX - i as u32]));
+                let totals = data.len();
+                data.extend([7; 9]);
+                let candidate = device.tensor(&data);
+                let reference = device.tensor(&data);
+                for pass in [PrefixPass::Blocks, PrefixPass::Carries] {
+                    let input = |words: &CubeTensor| PrefixInputLaunch {
+                        words: words.buffer_arg(),
+                        offset: 3,
+                        count: count as u32,
+                        totals: totals as u32,
+                        pass,
+                    };
+                    compare_shaders(
+                        &device,
+                        accumulate_ticks,
+                        count,
+                        input(&candidate),
+                        input(&reference),
+                    );
+                    let actual = device.read(&candidate)?;
+                    assert_eq!(actual, device.read(&reference)?, "width {width}, {pass:?}");
+                    assert_eq!(&actual[..3], &[99; 3]);
+                    assert_eq!(&actual[totals + 6..], &[7; 3]);
+                }
             }
         }
         Ok(())
