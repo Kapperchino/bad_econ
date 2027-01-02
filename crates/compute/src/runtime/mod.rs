@@ -115,6 +115,20 @@ impl std::fmt::Debug for Handle {
 }
 static NEXT: AtomicU64 = AtomicU64::new(1);
 impl Handle {
+    fn new(storage: Storage, bytes: u64, total: Arc<AtomicU64>) -> Self {
+        total.fetch_add(bytes, Ordering::Relaxed);
+        Handle {
+            allocation: Arc::new(Allocation {
+                storage,
+                total,
+                bytes,
+            }),
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            size: bytes,
+            offset_start: None,
+            offset_end: None,
+        }
+    }
     pub fn size(&self) -> u64 {
         self.size
     }
@@ -240,18 +254,7 @@ impl Client {
             Api::Metal(api) => Storage::Metal(api.empty(bytes)),
         };
         let total = self.0.total.clone();
-        total.fetch_add(bytes, Ordering::Relaxed);
-        Handle {
-            allocation: Arc::new(Allocation {
-                storage,
-                total,
-                bytes,
-            }),
-            id: NEXT.fetch_add(1, Ordering::Relaxed),
-            size: bytes,
-            offset_start: None,
-            offset_end: None,
-        }
+        Handle::new(storage, bytes, total)
     }
     pub fn write(&self, h: &Handle, bytes: &[u8]) {
         assert!(bytes.len() as u64 <= h.size_in_used());
@@ -264,9 +267,19 @@ impl Client {
         }
     }
     pub fn create_from_slice(&self, bytes: &[u8]) -> Handle {
-        let h = self.empty(bytes.len());
-        self.write(&h, bytes);
-        h
+        match &self.0.api {
+            Api::Portable(_) => {
+                let h = self.empty(bytes.len());
+                self.write(&h, bytes);
+                h
+            }
+            #[cfg(target_os = "macos")]
+            Api::Metal(api) => Handle::new(
+                Storage::Metal(api.initialized(bytes)),
+                bytes.len().max(4) as u64,
+                self.0.total.clone(),
+            ),
+        }
     }
     fn status(&self) -> Result<()> {
         match self.0.error.lock().unwrap().take() {
@@ -283,24 +296,46 @@ impl Client {
         }
     }
     pub fn read_one(&self, h: Handle) -> Result<Vec<u8>> {
-        self.request(h)?.wait()
+        self.status()?;
+        match &self.0.api {
+            Api::Portable(api) => api.request(&h)?.wait(),
+            #[cfg(target_os = "macos")]
+            Api::Metal(api) => api.read_one(&h),
+        }
     }
     pub fn read(&self, handles: Vec<Handle>) -> Result<Vec<Vec<u8>>> {
-        let requests = handles
-            .into_iter()
-            .map(|h| self.request(h))
-            .collect::<Result<Vec<_>>>()?;
-        requests.into_iter().map(Readback::wait).collect()
+        self.status()?;
+        match &self.0.api {
+            Api::Portable(api) => {
+                let requests = handles
+                    .iter()
+                    .map(|h| api.request(h))
+                    .collect::<Result<Vec<_>>>()?;
+                requests.into_iter().map(portable::Download::wait).collect()
+            }
+            #[cfg(target_os = "macos")]
+            Api::Metal(api) => api.read(&handles),
+        }
     }
     pub fn memory_report(&self, _: MemoryScope) -> MemoryUsage {
         let bytes = self.0.total.load(Ordering::Relaxed);
+        let staging = match &self.0.api {
+            Api::Portable(_) => MemoryUsage::default(),
+            #[cfg(target_os = "macos")]
+            Api::Metal(api) => api.staging_usage(),
+        };
         MemoryUsage {
-            reserved_bytes: bytes,
-            in_use_bytes: bytes,
+            reserved_bytes: bytes + staging.reserved_bytes,
+            in_use_bytes: bytes + staging.in_use_bytes,
         }
     }
     pub fn memory_cleanup(&self) -> Result<()> {
-        self.sync()
+        self.sync()?;
+        #[cfg(target_os = "macos")]
+        if let Api::Metal(api) = &self.0.api {
+            api.clear_staging();
+        }
+        Ok(())
     }
     pub fn flush(&self) -> Result<()> {
         match &self.0.api {
@@ -313,12 +348,11 @@ impl Client {
         }
     }
     pub fn sync(&self) -> Result<()> {
-        self.status()?;
-        match &self.0.api {
+        self.status().and(match &self.0.api {
             Api::Portable(api) => api.sync(),
             #[cfg(target_os = "macos")]
             Api::Metal(api) => api.sync(),
-        }
+        })
     }
     fn pipeline(&self, key: Key, compile: impl FnOnce(&Key) -> Result<Pipeline>) -> Arc<Pipeline> {
         let mut cache = self.0.pipelines.lock().unwrap_or_else(|e| e.into_inner());
@@ -394,7 +428,7 @@ impl Client {
         let pipeline = self.pipeline(Key::Metal(id, Recording::current()), |_| {
             match &self.0.api {
                 #[cfg(target_os = "macos")]
-                Api::Metal(api) => Ok(Pipeline::Metal(api.specialized(shader)?)),
+                Api::Metal(api) => Ok(Pipeline::Metal(api.compile(shader)?)),
                 _ => unreachable!("Metal shader requires Metal device"),
             }
         });

@@ -578,7 +578,7 @@ impl Device {
         let mut usage = self
             .client
             .memory_report(crate::runtime::MemoryScope::Device);
-        usage.in_use_bytes = usage.reserved_bytes.saturating_sub(self.shelf.idle_bytes());
+        usage.in_use_bytes = usage.in_use_bytes.saturating_sub(self.shelf.idle_bytes());
         usage
     }
 

@@ -29,6 +29,9 @@ sysinfo.workspace = true
 [target.'cfg(any(windows, target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "macos"))'.dependencies]
 ash.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+bad_econ_schedule.workspace = true
+
 [target.'cfg(target_vendor = "apple")'.dependencies]
 objc2.workspace = true
 objc2-metal = { workspace = true, features = ["MTLBuffer", "MTLResource", "MTLCommandQueue", "MTLCommandBuffer", "MTLCommandEncoder", "MTLComputeCommandEncoder", "MTLComputePipeline", "MTLLibrary", "MTLTypes", "MTLBlitCommandEncoder", "objc2-core-foundation"] }

@@ -87,6 +87,33 @@ cargo run --release --locked --example claim_cost
 
 This writes 32 fields on each of one million GPU rows. All three kernels store the same values. The first uses the current row, the second claims each cell through a row reference, and the third reserves the entire row with one checked claim. The example checks every field before timing, rotates the launch order and reports 15 synchronized samples per method as medians. The differences include bounds checks, mark traffic and atomic instructions. The targets are uncontended.
 
+## Native Metal command batching
+
+The [Metal runtime](../crates/compute/src/runtime/metal.rs) submits a batch when it reaches 96 operations or 16 MiB of staged transfers. It also submits on a snapshot request, a flush or a synchronization point. If eight submissions are still in flight, the runtime waits for the oldest one. Individually timed dispatches use separate command buffers.
+
+The [scheduler](../crates/schedule/src/levels.rs) uses Naga's access information and the byte ranges on each Metal buffer. It treats indirect workgroup counts as reads. Independent dispatches can [run concurrently](https://developer.apple.com/documentation/metal/mtldispatchtype/concurrent). When their byte ranges overlap and either dispatch writes, the runtime inserts a [buffer barrier](https://developer.apple.com/documentation/metal/mtlcomputecommandencoder/memorybarrier(scope:)).
+
+Synchronous reads copy directly from shared memory after synchronization. Pending reads keep a snapshot of the requested range. The runtime can reuse a staging buffer once the GPU and the caller have both finished with it. The cache holds up to 32 MiB across at most 128 buffers.
+
+For a comparison against `ad85ac76`, build each revision in release mode. Run the following command with each executable, using a distinct label and the same database. Use the resulting IDs with `compare-replays` above.
+
+```sh
+target/release/bad_econ replay --people 1000000000 --groups 1000000 --seed 40 --workgroup 64 --warmup 4 --days 20 --prime --repeat 2 --database target/metal-runtime.duckdb --label metal-runtime
+```
+
+On the Apple M5 Pro, each process ran one priming window and two measured trials of days 5–24 with daily reports. These release builds ran sequentially. The table includes both runs of the final code and both baselines. An intermediate build is excluded.
+
+| Release | Mean ms/day | Median ms/day | Faster paired days |
+| --- | ---: | ---: | ---: |
+| Baseline 1 | 922.058 | 949.443 | |
+| Batched 1 | 938.630 | 932.588 | 25/40 |
+| Baseline 2 | 938.420 | 968.659 | |
+| Batched 2 | 903.766 | 938.084 | 40/40 |
+
+Across 80 days per build, the median fell from 958.643 to 935.626 ms/day (2.40%). Mean time fell from 930.239 to 921.198 ms/day (0.97%). The mean change varied from a 1.80% regression to a 3.69% improvement. All trials matched on initial state, daily audits, phase order, events, frontier depths and final hash `d65d03f092be637e46c3c6359bf58b49aec7f60dcf189d6c63dfa141ab16a302`.
+
+Peak active device allocations held at 3.99 GiB. Peak reserved bytes rose by 6.13 MiB with staging included. For the full processes, the largest resident set reported by `/usr/bin/time -l` rose from 16.10 to 17.94 GiB. The same tool's peak memory footprint rose from 14.42 to 14.54 GiB.
+
 ## Inspect submissions and kernel execution
 
 ```sh

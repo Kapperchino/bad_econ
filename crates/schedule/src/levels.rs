@@ -87,7 +87,14 @@ pub struct Levels {
 
 impl Levels {
     pub fn place(&mut self, touches: &[Touch]) -> Level {
-        let level = self.before(touches).next();
+        self.place_at(touches, self.before(touches).next())
+    }
+
+    pub fn place_in_order(&mut self, touches: &[Touch]) -> Level {
+        self.place_at(touches, self.before(touches).next().max(self.last))
+    }
+
+    fn place_at(&mut self, touches: &[Touch], level: Level) -> Level {
         touches.iter().for_each(|touch| self.record(touch, level));
         self.last = self.last.max(level);
         level

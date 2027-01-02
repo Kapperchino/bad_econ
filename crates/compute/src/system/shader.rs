@@ -113,13 +113,6 @@ impl Prepared {
     pub(super) fn launch(self, device: &Device, tiling: &Tiling, label: impl FnOnce() -> String) {
         let workload = tiling.workload();
         let count = Grid::Static(workload.groups as u32, 1, 1);
-        let metadata = self
-            .frame
-            .buffers
-            .iter()
-            .map(|b| b.size_in_used() as u32)
-            .chain(self.frame.scalars.words)
-            .collect::<Vec<_>>();
         let notice = device.meter.notice(label);
         device.meter.measure(device, notice, workload, || {
             device.client.launch_metal(
@@ -128,7 +121,7 @@ impl Prepared {
                 self.kernel.id,
                 &self.kernel.metal,
                 &self.frame.buffers,
-                &metadata,
+                &self.frame.scalars.words,
             );
         });
     }

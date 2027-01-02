@@ -17,8 +17,8 @@ pub enum Access {
 impl From<GlobalUse> for Access {
     fn from(usage: GlobalUse) -> Self {
         match (
-            usage.contains(GlobalUse::READ),
-            usage.contains(GlobalUse::WRITE),
+            usage.intersects(GlobalUse::READ | GlobalUse::ATOMIC),
+            usage.intersects(GlobalUse::WRITE | GlobalUse::ATOMIC),
         ) {
             (true, false) => Self::Read,
             (false, true) => Self::Write,
@@ -40,20 +40,20 @@ impl Metal {
             .validate(&module)?;
         let usage = info.get_entry_point(0);
         let mut bindings = msl::EntryPointResources::default();
-        let mut access = Vec::with_capacity(buffers);
+        let mut access = vec![Access::ReadWrite; buffers];
         for (id, variable) in module.global_variables.iter() {
             if let Some(binding) = variable.binding {
-                let used = usage[id];
+                let used = Access::from(usage[id]);
                 bindings.resources.insert(
                     binding,
                     msl::BindTarget {
                         buffer: Some(binding.binding.try_into()?),
-                        mutable: used.contains(GlobalUse::WRITE),
+                        mutable: matches!(used, Access::Write | Access::ReadWrite),
                         ..Default::default()
                     },
                 );
-                if (binding.binding as usize) < buffers {
-                    access.push(Access::from(used));
+                if let Some(slot) = access.get_mut(binding.binding as usize) {
+                    *slot = used;
                 }
             }
         }
