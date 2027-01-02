@@ -464,7 +464,7 @@ The optional attribute `#[draws_with(Standing, find_crowds)]` preserves a previo
 
 Inspect `world.execution_plan()?` immediately after opening the world to see the selected lane mode and the thresholds for size-dependent decisions. Growth, removals and restore can change the selection before the next dispatch. The engine uses the current shape and device capabilities. It needs no timing trials, sampling turns or saved performance measurements. `bad_econ_core::world::Profile::of(&mut world, days)?` remains available for explicit diagnostics. The [GPU scenario](src/model/tests/engine.rs) follows the same query from 65,536 members to 512 to 8 and back after a restore.
 
-CubeCL compiles each selected GPU kernel on first use. A change in table length can select a different query strategy, but filling the last workgroup exactly requires no separate kernel. See [GPU specialization](engine.md#just-in-time-gpu-specialization) for cache behavior and safety checks.
+The engine compiles each selected GPU kernel on first use. On native Metal, [the Naga backend](../shader/README.md) generates shaders for selected engine operations. CubeCL handles other kernels and submits work to the device. A change in table length can select a different query strategy, but filling the last workgroup exactly requires no separate kernel. See [GPU specialization](engine.md#just-in-time-gpu-specialization) for cache behavior and safety checks.
 
 ### Incremental execution for named rules
 

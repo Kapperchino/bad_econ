@@ -30,15 +30,45 @@ impl<S: System> SystemBody for Dispatched<S> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Compiler {
+    CubeCl,
+    Naga,
+}
+
 pub fn dispatch<S: Launched>(device: &Device, system: S, tiling: Tiling, input: Input<S>) {
-    let lanes = SystemSpec::shared(&system).lanes;
+    launch(device, system, tiling, input);
+}
+
+pub(crate) fn launch<S: Launched>(
+    device: &Device,
+    system: S,
+    tiling: Tiling,
+    mut input: Input<S>,
+) -> Compiler {
+    let spec = SystemSpec::shared(&system);
+    let lanes = spec.lanes;
     let tiling = tiling.fitted(device, lanes);
-    let lane_mode = lanes.mode(device);
-    Stage::holding(
-        [SystemHandle::new(Dispatched { system, lane_mode })],
-        [ConfigId::argument::<S::Input>(input)],
-    )
-    .launch(device, tiling);
+    let shader = tiling
+        .shader_width(device)
+        .and_then(|width| S::shader(&mut input, width));
+    match shader {
+        Some(shader) => {
+            shader.launch(device, &tiling, spec.name);
+            Compiler::Naga
+        }
+        None => {
+            Stage::holding(
+                [SystemHandle::new(Dispatched {
+                    system,
+                    lane_mode: lanes.mode(device),
+                })],
+                [ConfigId::argument::<S::Input>(input)],
+            )
+            .launch(device, tiling);
+            Compiler::CubeCl
+        }
+    }
 }
 
 #[cfg(test)]

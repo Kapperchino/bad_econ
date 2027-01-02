@@ -3,7 +3,7 @@ use crate::{
     Ticks,
     stream::{Counts, DISPATCH_GROUPS, FieldSpan, Layout, StreamStore},
 };
-use bad_econ_compute::system::FrameArg;
+use bad_econ_compute::system::{FrameArg, shader::ShaderInput};
 use bad_econ_compute::{
     Device,
     storage::{tiles::Words, words::ceildiv},
@@ -83,7 +83,7 @@ impl Records {
 }
 
 #[value(settings)]
-#[derive(FrameArg, Clone)]
+#[derive(FrameArg, Clone, ShaderInput)]
 pub(super) struct RowCount {
     counts: Words,
     at: u32,
@@ -99,6 +99,7 @@ impl RowCountLaunch {
 }
 
 #[calculation]
+#[shader]
 impl RowCount {
     pub fn get(&self) -> u32 {
         self.counts.get(self.at)
@@ -116,6 +117,7 @@ impl RowCount {
 }
 
 #[value(settings)]
+#[derive(ShaderInput)]
 struct TileDispatch {
     rows: RowCount,
     tiles: RowCount,
@@ -123,6 +125,7 @@ struct TileDispatch {
 }
 
 #[crate::system(threads)]
+#[shader]
 fn count_tiles(input: Config<TileDispatch>, members: Members) {
     let mut plan = input.value;
     if members.item == 0u32 {
@@ -153,4 +156,60 @@ pub(crate) fn tiled_rows(
     Tiling::whole(store.capacity * lanes as usize, device.workgroup())
         .sharing(store.capacity)
         .indirect(&tiles.words, Counts::dispatch_word(0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bad_econ_compute::testing::{compare_shaders, device};
+
+    #[test]
+    fn naga_counts_preserve_dispatch_slots_and_rounding_on_gpu() -> anyhow::Result<()> {
+        let device = device(64)?;
+        let span = 8;
+        for count in [
+            0,
+            1,
+            span,
+            span + 1,
+            DISPATCH_GROUPS * span,
+            DISPATCH_GROUPS * span + 1,
+            u32::MAX,
+        ] {
+            let rows = device.tensor(&[77, 88, count, 99]);
+            let candidate = device.tensor(&[47; 9]);
+            let reference = device.tensor(&[47; 9]);
+            let plan = |out: &burn_wgpu::CubeTensor| TileDispatchLaunch {
+                rows: RowCountLaunch {
+                    counts: rows.buffer_arg(),
+                    at: 2,
+                },
+                tiles: RowCountLaunch {
+                    counts: out.buffer_arg(),
+                    at: 3,
+                },
+                span,
+            };
+            compare_shaders(&device, count_tiles, 1, plan(&candidate), plan(&reference));
+            let actual = device.read(&candidate)?;
+            let groups = count.div_ceil(span);
+            assert_eq!(actual, device.read(&reference)?);
+            assert_eq!(
+                actual,
+                [
+                    47,
+                    47,
+                    47,
+                    count,
+                    groups.min(DISPATCH_GROUPS),
+                    groups.div_ceil(DISPATCH_GROUPS),
+                    u32::from(count > 0),
+                    47,
+                    47
+                ]
+            );
+            assert_eq!(device.read(&rows)?, [77, 88, count, 99]);
+        }
+        Ok(())
+    }
 }

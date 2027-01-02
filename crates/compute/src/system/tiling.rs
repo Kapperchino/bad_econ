@@ -1,5 +1,10 @@
 use super::{Group, LaneMode, Lanes, StandIns, SystemParam, Unit};
-use crate::storage::layout::WORD_BYTES;
+use crate::parallel::workgroup::{TickTree, WorkgroupTree};
+use crate::storage::{
+    layout::WORD_BYTES,
+    tiles::Words,
+    words::{Ticks, zero},
+};
 use crate::{
     Device,
     capabilities::{Backend, SIMDGROUP_WIDTH},
@@ -34,8 +39,27 @@ pub struct Members {
     pub part: u32,
 }
 
+#[derive(CubeType)]
+pub struct TickPrefix {
+    pub value: Ticks,
+    pub total: Ticks,
+}
+
 #[cube]
 impl Members {
+    pub fn tick_prefix(&self, words: &Words, at: u32, count: u32) -> TickPrefix {
+        let mut value = zero();
+        if self.item < count {
+            value = words.amount(at);
+        }
+        let mut tree = TickTree::new(value, self);
+        WorkgroupTree::inclusive_scan::<TickTree>(&mut tree, self);
+        TickPrefix {
+            value: tree.values[self.unit as usize],
+            total: tree.values[(self.width - 1) as usize],
+        }
+    }
+
     pub fn workgroup(&self) -> Group {
         Group::over(self.clone(), comptime!(LaneMode::Shared))
     }
@@ -323,6 +347,24 @@ impl Tiling {
         match device.capabilities.backend {
             Backend::Metal => self.capped(device),
             Backend::Wgpu => self,
+        }
+    }
+
+    pub(super) fn shader_width(&self, device: &Device) -> Option<u32> {
+        match (
+            &self.dispatch,
+            self.shape.launch,
+            self.shape.parts,
+            device.capabilities.backend,
+        ) {
+            (Dispatch::Levels, Launch::Full, PartAxis::Absent, Backend::Metal)
+                if self.shape.width.is_power_of_two()
+                    && self.shape.width <= crate::gpu::device::MAX_WORKGROUP_SIZE
+                    && self.groups() <= u16::MAX as usize =>
+            {
+                Some(self.shape.width)
+            }
+            _ => None,
         }
     }
 

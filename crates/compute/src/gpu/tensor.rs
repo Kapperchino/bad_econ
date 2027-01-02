@@ -69,7 +69,7 @@ pub fn word_slice(tensor: &CubeTensor, offset: usize, words: usize) -> CubeTenso
     )
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(CubeType, CubeLaunch, crate::system::shader::ShaderInput)]
 struct CopyInput {
     source: Words,
     target: Words,
@@ -77,6 +77,7 @@ struct CopyInput {
 }
 
 #[system(threads)]
+#[shader]
 fn copy_words(input: Config<CopyInput>, members: Members) {
     let mut input = input.value;
     let source = input.source;
@@ -84,5 +85,61 @@ fn copy_words(input: Config<CopyInput>, members: Members) {
     let index = members.item;
     if index < input.count {
         target.set(index, source.get(index));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::{compare_shaders, device};
+
+    #[test]
+    fn naga_fallback_keeps_declared_limits_on_gpu() -> anyhow::Result<()> {
+        use crate::system::{Compiler, launch};
+        let device = device(64)?;
+        let source = device.tensor(&[5, 6, 7, 8]);
+        let target = device.tensor(&[1, 2, 3, 4]);
+        let input = CopyInputLaunch {
+            source: unsafe { BufferArg::from_raw_parts(source.handle.clone(), 2) },
+            target: target.buffer_arg(),
+            count: 4,
+        };
+        assert_eq!(
+            launch(&device, copy_words, Tiling::items(4), input),
+            Compiler::CubeCl
+        );
+        assert_eq!(device.read(&target)?, [5, 6, 0, 0]);
+        Ok(())
+    }
+
+    #[test]
+    fn naga_copies_keep_buffer_bounds_and_offsets_on_gpu() -> anyhow::Result<()> {
+        let device = device(64)?;
+        let data = (1..201).collect::<Vec<u32>>();
+        let source = device.tensor(&data);
+        for count in [0, 1, 63, 64, 65, 129, 137] {
+            let target = |out| CopyInputLaunch {
+                source: word_slice(&source, 7, 125).buffer_arg(),
+                target: word_slice(out, 3, 130).buffer_arg(),
+                count,
+            };
+            let candidate = device.tensor(&[u32::MAX; 151]);
+            let reference = device.tensor(&[u32::MAX; 151]);
+            compare_shaders(
+                &device,
+                copy_words,
+                count as usize,
+                target(&candidate),
+                target(&reference),
+            );
+            let actual = device.read(&candidate)?;
+            assert_eq!(actual, device.read(&reference)?);
+            let mut expected = vec![u32::MAX; 151];
+            for i in 0..(count as usize).min(130) {
+                expected[i + 3] = data[7..132].get(i).copied().unwrap_or_default();
+            }
+            assert_eq!(actual, expected);
+        }
+        Ok(())
     }
 }

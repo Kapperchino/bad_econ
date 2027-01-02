@@ -1,0 +1,13 @@
+[package]
+name = "bad_econ_shader"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+bad_econ_words.workspace = true
+naga = { version = "=30.0.1", features = ["msl-out"] }

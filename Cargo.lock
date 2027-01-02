@@ -816,6 +816,7 @@ dependencies = [
  "anyhow",
  "ash",
  "bad_econ_macros",
+ "bad_econ_shader",
  "bad_econ_timing",
  "bad_econ_words",
  "bitflags 2.13.2",
@@ -1008,6 +1009,15 @@ dependencies = [
  "cubecl-opt",
  "pliron",
  "serde",
+]
+
+[[package]]
+name = "bad_econ_shader"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bad_econ_words",
+ "naga",
 ]
 
 [[package]]

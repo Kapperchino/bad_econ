@@ -2,26 +2,20 @@ use crate::model::prelude::*;
 use crate::system;
 use bad_econ_compute::{
     Device,
-    parallel::{
-        ScanHierarchy,
-        workgroup::{TickTree, WorkgroupTree},
-    },
-    storage::{
-        layout::TICK_WORDS,
-        tiles::Words,
-        words::{plus, zero},
-    },
+    parallel::ScanHierarchy,
+    storage::{layout::TICK_WORDS, tiles::Words},
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
 use burn_wgpu::CubeTensor;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum PrefixPass {
     Blocks,
     Carries,
 }
 
 #[value(settings)]
+#[derive(bad_econ_compute::system::shader::ShaderInput)]
 struct PrefixInput {
     words: Words,
     offset: u32,
@@ -32,6 +26,7 @@ struct PrefixInput {
 }
 
 #[system(threads)]
+#[shader]
 fn accumulate_ticks(input: Config<PrefixInput>, members: Members) {
     let input = input.value;
     let mut words = input.words;
@@ -39,19 +34,14 @@ fn accumulate_ticks(input: Config<PrefixInput>, members: Members) {
     let present = members.item < input.count;
     match const { input.pass } {
         PrefixPass::Blocks => {
-            let mut value = zero();
+            let sums = members.tick_prefix(&words, at, input.count);
             if present {
-                value = words.amount(at);
-            }
-            let mut tree = TickTree::new(value, &members);
-            WorkgroupTree::inclusive_scan::<TickTree>(&mut tree, &members);
-            if present {
-                words.set_amount(at, tree.values[members.unit as usize]);
+                words.set_amount(at, sums.value);
             }
             if members.unit == 0 && present {
                 words.set_amount(
                     input.totals + members.group * const { TICK_WORDS as u32 },
-                    tree.values[(members.width - 1) as usize],
+                    sums.total,
                 );
             }
         }
@@ -59,8 +49,7 @@ fn accumulate_ticks(input: Config<PrefixInput>, members: Members) {
             if present && members.group > 0 {
                 let carried =
                     words.amount(input.totals + (members.group - 1) * const { TICK_WORDS as u32 });
-                let value = plus(words.amount(at), carried).value;
-                words.set_amount(at, value);
+                words.add_amount(at, carried);
             }
         }
     }
@@ -106,6 +95,42 @@ mod tests {
     use super::*;
     use anyhow::Result;
     use bad_econ_compute::{storage::layout::decode, testing::device};
+
+    #[test]
+    fn naga_scans_match_cubecl_across_workgroups_and_overflow_on_gpu() -> Result<()> {
+        use bad_econ_compute::testing::compare_shaders;
+        for width in [32, 64, 128, 256] {
+            let device = device(width)?;
+            let count = width as usize * 2 + 1;
+            let mut data = vec![99; 3];
+            data.extend((0..count).flat_map(|i| [u32::MAX - i as u32, u32::MAX - i as u32]));
+            let totals = data.len();
+            data.extend([7; 9]);
+            let candidate = device.tensor(&data);
+            let reference = device.tensor(&data);
+            for pass in [PrefixPass::Blocks, PrefixPass::Carries] {
+                let input = |words: &CubeTensor| PrefixInputLaunch {
+                    words: words.buffer_arg(),
+                    offset: 3,
+                    count: count as u32,
+                    totals: totals as u32,
+                    pass,
+                };
+                compare_shaders(
+                    &device,
+                    accumulate_ticks,
+                    count,
+                    input(&candidate),
+                    input(&reference),
+                );
+                let actual = device.read(&candidate)?;
+                assert_eq!(actual, device.read(&reference)?, "width {width}, {pass:?}");
+                assert_eq!(&actual[..3], &[99; 3]);
+                assert_eq!(&actual[totals + 6..], &[7; 3]);
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn tick_prefixes_carry_across_every_level_on_gpu() -> Result<()> {

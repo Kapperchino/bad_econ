@@ -11,6 +11,7 @@ mod optional;
 mod program;
 mod query;
 mod resource;
+pub mod shader;
 mod source;
 mod stage;
 mod streams;
@@ -33,6 +34,8 @@ pub use declared::{
     row_access, touch, touch_fault, touch_read, touch_write,
 };
 pub use dispatch::dispatch;
+#[cfg(any(test, feature = "testing"))]
+pub(crate) use dispatch::{Compiler, launch};
 pub use frame::{FrameArg, FrameContents};
 pub use group::{Group, LaneMode, LaneReader, Winner};
 pub use instances::{Chain, Instance, InstanceArgument};
@@ -404,6 +407,10 @@ pub trait System: Clone + Debug + Eq + Hash + Send + Sync + 'static {
 
 pub trait Launched: System {
     type Input: LaunchArg<RuntimeArg: 'static>;
+
+    fn shader(_input: &mut Input<Self>, _width: u32) -> Option<shader::Prepared> {
+        None
+    }
 }
 
 pub type Input<S> = <<S as Launched>::Input as LaunchArg>::RuntimeArg;

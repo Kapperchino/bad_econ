@@ -225,6 +225,7 @@ A crate depends only on crates listed above it.
 | `ir` | Unsigned arithmetic bounds and rewrite decisions shared by the model compiler and GPU backends. |
 | `macros` | The model compiler, table declarations and compile-time proofs. |
 | `schedule` | Finds GPU launches that can run side by side, for the patched CubeCL in `vendor/`. |
+| [`shader`](crates/shader/README.md) | Builds and validates Naga instructions and generates Metal for selected engine operations. |
 | `diagnostics` | DuckDB runs, profiles, traces, benchmarks and grouping queries. |
 | `timing` | Notes when GPU work ran, for the profiler and the patched CubeCL in `vendor/`. |
 | `compute` | The GPU device, kernel launching and parallel building blocks. |

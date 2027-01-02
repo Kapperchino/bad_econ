@@ -1,4 +1,5 @@
 use crate::storage::layout::WORD_BYTES;
+use bad_econ_shader::Buffer;
 use cubecl::{prelude::*, server::BufferBinding};
 
 #[derive(Default)]
@@ -56,11 +57,25 @@ impl ScalarCount {
 }
 
 impl FrameContents {
-    fn hold(&mut self, buffer: &mut BufferArg) {
+    pub(crate) fn bind_words(&mut self, input: &mut BufferArg) -> Option<Buffer> {
+        let slot = Buffer(self.buffers.len());
+        let logical = input.len().checked_mul(WORD_BYTES)?;
+        match input {
+            BufferArg::Handle { .. } if (WORD_BYTES..=u32::MAX as usize).contains(&logical) => {
+                self.hold(input, Some(input.len()));
+                let size = self.buffers[slot.0].size_in_used();
+                (size == logical as u64).then_some(slot)
+            }
+            _ => None,
+        }
+    }
+
+    fn hold(&mut self, buffer: &mut BufferArg, limit: Option<usize>) {
         match std::mem::replace(buffer, BufferArg::alias(0, 0)) {
             BufferArg::Handle { handle } => {
                 let binding = handle.into_tensor().handle;
-                let words = binding.size_in_used() as usize / WORD_BYTES;
+                let available = binding.size_in_used() as usize / WORD_BYTES;
+                let words = limit.map_or(available, |count| available.min(count));
                 *buffer = unsafe { BufferArg::from_raw_parts_binding(binding.clone(), words) };
                 self.buffers.push(binding);
             }
@@ -87,13 +102,13 @@ impl FrameArg for f32 {
 
 impl FrameArg for Box<[u32]> {
     fn record(argument: &mut Self::RuntimeArg, contents: &mut FrameContents) {
-        contents.hold(argument);
+        contents.hold(argument, None);
     }
 }
 
 impl FrameArg for Box<[Atomic<u32>]> {
     fn record(argument: &mut Self::RuntimeArg, contents: &mut FrameContents) {
-        contents.hold(argument);
+        contents.hold(argument, None);
     }
 }
 

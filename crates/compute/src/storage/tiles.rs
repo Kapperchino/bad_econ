@@ -1,6 +1,7 @@
 use super::layout::{HIGH_WORD, LOW_WORD, WORD_BYTES};
-use super::words::{Ticks, native, ticks};
-use crate::system::{FrameArg, FrameContents, StandIn};
+use super::words::{Ticks, native, plus, ticks};
+use crate::system::{FrameArg, FrameContents, StandIn, shader::ShaderInput};
+use bad_econ_shader::Buffer;
 use cubecl::prelude::*;
 
 impl<'a> From<&'a mut WordsExpand> for &'a WordsExpand {
@@ -65,6 +66,11 @@ impl Words {
         if index < self.len {
             self.buffer[(self.base + index) as usize] = value;
         }
+    }
+
+    pub fn add_amount(&mut self, index: u32, value: Ticks) {
+        let sum = plus(self.amount(index), value);
+        self.set_amount(index, sum.value);
     }
 
     pub fn set_amount(&mut self, index: u32, value: Ticks) {
@@ -135,6 +141,14 @@ impl LaunchArg for Words {
 impl FrameArg for Words {
     fn record(argument: &mut Self::RuntimeArg, contents: &mut FrameContents) {
         <Box<[u32]> as FrameArg>::record(argument, contents);
+    }
+}
+
+impl ShaderInput for Words {
+    type Fields = Buffer;
+
+    fn bind(input: &mut BufferArg, frame: &mut FrameContents) -> Option<Buffer> {
+        frame.bind_words(input)
     }
 }
 

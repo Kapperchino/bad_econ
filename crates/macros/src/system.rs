@@ -706,8 +706,18 @@ pub enum Source {
 }
 
 pub fn expand(arguments: TokenStream, item: TokenStream, source: Source) -> Result<TokenStream> {
-    let arguments = parse2(arguments)?;
+    let arguments: SystemArguments = parse2(arguments)?;
     let mut item: ItemFn = parse2(item)?;
+    let shader = match crate::syntax::marked(&item.attrs, "shader") {
+        true if matches!(arguments.over, Over::Dispatched) && arguments.lanes.is_none() => {
+            crate::shader::kernel(&item)?
+        }
+        true => Err(syn::Error::new_spanned(
+            &item.sig,
+            "shaders require standalone thread dispatch",
+        ))?,
+        false => TokenStream::new(),
+    };
     let context = crate::syntax::marked(&item.attrs, "model_context");
     let analysis = match attribute::<Expr>(&item.attrs, "model_analysis")? {
         Some(info) => {
@@ -920,6 +930,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream, source: Source) -> Resu
         [input] => quote! {
             impl #parameters_of bad_econ_compute::system::Launched for #name #arguments_of #bounds_of {
                 type Input = #input;
+                #shader
             }
         },
         _ => quote!(),

@@ -10,6 +10,7 @@ mod proof;
 mod record;
 #[cfg(feature = "economy-ledger")]
 mod settlement;
+mod shader;
 mod states;
 mod syntax;
 mod system;
@@ -110,6 +111,11 @@ pub fn device_system(arguments: TokenStream, item: TokenStream) -> TokenStream {
         item.into(),
         system::Source::Device,
     ))
+}
+
+#[proc_macro_derive(ShaderInput, attributes(cube))]
+pub fn shader_input(item: TokenStream) -> TokenStream {
+    expanded(shader::input(item.into()))
 }
 
 #[proc_macro_derive(FrameArg, attributes(cube))]

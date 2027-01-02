@@ -434,6 +434,7 @@ fn summaries(item: &Item) -> Result<std::collections::BTreeMap<String, syn::Expr
 
 pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
     let mut item = parse2(input)?;
+    let shader = crate::shader::methods(&mut item)?;
     let rules = match &mut item {
         Item::Impl(implementation) => rules(implementation)?,
         _ => TokenStream::new(),
@@ -467,5 +468,5 @@ pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
         quote!(#[cube(debug_symbols)] #wrapper)
     });
     expand(&mut item);
-    Ok(quote!(#[cube(debug_symbols)] #item #wrapper #rules))
+    Ok(quote!(#[cube(debug_symbols)] #item #wrapper #rules #shader))
 }

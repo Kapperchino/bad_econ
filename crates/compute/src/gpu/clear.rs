@@ -35,13 +35,13 @@ pub(super) enum ClearScope {
     Outside(Range<usize>),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Clearing {
     Everything,
     Outside,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(CubeType, CubeLaunch, crate::system::shader::ShaderInput)]
 struct ClearInput {
     words: Words,
     count: u32,
@@ -52,21 +52,61 @@ struct ClearInput {
     clearing: Clearing,
 }
 
-#[cube]
-impl ClearInput {
-    fn clears(&self, index: u32) -> bool {
-        match comptime!(self.clearing) {
-            Clearing::Everything => true,
-            Clearing::Outside => index < self.spared_start || index >= self.spared_end,
-        }
-    }
-}
-
 #[system(threads)]
+#[shader]
 fn overwrite_words(input: Config<ClearInput>, members: Members) {
     let mut input = input.value;
     let index = members.item;
-    if index < input.count && input.clears(index) {
+    let clear = match comptime!(input.clearing) {
+        Clearing::Everything => true,
+        Clearing::Outside => index < input.spared_start || index >= input.spared_end,
+    };
+    if index < input.count && clear {
         input.words.set(index, input.value);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        gpu::tensor::word_slice,
+        testing::{compare_shaders, device},
+    };
+
+    #[test]
+    fn naga_clears_match_cubecl_with_spared_ranges_on_gpu() -> anyhow::Result<()> {
+        for width in [32, 64, 128, 256] {
+            let device = device(width)?;
+            let original = (0..141).collect::<Vec<u32>>();
+            let native = device.tensor(&original);
+            let fallback = device.tensor(&original);
+            for clearing in [Clearing::Outside, Clearing::Everything, Clearing::Outside] {
+                let target = |tensor| ClearInputLaunch {
+                    words: word_slice(tensor, 3, 133).buffer_arg(),
+                    count: 133,
+                    value: match clearing {
+                        Clearing::Everything => u32::MAX,
+                        Clearing::Outside => 600 + width,
+                    },
+                    spared_start: 9,
+                    spared_end: 111,
+                    clearing,
+                };
+                compare_shaders(
+                    &device,
+                    overwrite_words,
+                    133,
+                    target(&native),
+                    target(&fallback),
+                );
+                let actual = device.read(&native)?;
+                assert_eq!(actual, device.read(&fallback)?);
+                assert_eq!(&actual[..3], &original[..3]);
+                assert_eq!(&actual[136..], &original[136..]);
+                assert_eq!(actual[3], target(&native).value);
+            }
+        }
+        Ok(())
     }
 }
