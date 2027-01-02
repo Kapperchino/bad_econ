@@ -8,11 +8,11 @@ use crate::{
     stream::StreamInput,
     table::{Extents, PastInputExpand, TableInput},
 };
+use bad_econ_compute::kernel::prelude::*;
 use bad_econ_compute::{
     storage::tiles::Words,
     system::{Arguments, Cast, MembersExpand, SpecKey, Standings, SystemBody, SystemHandle},
 };
-use cubecl::{frontend::branch::if_expand, prelude::*};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -30,7 +30,7 @@ struct Scheduled<S> {
     streams: StreamBindings,
 }
 
-#[cube]
+#[device_fn]
 fn over_rows(place: Place, rows: u32, #[comptime] keys: u32) -> Place {
     let mut place = place;
     if comptime!(keys == 1) {
@@ -43,7 +43,7 @@ fn over_rows(place: Place, rows: u32, #[comptime] keys: u32) -> Place {
     place
 }
 
-#[cube]
+#[device_fn]
 fn over_active(place: Place, active: &ActiveInput, #[comptime] keys: u32) -> Place {
     let mut place = over_rows(place, active.count(), comptime!(keys));
     if place.present {
@@ -54,7 +54,7 @@ fn over_active(place: Place, active: &ActiveInput, #[comptime] keys: u32) -> Pla
     place
 }
 
-#[cube]
+#[device_fn]
 fn through_space(place: Place, rows: u32, near: &NearInput) -> Place {
     let mut place = place;
     place.present = place.item < rows;
@@ -64,7 +64,7 @@ fn through_space(place: Place, rows: u32, near: &NearInput) -> Place {
     place
 }
 
-#[cube]
+#[device_fn]
 fn over_records(place: Place, stream: &StreamInput, counts: &Words) -> Place {
     let mut place = place;
     place.row = stream.base + place.item;
@@ -138,7 +138,7 @@ impl<S: System> SystemBody for Scheduled<S> {
         let place = self.place(scope, arguments, members);
         match self.form {
             Form::Threads => self.expand_at(scope, arguments, place),
-            Form::Rows => if_expand(scope, place.present, false, |scope| {
+            Form::Rows => if_expand(scope, place.present, |scope| {
                 self.expand_at(scope, arguments, place)
             }),
         }

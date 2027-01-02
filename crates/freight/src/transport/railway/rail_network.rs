@@ -152,7 +152,7 @@ impl<'a> RouteTree<'a> {
 }
 
 #[value]
-struct CarrierGraph<'a, 'b> {
+struct CarrierGraph<'a, 'b: 'a> {
     tree: &'a RouteTree<'b>,
     survey: &'a Survey,
 }

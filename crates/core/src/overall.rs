@@ -217,9 +217,9 @@ fn mean_of<T: Numeric + ColumnLoad>(summary: &Words, rows: u32) -> f32 {
 
 pub trait Measured: Column {
     const GAUGE: Gauge;
-    type Sum: CubeType + 'static;
+    type Sum: KernelType + 'static;
 
-    fn sum(scope: &Scope, summary: &WordsExpand) -> <Self::Sum as CubeType>::ExpandType;
+    fn sum(scope: &Scope, summary: &WordsExpand) -> <Self::Sum as KernelType>::ExpandType;
     fn part(scope: &Scope, summary: &WordsExpand, part: u32) -> Self::ExpandType;
     fn mean(scope: &Scope, summary: &WordsExpand, rows: NativeExpand<u32>) -> NativeExpand<f32>;
 }
@@ -292,7 +292,7 @@ measured_whole!(
 
 pub trait Surveyed: ColumnMarker {
     type Reading: Measured;
-    type Sum: CubeType + 'static;
+    type Sum: KernelType + 'static;
 }
 
 impl<C: ColumnMarker> Surveyed for C

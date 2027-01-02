@@ -19,7 +19,7 @@ use bad_econ_domain::{
 };
 use bad_econ_world::{
     configuration::{EconomyConfig, HouseholdMembers},
-    kinds::{Trading, TradingExpand},
+    kinds::TradingExpand,
     tables::{Actor, ActorRow, Actors, CohortMetrics},
 };
 

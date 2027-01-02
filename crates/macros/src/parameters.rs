@@ -33,8 +33,8 @@ pub fn expand(item: TokenStream) -> Result<TokenStream> {
     };
     Ok(quote! {
         #[derive(
-            cubecl::prelude::CubeType,
-            cubecl::prelude::CubeLaunch,
+            bad_econ_compute::kernel::prelude::KernelType,
+            bad_econ_compute::kernel::prelude::KernelArgs,
             bad_econ_compute::system::FrameArg,
             Clone,
             Copy,
@@ -48,7 +48,7 @@ pub fn expand(item: TokenStream) -> Result<TokenStream> {
         }
 
         impl ::bad_econ_core::parameters::Parameters for #name {
-            fn launch(self) -> <Self as cubecl::prelude::LaunchArg>::RuntimeArg {
+            fn launch(self) -> <Self as bad_econ_compute::kernel::prelude::LaunchArg>::RuntimeArg {
                 #launch {
                     #(#names: self.#names,)*
                 }

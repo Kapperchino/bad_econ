@@ -7,7 +7,7 @@ use crate::{
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
 use anyhow::{Context, Result};
-use cubecl::prelude::*;
+use bad_econ_compute::kernel::prelude::*;
 pub fn upload(device: &Device, shape: impl Into<Shape>, values: &[f32]) -> GpuBuffer {
     let shape = shape.into();
     assert_eq!(
@@ -83,7 +83,7 @@ pub fn matmul(
     Ok(())
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(KernelType, KernelArgs)]
 struct Product {
     left: Words,
     right: Words,

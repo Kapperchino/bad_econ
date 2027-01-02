@@ -1,5 +1,5 @@
 use super::{ClockInput, StandIns, SystemParam, Unit};
-use cubecl::prelude::*;
+use bad_econ_compute::kernel::prelude::*;
 use std::marker::PhantomData;
 
 const NAME_BASIS: u32 = 0x811c_9dc5;
@@ -16,7 +16,7 @@ pub fn name_seed(name: &str) -> u32 {
     })
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[derive(KernelType, Clone, Copy)]
 #[expand(derive(Clone, Copy))]
 struct Mixed {
     x: u32,
@@ -25,7 +25,7 @@ struct Mixed {
     w: u32,
 }
 
-#[cube]
+#[device_fn]
 impl Mixed {
     fn scaled(self) -> Mixed {
         Mixed {
@@ -58,19 +58,19 @@ impl Mixed {
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Draw<P: 'static> {
     subject: u32,
     day: u32,
     system: u32,
     purpose: u32,
-    #[cube(comptime)]
+    #[fixed]
     marker: PhantomData<P>,
 }
 
 crate::table::phantom_copy!(Draw, DrawExpand);
 
-#[cube]
+#[device_fn]
 impl<P: Purpose> Draw<P> {
     pub fn over(clock: &ClockInput, subject: u32, #[comptime] system: u32) -> Draw<P> {
         Draw::<P> {

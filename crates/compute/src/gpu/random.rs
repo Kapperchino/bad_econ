@@ -8,7 +8,7 @@ use crate::{
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
 use anyhow::Result;
-use cubecl::prelude::*;
+use bad_econ_compute::kernel::prelude::*;
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 use sha2::{Digest, Sha256};
 
@@ -20,7 +20,7 @@ pub enum Stream {
     Demography = 2,
 }
 
-#[cube]
+#[device_fn]
 pub fn mix(mut value: u32) -> u32 {
     value = (value ^ (value >> 16)) * 0x85ebca6bu32;
     value = (value ^ (value >> 13)) * 0xc2b2ae35u32;
@@ -64,7 +64,7 @@ pub fn samples(
     Ok(output)
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(KernelType, KernelArgs)]
 struct Uniform {
     output: Words,
     count: u32,

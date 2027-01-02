@@ -4,7 +4,7 @@ use super::{
 };
 use crate::GpuBuffer;
 use crate::parallel::search::{SortedProbe, SortedProbeExpand, partition_point};
-use cubecl::prelude::*;
+use bad_econ_compute::kernel::prelude::*;
 
 pub const LIMIT: usize = 8;
 const PATCH: usize = LIMIT + 1;
@@ -69,7 +69,7 @@ impl Repair {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(KernelType, KernelArgs)]
 struct Compare {
     previous: Words,
     current: Words,
@@ -101,7 +101,7 @@ fn compare_keys(input: Config<Compare>, members: Members) {
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 struct Before {
     previous: Words,
     first: u32,
@@ -109,14 +109,14 @@ struct Before {
     row: u32,
 }
 
-#[cube]
+#[device_fn]
 impl Before {
     fn earlier(&self, key: u32, row: u32) -> bool {
         key < self.key || (key == self.key && row < self.row)
     }
 }
 
-#[cube]
+#[device_fn]
 impl SortedProbe for Before {
     fn precedes(&self, index: u32) -> bool {
         let row = self.previous.get(self.first + index);
@@ -124,7 +124,7 @@ impl SortedProbe for Before {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(KernelType, KernelArgs)]
 struct Moves {
     previous: Words,
     current: Words,

@@ -6,7 +6,7 @@ use bad_econ_core::groups::{picked, turnout};
 use bad_econ_domain::labor::{Dispute, EmployerTactic};
 use bad_econ_world::{
     business::{distributor, shop, unit_crew},
-    tables::{ActorView, Chapter, ChapterRow, Chapters},
+    tables::{ActorView, Chapter, Chapters},
     *,
 };
 
@@ -125,7 +125,7 @@ impl Standing {
         place: u32,
         hunted: u32,
     ) {
-        let mut chapter: ChapterRow = chapters.edit(row_of(rules, firm, place));
+        let mut chapter = chapters.edit(row_of(rules, firm, place));
         chapter.set_hunted(hunted);
         chapter.set_members(self.members);
         chapter.set_dispute(self.dispute);

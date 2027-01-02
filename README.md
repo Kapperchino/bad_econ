@@ -121,7 +121,7 @@ To measure one billion people in a million household groups, run this command tw
 cargo run --release --locked -- benchmark --sizes 1000000000 --groups 1000000 --warmup 4 --days 20 --label billion
 ```
 
-Each measurement gets a new run ID. Compare the daily times for days 5 through 24, including the firm reviews on days 10 and 20. On Vulkan, CubeCL saves compiled shaders on disk according to [cubecl.toml](cubecl.toml). A day that uses a shader for the first time after a rebuild can include compilation time even after warmup.
+Each measurement gets a new run ID. Compare the daily times for days 5 through 24, including the firm reviews on days 10 and 20. Each GPU device caches its compiled pipelines in memory. A day that uses a shader for the first time after a rebuild can include compilation time even after warmup.
 
 The default checks balances and produces a report every day. Add `--audit-every 10` to keep daily conservation checks while collecting detailed statistics and checking every shipment slot on days 10, 20 and so on. Runs, benchmarks and replays also reconcile on the final day. Use `--audit-every 1` for the strictest daily checks.
 
@@ -224,11 +224,11 @@ A crate depends only on crates listed above it.
 | `words` | Number layouts and coded enums shared by the engine and the economy. |
 | [`ir`](crates/ir/src/row.rs) | Typed row programs for scheduling and shader generation, unsigned arithmetic bounds and rewrite decisions. |
 | `macros` | The model compiler, table declarations and compile-time proofs. |
-| `schedule` | Finds GPU launches that can run side by side, for the patched CubeCL in `vendor/`. |
+| `schedule` | Models conflicts between GPU buffer ranges and groups compatible operations. |
 | [`shader`](crates/shader/README.md) | Builds and validates Naga instructions and generates Metal for selected engine operations and model rules. |
 | `diagnostics` | DuckDB runs, profiles, traces, benchmarks and grouping queries. |
-| `timing` | Notes when GPU work ran, for the profiler and the patched CubeCL in `vendor/`. |
-| `compute` | The GPU device, kernel launching and parallel building blocks. |
+| `timing` | Collects queue events, timing spans and optional GPU lane counts. |
+| `compute` | The GPU device, general kernel compiler, Metal and wgpu runtimes, and parallel building blocks. |
 | `core` | The simulation engine. |
 | `domain` | Scenarios, goods, recipes, statutes, checkpoints. Plain Rust with no GPU code. |
 | `analytics` | A separate input-output solver behind `analyze`. |

@@ -30,6 +30,7 @@ use crate::{
 };
 use anyhow::{Result, anyhow};
 use bad_econ_compute::GpuBuffer;
+use bad_econ_compute::kernel::prelude::LaunchArg;
 use bad_econ_compute::{
     Device,
     gpu::{
@@ -40,7 +41,6 @@ use bad_econ_compute::{
     storage::tiles::Words,
     system::{AsBufferArg, BoundArgument, Echoing, Journal, Survey, SurveyKind},
 };
-use cubecl::prelude::LaunchArg;
 use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},

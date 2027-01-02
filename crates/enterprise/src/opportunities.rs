@@ -337,7 +337,7 @@ struct Line {
 }
 
 #[value]
-pub(crate) struct Founder<'a, 'b> {
+pub(crate) struct Founder<'a, 'b: 'a> {
     pub traders: &'a Traders<'b>,
     hearsay: Hearsay<'a>,
     pub home: Location,

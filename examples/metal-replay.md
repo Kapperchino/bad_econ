@@ -377,7 +377,7 @@ Recognizing the relationship before scheduling makes the incremental sum availab
 
 ## Unsigned arithmetic and model compilation
 
-The [compiler pass](../vendor/cubecl-opt/src/passes/unsigned.rs) works on typed operations after the compiler has expanded helpers. A separate day 11 run with `--sources` counted 2,290 redundant word extractions, 752 zero high words, 1,374 divisions by powers of two and 850 remainders by powers of two. These are compiler rewrites during setup, warmup and profiling. The pre-optimization workload still contained 3,274,123 operations across 306 variants.
+The unsigned arithmetic pass in the measured release worked on typed operations after the compiler has expanded helpers. A separate day 11 run with `--sources` counted 2,290 redundant word extractions, 752 zero high words, 1,374 divisions by powers of two and 850 remainders by powers of two. These are compiler rewrites during setup, warmup and profiling. The pre-optimization workload still contained 3,274,123 operations across 306 variants.
 
 We ran each release binary twice and reversed the order for the second comparison. Each invocation included one priming window and two measured trials. Each row below covers 40 days. Use the [DuckDB guide](diagnostics.md) to query individual trials.
 
@@ -564,7 +564,7 @@ The automatic run was faster on all 40 paired days. These captures were taken at
 
 The [checkout rules](../crates/markets/src/market/posting.rs) and [household rules](../crates/enterprise/src/regrouping.rs) now use ordinary `#[system]` functions with a single outer `if`. The engine generates the selection pass, packs qualifying row IDs in table order and launches the body using the count on the GPU. The packed version omits the original condition. A write to a column used in the condition invalidates the cached selection.
 
-The [macro](../crates/macros/src/system/guard.rs) looks for conditions on a row and read-only table views. The [planner](../crates/core/src/filter.rs) compares the [CubeCL operations](../crates/compute/src/system/trace.rs) emitted during shader expansion, once the configuration is available. It considers packing when the whole rule has at least 1,024 operations and at least four times as many as the selection pass. The condition must read at least two columns of the source table or read a source column the rule writes. These are cost estimates. The measured build counted each loop body once unless it was unrolled. The planner now multiplies by the number of iterations for constant, nonnegative ranges with a positive step. It still counts a body once for unknown bounds.
+The [macro](../crates/macros/src/system/guard.rs) looks for conditions on a row and read-only table views. The [planner](../crates/core/src/filter.rs) compares the [shader operations](../crates/compute/src/system/trace.rs) emitted during shader expansion, once the configuration is available. It considers packing when the whole rule has at least 1,024 operations and at least four times as many as the selection pass. The condition must read at least two columns of the source table or read a source column the rule writes. These are cost estimates. The measured build counted each loop body once unless it was unrolled. The planner now multiplies by the number of iterations for constant, nonnegative ranges with a positive step. It still counts a body once for unknown bounds.
 
 The engine keeps the inline condition when the trace is incomplete, the condition can write or report a fault, or the work depends on physical lanes or synchronization. Rules with stream outputs, tallies, gifts or spatial searches also stay on their existing paths. The [two-pass planner](#automatic-kernel-splitting) handles row updates that must run before the condition.
 
@@ -1039,7 +1039,7 @@ Both trials matched the original Metal replay and the wallet initialization buil
 | Peak in use (GB) | 7.468 | 7.468 |
 | Peak reserved (GB) | 8.310 | 8.310 |
 
-The engine selects a native prefix sum for supported 32-bit workgroup tallies when compiling the shader. Other types and devices retain the shared-memory implementation. Each radix pass uses the zeroed array that CubeCL supplies for its digit counts.
+The engine selects a native prefix sum for supported 32-bit workgroup tallies when compiling the shader. Other types and devices retain the shared-memory implementation. Each radix pass uses a zero-initialized private array for digit counts.
 
 Within a fixed 32-lane group, the engine uses the GPU's inclusive prefix sum for 32-bit counts. To sum the 64-bit weights of preceding lanes it splits each weight into 27, 27 and 10 bits. Even 32 copies of the largest 27-bit value sum to less than 2³². The shader computes an exclusive prefix for each piece and combines the results at their original bit positions. Checked totals still report overflow. In the generated Metal source for the three splits in `divide_hauls`, nine native exclusive scans replaced 30 lane shuffles. These counts describe the generated source. Actual instruction counts depend on the Metal compiler.
 
@@ -1096,7 +1096,7 @@ target/release/bad_econ profile --people 1000000000 --groups 1000000 --skip 15 -
 
 Removing two redundant clearing loops cut the median from **854.10 to 825.51 ms/day** (3.3%). Every measured day ran faster than the same day in the corresponding previous trial. Savings ranged from 13.13 to 38.52 ms and averaged **26.71 ms/day**. The 500 ms milestone still requires a 39.4% reduction in the median.
 
-CubeCL initializes local arrays to zero when it creates them. The wealth and household routines also wrote zero into each slot in a loop. Both routines now use the initial values directly. The change preserves the number of wealth bands, the order of purchases and the audit schedule.
+The compiler used for this comparison initialized local arrays to zero. The wealth and household routines also wrote zero into each slot in a loop. Both routines now use the initial values directly. The change preserves the number of wealth bands, the order of purchases and the audit schedule.
 
 | Release measurement | Selective firm reviews | Wallet initialization |
 | --- | ---: | ---: |

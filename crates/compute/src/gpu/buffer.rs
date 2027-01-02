@@ -1,4 +1,4 @@
-use cubecl::{client::Client, server::Handle};
+use crate::runtime::{Client, Handle};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DType {

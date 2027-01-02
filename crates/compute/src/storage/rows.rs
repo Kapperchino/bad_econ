@@ -94,17 +94,17 @@ macro_rules! row_layout {
 pub use crate::row_layout;
 
 use super::tiles::Words;
+use bad_econ_compute::kernel::prelude::*;
 use core::marker::PhantomData;
-use cubecl::prelude::*;
 
-#[derive(CubeType, Clone, Copy)]
+#[derive(KernelType, Clone, Copy)]
 pub struct RowIndex {
     offset: usize,
     count: usize,
     index: usize,
 }
 
-#[cube]
+#[device_fn]
 impl RowIndex {
     pub fn new(offset: usize, count: usize, index: usize) -> RowIndex {
         RowIndex {
@@ -128,16 +128,16 @@ impl ColumnIndex for u32 {
     }
 }
 
-#[derive(CubeType, Clone)]
+#[derive(KernelType, Clone)]
 #[expand(derive(Clone))]
 pub struct Columns<C: ColumnIndex> {
     words: Words,
     stride: u32,
-    #[cube(comptime)]
+    #[fixed]
     index: PhantomData<C>,
 }
 
-#[cube]
+#[device_fn]
 impl<C: ColumnIndex> Columns<C> {
     pub fn new(words: &Words, stride: u32) -> Columns<C> {
         Columns::<C> {
@@ -153,16 +153,16 @@ impl<C: ColumnIndex> Columns<C> {
     }
 }
 
-#[derive(CubeType, Clone)]
+#[derive(KernelType, Clone)]
 #[expand(derive(Clone))]
 pub struct ColumnsMut<C: ColumnIndex> {
     words: Words,
     stride: u32,
-    #[cube(comptime)]
+    #[fixed]
     index: PhantomData<C>,
 }
 
-#[cube]
+#[device_fn]
 impl<C: ColumnIndex> ColumnsMut<C> {
     pub fn new(words: &Words, stride: u32) -> ColumnsMut<C> {
         ColumnsMut::<C> {
@@ -228,7 +228,7 @@ mod tests {
         assert!(ProbeTicks::WORDS == 10);
     };
 
-    #[derive(CubeType, CubeLaunch)]
+    #[derive(KernelType, KernelArgs)]
     struct ViewInput {
         columns: Words,
         indices: Words,

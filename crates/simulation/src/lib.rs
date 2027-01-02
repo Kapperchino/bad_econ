@@ -147,8 +147,7 @@ impl Simulation {
         mut initial: State,
         device: Device,
     ) -> Result<Self> {
-        let mut device = device.metered();
-        device.use_current_stream();
+        let device = device.metered();
         let required = MemoryEstimate::of(&scenario).bytes().max(
             initial.values.bytes() as u64
                 + ledger_ticks(&scenario, initial.actors.len()) as u64

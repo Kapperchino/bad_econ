@@ -231,7 +231,7 @@ impl Builder {
         self.statement(Statement::ControlBarrier(naga::Barrier::STORAGE));
     }
 
-    pub fn sync_cube(&self) {
+    pub fn sync_group(&self) {
         self.statement(Statement::ControlBarrier(naga::Barrier::WORK_GROUP));
     }
 

@@ -1,12 +1,5 @@
 use super::{AccessScope, ColumnId, FaultId, SystemSpec, Touch, trace::Trace};
-use cubecl::{
-    ir::{
-        dialect::memory::{DeclareVariableOp, LoadOp, StoreOp},
-        pliron::basic_block::BasicBlock,
-        prelude::{Context, Operation, Ptr, Value},
-    },
-    prelude::{NativeExpand, Scope},
-};
+use crate::kernel::prelude::{NativeExpand, Scope};
 use std::cell::RefCell;
 
 thread_local! {
@@ -44,7 +37,7 @@ pub struct Glimpse {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct RowEdit {
     index: usize,
-    block: Ptr<BasicBlock>,
+    block: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,7 +62,7 @@ struct Anchor {
 
 struct WriteBlock {
     table: &'static str,
-    block: Ptr<BasicBlock>,
+    block: usize,
     cells: Vec<CellWrite>,
 }
 
@@ -85,7 +78,7 @@ struct Tracked {
 }
 
 impl Tracked {
-    fn write(&mut self, table: &'static str, block: Ptr<BasicBlock>) -> &mut WriteBlock {
+    fn write(&mut self, table: &'static str, block: usize) -> &mut WriteBlock {
         let index = self
             .writes
             .iter()
@@ -101,13 +94,13 @@ impl Tracked {
         &mut self.writes[index]
     }
 
-    fn anchor(&self, ctx: &Context, table: &'static str) -> Option<Anchor> {
+    fn anchor(&self, ctx: &Scope, table: &'static str) -> Option<Anchor> {
         let writes = self.writes.iter().filter(|write| write.table == table);
         let mut roots = writes.clone().filter(|site| {
             let mut ancestors =
                 std::iter::successors(Some(site.block), |&at| match Some(at) == self.index.block {
                     true => None,
-                    false => at.deref(ctx).get_parent_block(ctx),
+                    false => ctx.parent(at),
                 })
                 .skip(1);
             !ancestors.any(|at| writes.clone().any(|other| other.block == at))
@@ -132,13 +125,13 @@ struct Reference {
 struct Tracking {
     references: Vec<Reference>,
     touches: Vec<RowTouch>,
-    current: Value,
-    root: Option<Ptr<BasicBlock>>,
+    current: NativeExpand<u32>,
+    root: Option<usize>,
     rows: Vec<Tracked>,
 }
 
 impl Tracking {
-    fn path(&self, ctx: &Context, index: &RowIndex) -> Option<Vec<ColumnId>> {
+    fn path(&self, ctx: &Scope, index: &RowIndex) -> Option<Vec<ColumnId>> {
         let mut row = index.original(ctx);
         let mut path = Vec::new();
         for reference in self.references.iter().rev() {
@@ -152,17 +145,17 @@ impl Tracking {
 
     fn finish(self, scope: &Scope, mut trace: Trace) -> Trace {
         for touch in &self.touches {
-            trace.route(touch.column, self.path(scope.ctx(), &touch.index));
+            trace.route(touch.column, self.path(scope, &touch.index));
         }
         for (edit, row) in trace.edits.iter_mut().zip(self.rows) {
-            edit.alignment = match row.index.original(scope.ctx()) == self.current {
+            edit.alignment = match row.index.original(scope) == self.current {
                 true => Alignment::Current,
                 false => Alignment::Indirect,
             };
             edit.anchors = edit
                 .tables
                 .iter()
-                .filter_map(|table| row.anchor(scope.ctx(), table))
+                .filter_map(|table| row.anchor(scope, table))
                 .collect();
         }
         trace
@@ -204,46 +197,19 @@ impl Edit {
 
 #[derive(PartialEq, Eq)]
 struct RowIndex {
-    block: Option<Ptr<BasicBlock>>,
-    row: Value,
+    block: Option<usize>,
+    row: NativeExpand<u32>,
 }
 
 impl RowIndex {
-    fn stored(ctx: &Context, value: Value) -> Option<Value> {
-        let read = value.defining_op()?;
-        Operation::is_op::<LoadOp>(read, ctx).then_some(())?;
-        let local = read.deref(ctx).get_operand(0);
-        Operation::is_op::<DeclareVariableOp>(local.defining_op()?, ctx).then_some(())?;
-        let mut writes = local
-            .uses(ctx)
-            .into_iter()
-            .map(|usage| usage.user_op())
-            .filter(|&op| !Operation::is_op::<LoadOp>(op, ctx));
-        let write = writes.next()?;
-        (writes.next().is_none() && Operation::is_op::<StoreOp>(write, ctx)).then_some(())?;
-        let store = write.deref(ctx);
-        let block = store.get_parent_block()?;
-        let use_site = std::iter::successors(Some(read), |&op| op.deref(ctx).get_parent_op(ctx))
-            .find(|op| op.deref(ctx).get_parent_block() == Some(block))?;
-        let earlier = block
-            .iter(ctx)
-            .take_while(|&op| op != use_site)
-            .any(|op| op == write);
-        (store.get_operand(0) == local && earlier).then(|| store.get_operand(1))
-    }
-
     fn of(scope: &Scope, row: NativeExpand<u32>) -> Self {
-        let block = scope.inserter().get_insertion_block(scope.ctx());
         Self {
-            block,
-            row: row.expand.read_value(scope),
+            block: Some(scope.block()),
+            row,
         }
     }
-
-    fn original(&self, ctx: &Context) -> Value {
-        std::iter::successors(Some(self.row), |&at| Self::stored(ctx, at))
-            .last()
-            .expect("initial row")
+    fn original(&self, s: &Scope) -> NativeExpand<u32> {
+        s.original(self.row)
     }
 }
 
@@ -253,7 +219,7 @@ impl RowEdit {
             Expanding::Watching(trace, tracking) => {
                 let rows = &mut tracking.rows;
                 let mut key = RowIndex::of(scope, row);
-                key.row = key.original(scope.ctx());
+                key.row = key.original(scope);
                 let block = key.block;
                 let index = rows
                     .iter()
@@ -287,15 +253,12 @@ impl RowEdit {
     pub fn write(&self, scope: &Scope, column: ColumnId, key: NativeExpand<u32>) {
         EXPANDING.with_borrow_mut(|expanding| {
             if let Expanding::Watching(trace, tracking) = expanding
-                && let Some(block) = scope.inserter().get_insertion_block(scope.ctx())
+                && let Some(block) = Some(scope.block())
             {
                 let edit = &mut trace.edits[self.index];
                 let site = tracking.rows[self.index].write(column.table, block);
-                if key.constant().is_some() {
-                    let cell = CellWrite {
-                        column,
-                        key: key.__expand_into_lit_unchecked_method(scope),
-                    };
+                if let Some(key) = key.constant() {
+                    let cell = CellWrite { column, key };
                     if !site.cells.contains(&cell) {
                         site.cells.push(cell);
                     }
@@ -346,8 +309,8 @@ pub(super) fn watching(
     let tracking = Tracking {
         references: Vec::new(),
         touches: Vec::new(),
-        root: table.and_then(|_| scope.inserter().get_insertion_block(scope.ctx())),
-        current: RowIndex::of(scope, current).original(scope.ctx()),
+        root: table.map(|_| scope.block()),
+        current: RowIndex::of(scope, current).original(scope),
         rows: Vec::new(),
     };
     let _expansion = Expansion::begin(Expanding::Watching(Trace::new(), tracking));

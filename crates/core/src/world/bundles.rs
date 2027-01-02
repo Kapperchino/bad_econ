@@ -162,7 +162,10 @@ impl SystemParam for Shelves {
 
     fn fetch(unit: &Unit<'_>) -> ShelvesExpand {
         ShelvesExpand {
-            words: unit.arguments.read::<Words>(Baker::NAME).clone_unchecked(),
+            words: unit
+                .arguments
+                .read::<Words>(Baker::NAME)
+                .capture(unit.scope, Capture::Alias),
         }
     }
 }

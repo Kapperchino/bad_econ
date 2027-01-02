@@ -2,20 +2,12 @@ use super::{
     Access, AccessScope, Arguments, ColumnId, ConfigId, FaultId, Glimpse, Grasp, LaneMode, Place,
     Reach, SpecKey, StandIn, Standpoint, StreamBindings, System, SystemParam, SystemSpec, Touch,
     Unit, View,
-    argument::{digest, scratch_settings},
+    argument::digest,
     declared::{Edit, watching},
     program::thread_members,
 };
+use crate::kernel::prelude::*;
 use crate::memo::Memo;
-use cubecl::{
-    ir::{
-        dialect::{branch::RangeLoopOp, general::ReadBuiltinOp},
-        interfaces::Synchronizes,
-        pliron::builtin::attributes::IntegerAttr,
-        prelude::{Context, Op, Operation, OperationPtrExt, Ptr, const_operand},
-    },
-    prelude::*,
-};
 use std::{
     collections::{BTreeMap, BTreeSet},
     hash::{Hash, Hasher},
@@ -235,36 +227,10 @@ struct Instructions {
 
 impl Instructions {
     fn of(scope: &Scope) -> Self {
-        let mut instructions = Self::default();
-        instructions.visit(scope.ctx(), scope.state().entry_func.get_operation(), 1);
-        instructions
-    }
-
-    fn iterations(ctx: &Context, op: Ptr<Operation>) -> Option<usize> {
-        op.as_op::<RangeLoopOp>(ctx)?;
-        let bound = |index| {
-            let value = const_operand::<IntegerAttr>(ctx, op, index)?.value();
-            usize::try_from(value.to_i128()).ok()
-        };
-        let start = bound(0)?;
-        let end = bound(1)?;
-        let step = std::num::NonZeroUsize::new(bound(2)?)?;
-        Some(end.saturating_sub(start).div_ceil(step.get()))
-    }
-
-    fn visit(&mut self, ctx: &Context, op: Ptr<Operation>, executions: usize) {
-        self.count = self.count.saturating_add(executions);
-        self.private_words += super::source::local_array_words(ctx, op);
-        self.positioned +=
-            usize::from(op.is_op::<ReadBuiltinOp>(ctx) || op.impls::<dyn Synchronizes>(ctx));
-        if op.deref(ctx).num_regions() > 0 {
-            let repeats = Self::iterations(ctx, op).unwrap_or(1);
-            let nested = executions.saturating_mul(repeats);
-            op.deref(ctx)
-                .regions()
-                .flat_map(|region| region.iter(ctx))
-                .flat_map(|block| block.iter(ctx))
-                .for_each(|child| self.visit(ctx, child, nested));
+        Self {
+            count: scope.operations.get(),
+            private_words: scope.private_words.get(),
+            positioned: scope.positions.get(),
         }
     }
 
@@ -466,11 +432,7 @@ impl Trace {
     }
 
     fn under<S: System>(system: &S, declared: &SystemSpec, stand_ins: &[StandIn]) -> Self {
-        let settings = match super::RuleSource::enabled() {
-            true => scratch_settings().debug_info(cubecl::ir::settings::DebugInfo::LineTables),
-            false => scratch_settings(),
-        };
-        let mut builder = KernelBuilder::new(settings);
+        let mut builder = KernelBuilder::default();
         let arguments = Arguments::standing(stand_ins, &mut builder);
         let scope = &builder.scope;
         let members = thread_members::expand(scope, TRACE_WIDTH);

@@ -7,11 +7,11 @@ use crate::{
     table::{Column, Domain, LinksTo},
 };
 use bad_econ_compute::GpuBuffer;
+use bad_econ_compute::kernel::prelude::*;
 use bad_econ_compute::{
     parallel::search::{SortedProbe, SortedProbeExpand, partition_point},
     system::{AsBufferArg, FrameArg, Gathering, InstanceArgument, TallyId, TallyUse},
 };
-use cubecl::prelude::*;
 use std::{any::type_name, marker::PhantomData};
 
 pub trait List: 'static {
@@ -27,16 +27,16 @@ fn id<L: List>() -> TallyId {
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 struct Slots<R: 'static> {
     words: Words,
     capacity: u32,
     flags: u32,
-    #[cube(comptime)]
+    #[fixed]
     record: PhantomData<R>,
 }
 
-#[cube]
+#[device_fn]
 impl<R: Record> Slots<R> {
     #[allow(dead_code)]
     fn over(input: &StreamInput) -> Slots<R> {
@@ -81,13 +81,13 @@ impl<R: Record> Slots<R> {
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Listing<L: List> {
     slots: Slots<L::Row>,
     at: u32,
 }
 
-#[cube]
+#[device_fn]
 impl<L: List> Listing<L> {
     #[allow(dead_code)]
     fn open(input: &StreamInput, at: u32) -> Listing<L> {
@@ -119,7 +119,7 @@ impl<L: List> SystemParam for Listing<L> {
     }
 }
 
-#[derive(CubeType, CubeLaunch, FrameArg)]
+#[derive(KernelType, KernelArgs, FrameArg)]
 pub struct ManyInput {
     words: Words,
     added: AtomicWords,
@@ -153,13 +153,13 @@ impl ManyInput {
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct ListMany<L: List> {
     slots: Slots<L::Row>,
     added: AtomicWords,
 }
 
-#[cube]
+#[device_fn]
 impl<L: List> ListMany<L> {
     #[allow(dead_code)]
     fn over(input: &ManyInput) -> ListMany<L> {
@@ -204,12 +204,12 @@ impl<L: List> SystemParam for ListMany<L> {
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Listed<L: List> {
     slots: Slots<L::Row>,
 }
 
-#[cube]
+#[device_fn]
 impl<L: List> Listed<L> {
     #[allow(dead_code)]
     fn over(input: &StreamInput) -> Listed<L> {
@@ -231,7 +231,7 @@ impl<L: List> Listed<L> {
     }
 }
 
-#[cube]
+#[device_fn]
 impl<L: List<Row = Trade>> Listed<L> {
     pub fn trades(&self) -> TradeRows {
         TradeRows::new(
@@ -241,12 +241,12 @@ impl<L: List<Row = Trade>> Listed<L> {
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Invoices {
     slots: Slots<Invoice>,
 }
 
-#[cube]
+#[device_fn]
 impl<L: List<Row = Invoice>> Listed<L> {
     pub fn invoices(&self) -> Invoices {
         Invoices {
@@ -260,7 +260,7 @@ impl<L: List<Row = Invoice>> Listed<L> {
     }
 }
 
-#[cube]
+#[device_fn]
 impl Invoices {
     pub fn at(&self, row: u32) -> Invoice {
         self.slots.load(row)
@@ -298,16 +298,16 @@ impl<L: List> List for Packed<L> {
     type Row = L::Row;
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 struct FieldProbe {
     words: Words,
     first: u32,
     value: u32,
-    #[cube(comptime)]
+    #[fixed]
     domain: Domain,
 }
 
-#[cube]
+#[device_fn]
 impl SortedProbe for FieldProbe {
     fn precedes(&self, index: u32) -> bool {
         let stored = self.words.get(self.first + index);
@@ -322,14 +322,14 @@ impl SortedProbe for FieldProbe {
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Queue {
     first: u32,
     length: u32,
     lead: u32,
 }
 
-#[cube]
+#[device_fn]
 impl Queue {
     pub fn length(&self) -> u32 {
         self.length
@@ -340,13 +340,13 @@ impl Queue {
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Packed<L: List> {
     slots: Slots<L::Row>,
     count: u32,
 }
 
-#[cube]
+#[device_fn]
 impl<L: List> Packed<L> {
     #[allow(dead_code)]
     fn over(input: &StreamInput) -> Packed<L> {

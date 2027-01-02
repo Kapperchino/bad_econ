@@ -4,6 +4,7 @@ use super::{
     stage::group_count, tiling::count_binding,
 };
 use crate::GpuBuffer;
+use crate::runtime::Grid;
 use crate::{
     Device,
     capabilities::{SIMDGROUP_WIDTH, SharedMemory},
@@ -15,7 +16,7 @@ use crate::{
     storage::{tiles::Words, words::ceildiv},
     system::AsBufferArg,
 };
-use cubecl::prelude::*;
+use bad_econ_compute::kernel::prelude::*;
 use std::sync::Arc;
 
 const FUSED_WIDTH: u32 = MAX_WORKGROUP_SIZE;
@@ -55,15 +56,15 @@ impl Step {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(KernelType, KernelArgs)]
 pub struct CallInput {
     words: Box<[Atomic<u32>]>,
     first: u32,
     stride: u32,
-    rows_per_group: Sequence<u32>,
+    rows_per_group: FixedSequence<u32>,
 }
 
-#[cube]
+#[device_fn]
 impl CallInput {
     pub fn call(&self, part: u32, rows: u32, #[comptime] place: usize) {
         let call = self.first + comptime!(place as u32) * self.stride;
@@ -105,14 +106,14 @@ impl Pace {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(KernelType, KernelArgs)]
 pub(super) struct Roster {
-    pub counts: Sequence<u32>,
-    pub tables: Sequence<Words>,
+    pub counts: FixedSequence<u32>,
+    pub tables: FixedSequence<Words>,
     pub first: u32,
     pub parts: u32,
     pub past_groups: u32,
-    #[cube(comptime)]
+    #[fixed]
     pub gathering: Gathering,
 }
 
@@ -132,21 +133,21 @@ impl Gathering {
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 struct PastGroups {
     table: Words,
     first: u32,
     group: u32,
 }
 
-#[cube]
+#[device_fn]
 impl SortedProbe for PastGroups {
     fn precedes(&self, index: u32) -> bool {
         self.table.get(self.first + index) <= self.group
     }
 }
 
-#[cube]
+#[device_fn]
 impl Roster {
     fn count(&self, part: u32, #[comptime] at: usize) -> u32 {
         match comptime!(self.gathering) {
@@ -217,7 +218,7 @@ impl Roster {
     }
 }
 
-#[cube]
+#[device_fn]
 fn teammate(unit: u32, team: u32, part: u32, #[comptime] lanes: u32) -> Members {
     Members {
         unit,
@@ -228,7 +229,7 @@ fn teammate(unit: u32, team: u32, part: u32, #[comptime] lanes: u32) -> Members 
     }
 }
 
-#[cube]
+#[device_fn]
 fn walk_alone(
     input: &StageInput,
     roster: &Roster,
@@ -278,7 +279,7 @@ fn walk_alone(
     }
 }
 
-#[cube]
+#[device_fn]
 fn walk_spread(input: &StageInput, roster: &Roster, members: &Members, #[comptime] step: Step) {
     let count = roster.count(members.part, comptime!(0usize));
     match comptime!(step.work) {
@@ -310,7 +311,7 @@ fn walk_spread(input: &StageInput, roster: &Roster, members: &Members, #[comptim
     }
 }
 
-#[cube]
+#[device_fn]
 fn walk_steps(
     input: &StageInput,
     roster: &Roster,
@@ -327,29 +328,29 @@ fn walk_steps(
     }
 }
 
-#[cube]
+#[device_fn]
 pub(super) fn thread_members(#[comptime] width: u32) -> Members {
     Members {
         unit: UNIT_POS,
         width,
-        item: CUBE_POS as u32 * width + UNIT_POS,
-        group: CUBE_POS as u32,
+        item: WORKGROUP_INDEX as u32 * width + UNIT_POS,
+        group: WORKGROUP_INDEX as u32,
         part: 0u32,
     }
 }
 
-#[cube]
+#[device_fn]
 pub(super) fn part_members(#[comptime] width: u32) -> Members {
     Members {
         unit: UNIT_POS,
         width,
         item: UNIT_POS,
         group: 0u32,
-        part: CUBE_POS as u32,
+        part: WORKGROUP_INDEX as u32,
     }
 }
 
-#[cube(launch)]
+#[device_fn]
 pub(super) fn walk_instances(input: StageInput, #[comptime] pace: Pace) {
     match comptime!(pace.clone()) {
         Pace::Fused(steps) => walk_steps(&input, input.roster(), &input.seated(), steps),
@@ -358,7 +359,7 @@ pub(super) fn walk_instances(input: StageInput, #[comptime] pace: Pace) {
     input.settle();
 }
 
-#[cube(launch)]
+#[device_fn]
 pub(super) fn walk_program(
     input: StageInput,
     roster: Roster,
@@ -883,14 +884,13 @@ impl Program {
         device: &Device,
         launch: &Launch,
         calls: Option<Calls<'_>>,
-    ) -> (CubeCount, RosterLaunch) {
+    ) -> (Grid, RosterLaunch) {
         match (launch.summons, calls) {
             (Summons::Called(place), Some(calls)) => {
                 let at = self.called_at(calls, place);
-                let mut tables = SequenceArg::new();
-                tables.push(calls.words.buffer_arg());
+                let tables = vec![calls.words.buffer_arg()];
                 (
-                    CubeCount::Dynamic(count_binding(calls.words, at)),
+                    Grid::Dynamic(count_binding(calls.words, at)),
                     RosterLaunch {
                         counts: SequenceArg::new(),
                         tables,
@@ -953,7 +953,7 @@ mod tests {
     const STRIDE: usize = 6000;
     const CANDIDATES: usize = 100;
 
-    #[derive(CubeType, CubeLaunch)]
+    #[derive(KernelType, KernelArgs)]
     struct LedgerInput {
         rows: Words,
         counts: Words,
@@ -962,7 +962,7 @@ mod tests {
         scores: Words,
     }
 
-    #[cube]
+    #[device_fn]
     impl LedgerInput {
         fn at(&self, part: u32, item: u32) -> u32 {
             part * comptime!(STRIDE as u32) + item
@@ -1000,7 +1000,7 @@ mod tests {
         input.rows.set(at, value);
     }
 
-    #[cube]
+    #[device_fn]
     fn choose(input: &mut LedgerInput, at: u32, sought: u32, group: &Group) {
         let mut key = max_word();
         let mut id = max_word();
@@ -1077,7 +1077,7 @@ mod tests {
         }
     }
 
-    #[derive(CubeType, CubeLaunch)]
+    #[derive(KernelType, KernelArgs)]
     struct VisitInput {
         visits: Words,
         groups: Words,

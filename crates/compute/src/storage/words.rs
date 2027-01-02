@@ -2,18 +2,18 @@ use crate::storage::{
     flags::{FaultFlags, KernelFaults},
     layout::*,
 };
-use cubecl::prelude::*;
+use bad_econ_compute::kernel::prelude::*;
 
 pub const PRICE_INDEX_BITS: u32 = 5;
 pub const PRICE_INDEX_LIMIT: u32 = 1 << PRICE_INDEX_BITS;
-pub type Ticks = Vector<u32, Const<TICK_WORDS>>;
-#[derive(CubeType, Clone, Copy)]
+pub type Ticks = WordPair;
+#[derive(KernelType, Clone, Copy)]
 pub struct CheckedTicks {
     pub value: Ticks,
     pub faults: KernelFaults,
 }
 
-#[cube]
+#[device_fn]
 impl CheckedTicks {
     pub fn ceiling_ratio(value: Ticks, numerator: u32, denominator: u32) -> Self {
         TickDivisor {
@@ -53,27 +53,25 @@ impl CheckedTicks {
     }
 }
 
-#[cube]
+#[device_fn]
 pub fn ticks(low: u32, high: u32) -> Ticks {
-    let mut result = Ticks::new(low);
-    result.insert(HIGH_WORD, high);
-    result
+    Ticks::new(low, high)
 }
-#[cube]
+#[device_fn]
 pub fn zero() -> Ticks {
     ticks(0, 0)
 }
-#[cube]
+#[device_fn]
 pub fn equal(a: Ticks, b: Ticks) -> bool {
     a.extract(LOW_WORD) == b.extract(LOW_WORD) && a.extract(HIGH_WORD) == b.extract(HIGH_WORD)
 }
-#[cube]
+#[device_fn]
 pub fn lt(a: Ticks, b: Ticks) -> bool {
     a.extract(HIGH_WORD) < b.extract(HIGH_WORD)
         || (a.extract(HIGH_WORD) == b.extract(HIGH_WORD)
             && a.extract(LOW_WORD) < b.extract(LOW_WORD))
 }
-#[cube]
+#[device_fn]
 pub fn plus(a: Ticks, b: Ticks) -> CheckedTicks {
     let low = a.extract(LOW_WORD) + b.extract(LOW_WORD);
     let carry = u32::cast_from(low < a.extract(LOW_WORD));
@@ -87,7 +85,7 @@ pub fn plus(a: Ticks, b: Ticks) -> CheckedTicks {
         ),
     }
 }
-#[cube]
+#[device_fn]
 pub fn minus(a: Ticks, b: Ticks) -> Ticks {
     ticks(
         a.extract(LOW_WORD) - b.extract(LOW_WORD),
@@ -96,19 +94,19 @@ pub fn minus(a: Ticks, b: Ticks) -> Ticks {
             - u32::cast_from(a.extract(LOW_WORD) < b.extract(LOW_WORD)),
     )
 }
-#[cube]
+#[device_fn]
 pub fn minimum(a: Ticks, b: Ticks) -> Ticks {
     select(lt(a, b), a, b)
 }
-#[cube]
+#[device_fn]
 pub fn maximum(a: Ticks, b: Ticks) -> Ticks {
     select(lt(a, b), b, a)
 }
-#[cube]
+#[device_fn]
 pub fn positive(a: Ticks, b: Ticks) -> Ticks {
     select(lt(a, b), zero(), minus(a, b))
 }
-#[cube]
+#[device_fn]
 fn doubled(value: Ticks) -> Ticks {
     ticks(
         value.extract(LOW_WORD) << 1,
@@ -116,11 +114,11 @@ fn doubled(value: Ticks) -> Ticks {
     )
 }
 
-#[cube]
+#[device_fn]
 pub fn times32(a: u32, b: u32) -> Ticks {
     ticks(a * b, u32::mul_hi(a, b))
 }
-#[cube]
+#[device_fn]
 pub fn times(a: Ticks, b: u32) -> CheckedTicks {
     let low = times32(a.extract(LOW_WORD), b);
     let high = times32(a.extract(HIGH_WORD), b);
@@ -133,30 +131,30 @@ pub fn times(a: Ticks, b: u32) -> CheckedTicks {
         ),
     }
 }
-#[cube]
+#[device_fn]
 pub fn native(value: Ticks) -> u64 {
     u64::cast_from(value.extract(LOW_WORD)) | (u64::cast_from(value.extract(HIGH_WORD)) << 32)
 }
 
-#[cube]
+#[device_fn]
 pub fn narrowed(value: u64) -> Ticks {
     ticks(u32::cast_from(value), u32::cast_from(value >> 32))
 }
 
-#[cube]
+#[device_fn]
 pub fn divide(a: Ticks, b: u32) -> Ticks {
     let quotient = WordDivisor::new(b).quotient(a.extract(HIGH_WORD), a.extract(LOW_WORD));
     select(b == 0, ticks(u32::MAX, u32::MAX), quotient)
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 struct WordDivisor {
     value: u32,
     shift: u32,
     normalized: u32,
 }
 
-#[cube]
+#[device_fn]
 impl WordDivisor {
     fn new(whole: u32) -> WordDivisor {
         let value = max(whole, 1);
@@ -187,7 +185,7 @@ impl WordDivisor {
     }
 }
 
-#[cube]
+#[device_fn]
 pub fn portion(amount: u64, part: u32, whole: u32) -> u64 {
     let divisor = WordDivisor::new(whole);
     let weight = min(part, whole);
@@ -205,7 +203,7 @@ pub fn portion(amount: u64, part: u32, whole: u32) -> u64 {
     native(result) + (u64::cast_from(prefix) << 32)
 }
 
-#[cube]
+#[device_fn]
 pub fn portion32(amount: u32, part: u32, whole: u32) -> u32 {
     let weight = min(part, whole);
     let high = u32::mul_hi(amount, weight);
@@ -218,7 +216,7 @@ pub fn portion32(amount: u32, part: u32, whole: u32) -> u32 {
     }
 }
 
-#[cube]
+#[device_fn]
 pub fn quotient(value: u64, divisor: u64) -> u64 {
     let small = narrowed(divisor);
     if small.extract(HIGH_WORD) == 0 {
@@ -228,17 +226,17 @@ pub fn quotient(value: u64, divisor: u64) -> u64 {
     }
 }
 
-#[cube]
+#[device_fn]
 pub fn quotient_up(value: u64, divisor: u64) -> u64 {
     quotient(value + divisor - 1, divisor)
 }
 
-#[cube]
+#[device_fn]
 pub fn remainder(value: u64, divisor: u64) -> u64 {
     value - quotient(value, divisor) * divisor
 }
 
-#[cube]
+#[device_fn]
 fn long_quotient(value: u64, divisor: u64) -> u64 {
     let shift = narrowed(divisor).extract(HIGH_WORD).leading_zeros();
     let leading = narrowed(divisor << u64::cast_from(shift)).extract(HIGH_WORD) | NORMALIZED;
@@ -249,13 +247,13 @@ fn long_quotient(value: u64, divisor: u64) -> u64 {
     lower + u64::cast_from(value - lower * divisor >= divisor)
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 struct LimbDivision {
     digit: u32,
     remainder: u32,
 }
 
-#[cube]
+#[device_fn]
 impl LimbDivision {
     fn of(head: u32, next: u32, divisor: u32) -> LimbDivision {
         let leading = divisor >> LIMB_BITS;
@@ -278,7 +276,7 @@ impl LimbDivision {
         (upper.digit << LIMB_BITS) | lower.digit
     }
 }
-#[cube]
+#[device_fn]
 pub fn ratio(a: Ticks, numerator: u32, denominator: u32) -> CheckedTicks {
     TickDivisor {
         value: denominator,
@@ -303,14 +301,14 @@ pub enum Rounding {
     Ceiling,
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 struct TickDivisor {
     value: u32,
-    #[cube(comptime)]
+    #[fixed]
     method: DivisionMethod,
 }
 
-#[cube]
+#[device_fn]
 impl TickDivisor {
     fn fixed(#[comptime] value: u32) -> Self {
         TickDivisor {
@@ -373,16 +371,16 @@ impl TickDivisor {
     }
 }
 
-#[cube]
+#[device_fn]
 pub fn divide_fixed(value: Ticks, #[comptime] denominator: u32) -> Ticks {
     TickDivisor::fixed(denominator).quotient(value)
 }
 
-#[cube]
+#[device_fn]
 pub fn ratio_fixed(value: Ticks, numerator: u32, #[comptime] denominator: u32) -> CheckedTicks {
     TickDivisor::fixed(denominator).ratio(value, numerator)
 }
-#[cube]
+#[device_fn]
 pub fn fraction_index(numerator: Ticks, denominator: Ticks) -> u32 {
     let bounded = minimum(numerator, denominator);
     let mut remainder = bounded;
@@ -397,7 +395,7 @@ pub fn fraction_index(numerator: Ticks, denominator: Ticks) -> u32 {
     }
     select(equal(bounded, denominator), PRICE_INDEX_LIMIT, result)
 }
-#[cube]
+#[device_fn]
 pub fn leading_zeros(value: Ticks) -> u32 {
     let high = value.extract(HIGH_WORD);
     select(
@@ -407,7 +405,7 @@ pub fn leading_zeros(value: Ticks) -> u32 {
     )
 }
 
-#[cube]
+#[device_fn]
 pub fn bounded_product_ratio(a: Ticks, b: Ticks, denominator: Ticks) -> Ticks {
     let blank = leading_zeros(b);
     if leading_zeros(a) + blank >= TICK_BITS && !equal(denominator, zero()) {
@@ -417,14 +415,14 @@ pub fn bounded_product_ratio(a: Ticks, b: Ticks, denominator: Ticks) -> Ticks {
     }
 }
 
-#[cube]
+#[device_fn]
 pub fn bounded_product_ceiling(a: Ticks, b: Ticks, denominator: Ticks) -> Ticks {
     let floor = bounded_product_ratio(a, b, denominator);
     let left = native(a) * native(b) - native(floor) * native(denominator);
     plus(floor, ticks(u32::cast_from(left != 0), 0)).value
 }
 
-#[cube]
+#[device_fn]
 fn long_product_ratio(a: Ticks, b: Ticks, denominator: Ticks, bits: u32) -> Ticks {
     let mut quotient = zero();
     let mut remainder = zero();
@@ -449,7 +447,7 @@ fn long_product_ratio(a: Ticks, b: Ticks, denominator: Ticks, bits: u32) -> Tick
     quotient
 }
 
-#[cube]
+#[device_fn]
 pub fn ceildiv(a: u32, b: u32) -> u32 {
     a / b + u32::cast_from(!a.is_multiple_of(b))
 }
@@ -499,12 +497,12 @@ mod tests {
         }
     );
 
-    #[derive(CubeType, CubeLaunch)]
+    #[derive(KernelType, KernelArgs)]
     struct ArithmeticInput {
         cases: Words,
         output: Words,
         count: u32,
-        #[cube(comptime)]
+        #[fixed]
         fixed_divisor: Option<u32>,
     }
 
@@ -565,12 +563,12 @@ mod tests {
         }
     }
 
-    #[derive(CubeType, CubeLaunch)]
+    #[derive(KernelType, KernelArgs)]
     struct FoldedInput {
         output: Words,
-        #[cube(comptime)]
+        #[fixed]
         value: u64,
-        #[cube(comptime)]
+        #[fixed]
         divisor: u64,
     }
 
@@ -607,7 +605,7 @@ mod tests {
             })
     }
 
-    #[derive(CubeType, CubeLaunch)]
+    #[derive(KernelType, KernelArgs)]
     struct DivisionInput {
         cases: Words,
         output: Words,
@@ -954,7 +952,7 @@ mod tests {
     }
 }
 
-#[cube]
+#[device_fn]
 pub fn divide_up(value: Ticks, divisor: u32, control: &mut [u32]) -> Ticks {
     divide(plus(value, ticks(divisor - 1, 0)).record(control), divisor)
 }

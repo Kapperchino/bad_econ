@@ -774,7 +774,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream, source: Source) -> Resu
         })
         .transpose()?
         .unwrap_or_default();
-    let targets = targets.iter();
+    let targets = targets.iter().map(crate::kernel::identity);
     let ownership = match () {
         _ if crate::syntax::marked(&item.attrs, "model_batch") => quote! {
             let unit = &unit.batch_owner();
@@ -786,7 +786,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream, source: Source) -> Resu
     };
     let binding = context.then(|| {
         quote! {
-            let _context = ::bad_econ_core::model::query::Binding::new(unit, &[#(::std::any::Any::type_id(&#targets)),*]);
+            let _context = ::bad_econ_core::model::query::Binding::new(unit, &[#(#targets),*]);
         }
     });
     let expose = context.then(|| {
@@ -1060,10 +1060,10 @@ pub fn expand(arguments: TokenStream, item: TokenStream, source: Source) -> Resu
         #[allow(unused_imports, unused_mut)]
         mod #body_name {
             use super::*;
-            use cubecl::prelude::*;
-            use cubecl::frontend::Cast as __CubeCast;
+            use bad_econ_compute::kernel::prelude::*;
 
-            #[cubecl::prelude::cube(debug_symbols)]
+
+            #[bad_econ_compute::kernel::prelude::device_fn]
             pub fn body #parameters_of (#parameter #(#patterns: #types),*) #bounds_of #block
 
             pub fn expand #parameters_of (

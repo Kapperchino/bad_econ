@@ -1,18 +1,6 @@
-use cubecl::{
-    ir::{
-        AddressSpace,
-        debug::leaf_line,
-        dialect::memory::{DeclareVariableOp, LoadOp, StoreOp},
-        interfaces::TypedExt,
-        pliron::builtin::ops::ConstantOp,
-        pliron::location::Location,
-        prelude::{Context, Op, Operation, OperationPtrExt, Ptr, Typed, Value},
-        types::{ArrayType, PointerType},
-    },
-    prelude::*,
-};
+use crate::kernel::Scope;
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct SourceWork {
@@ -102,60 +90,6 @@ impl std::fmt::Display for FunctionInfo {
     }
 }
 
-pub(super) fn local_array_words(ctx: &Context, op: Ptr<Operation>) -> usize {
-    match op.is_op::<DeclareVariableOp>(ctx) {
-        true => op
-            .result(ctx)
-            .get_type(ctx)
-            .deref(ctx)
-            .downcast_ref::<PointerType>()
-            .filter(|pointer| {
-                pointer.address_space == AddressSpace::Local
-                    && pointer.inner.deref(ctx).is::<ArrayType>()
-            })
-            .and_then(|pointer| pointer.inner.try_size(ctx))
-            .unwrap_or_default()
-            .div_ceil(4),
-        false => 0,
-    }
-}
-
-struct LiveValue {
-    remaining: usize,
-    words: usize,
-}
-
-#[derive(Default)]
-struct LiveWords {
-    values: HashMap<Value, LiveValue>,
-    current: usize,
-}
-
-impl LiveWords {
-    fn consume(&mut self, operand: Value) {
-        match self.values.get_mut(&operand) {
-            Some(value) if value.remaining == 1 => {
-                self.current -= value.words;
-                self.values.remove(&operand);
-            }
-            Some(value) => value.remaining -= 1,
-            None => (),
-        }
-    }
-
-    fn define(&mut self, ctx: &Context, result: Value) {
-        let remaining = result.num_uses(ctx);
-        if remaining > 0
-            && !result.get_type(ctx).deref(ctx).is::<PointerType>()
-            && let Some(bytes) = result.try_size(ctx)
-        {
-            let words = bytes.div_ceil(4);
-            self.current += words;
-            self.values.insert(result, LiveValue { remaining, words });
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct RuleSource {
     pub name: &'static str,
@@ -182,21 +116,7 @@ impl RuleSource {
     }
 
     pub fn compiler_counts() -> BTreeMap<&'static str, usize> {
-        match Self::enabled() {
-            true => cubecl_opt::passes::unsigned::Unsigned::counts()
-                .into_iter()
-                .chain(cubecl_opt::passes::ranges::RangePass::counts())
-                .chain(cubecl_opt::passes::private::PrivateStorage::counts())
-                .chain(cubecl_opt::passes::simple_cse::SimpleCSEPass::counts())
-                .chain(cubecl_opt::passes::simple_cse::StructuredMotion::counts())
-                .collect(),
-            false => BTreeMap::new(),
-        }
-    }
-
-    fn position(ctx: &Context, loc: &Location) -> Option<String> {
-        let (path, line) = leaf_line(ctx, loc)?;
-        Some(format!("{}:{line}", path.display()))
+        crate::runtime::compiler_counts()
     }
 
     pub(super) fn trace(
@@ -216,59 +136,16 @@ impl RuleSource {
             reads: Vec::new(),
             writes: Vec::new(),
         };
-        summary.record(
-            scope.ctx(),
-            scope.state().entry_func.get_operation(),
-            &mut LiveWords::default(),
+        summary.local_array_words = scope.private_words.get();
+        summary.lines.insert(
+            spec.location.to_string(),
+            SourceWork {
+                operations: scope.operations.get(),
+                blocks: scope.blocks(),
+                global_loads: scope.loads.get(),
+                global_stores: scope.stores.get(),
+            },
         );
         summary
-    }
-
-    fn record(&mut self, ctx: &Context, op: Ptr<Operation>, live: &mut LiveWords) {
-        let operation = op.deref(ctx);
-        let key =
-            Self::position(ctx, operation.loc()).unwrap_or_else(|| self.definition.to_owned());
-        let counts = self.lines.entry(key).or_default();
-        counts.operations += 1;
-        counts.blocks += operation.num_regions();
-        let load = op.is_op::<LoadOp>(ctx);
-        let store = op.is_op::<StoreOp>(ctx);
-        if (load || store)
-            && operation
-                .get_operand(0)
-                .get_type(ctx)
-                .deref(ctx)
-                .downcast_ref::<PointerType>()
-                .is_some_and(|p| matches!(p.address_space, AddressSpace::Global(_)))
-        {
-            counts.global_loads += usize::from(load);
-            counts.global_stores += usize::from(store);
-        }
-        self.local_array_words += local_array_words(ctx, op);
-        operation
-            .operands()
-            .for_each(|operand| live.consume(operand));
-        for child in operation
-            .regions()
-            .flat_map(|region| region.iter(ctx))
-            .flat_map(|block| block.iter(ctx))
-        {
-            self.record(ctx, child, live);
-        }
-        if !op.is_op::<ConstantOp>(ctx) {
-            operation
-                .results()
-                .for_each(|result| live.define(ctx, result));
-        }
-        if live.current > self.peak_value_words {
-            self.peak_value_words = live.current;
-            self.peak_location = Self::position(ctx, operation.loc());
-            self.live_origins.clear();
-            for (result, value) in &live.values {
-                let origin = Self::position(ctx, &result.loc(ctx))
-                    .unwrap_or_else(|| self.definition.to_owned());
-                *self.live_origins.entry(origin).or_default() += value.words;
-            }
-        }
     }
 }

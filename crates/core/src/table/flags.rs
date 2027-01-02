@@ -1,9 +1,9 @@
 use super::{Column, ColumnLoad};
 use crate::gift::{AtomicWords, Giveable, Given};
+use bad_econ_compute::kernel::prelude::*;
 use bad_econ_compute::{storage::tiles::Words, system::GiftKind};
-use cubecl::prelude::*;
 
-#[derive(CubeType, Clone, Copy)]
+#[derive(KernelType, Clone, Copy)]
 #[expand(derive(Clone, Copy))]
 pub struct Flags {
     word: u32,
@@ -13,7 +13,7 @@ impl Flags {
     pub const COUNT: u32 = u32::BITS;
 }
 
-#[cube]
+#[device_fn]
 impl Flags {
     pub fn only(flag: u32) -> Flags {
         Flags { word: 1u32 << flag }
@@ -34,7 +34,7 @@ impl Flags {
     }
 }
 
-#[cube]
+#[device_fn]
 impl ColumnLoad for Flags {
     fn load(words: &Words, at: u32) -> Flags {
         Flags {
@@ -64,7 +64,7 @@ impl Column for Flags {
     }
 }
 
-#[cube]
+#[device_fn]
 impl Given for Flags {
     fn fits(_amount: &Flags) -> bool {
         true
@@ -79,13 +79,13 @@ impl Giveable for Flags {
     const KIND: GiftKind = GiftKind::Flag;
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct DirtyRows {
     pending: u32,
     settled: u32,
 }
 
-#[cube]
+#[device_fn]
 impl DirtyRows {
     pub fn empty() -> DirtyRows {
         DirtyRows {

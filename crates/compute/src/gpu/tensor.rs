@@ -8,26 +8,13 @@ use crate::{
     system,
     system::{Config, Tiling, dispatch},
 };
-use cubecl::prelude::*;
+use bad_econ_compute::kernel::prelude::*;
 
 pub fn same_buffer(recorded: &GpuBuffer, current: &GpuBuffer) -> bool {
-    (
-        recorded.handle.memory.descriptor(),
-        recorded.handle.service,
-        recorded.handle.offset_start,
-        recorded.handle.offset_end,
-        recorded.handle.size(),
-        &recorded.meta,
-        recorded.dtype,
-    ) == (
-        current.handle.memory.descriptor(),
-        current.handle.service,
-        current.handle.offset_start,
-        current.handle.offset_end,
-        current.handle.size(),
-        &current.meta,
-        current.dtype,
-    )
+    recorded.handle.id == current.handle.id
+        && recorded.handle.range() == current.handle.range()
+        && recorded.meta == current.meta
+        && recorded.dtype == current.dtype
 }
 
 pub fn copy(device: &Device, source: &GpuBuffer, target: &GpuBuffer) {
@@ -63,7 +50,7 @@ pub fn word_slice(tensor: &GpuBuffer, offset: usize, words: usize) -> GpuBuffer 
     )
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(KernelType, KernelArgs)]
 struct CopyInput {
     source: Words,
     target: Words,
@@ -91,13 +78,13 @@ mod tests {
         let source = device.tensor(&[5, 6, 7, 8]);
         let target = device.tensor(&[1, 2, 3, 4]);
         let input = CopyInputLaunch {
-            source: unsafe { BufferArg::from_raw_parts(source.handle.clone(), 2) },
+            source: BufferArg::new(source.handle.clone(), 2),
             target: target.buffer_arg(),
             count: 4,
         };
         assert_eq!(
             launch(&device, copy_words, Tiling::items(4), input),
-            Compiler::CubeCl
+            Compiler::General
         );
         assert_eq!(device.read(&target)?, [5, 6, 0, 0]);
         Ok(())

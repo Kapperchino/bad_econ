@@ -50,8 +50,8 @@ use crate::{
     world::{Offer, World},
 };
 use anyhow::Result;
+use bad_econ_compute::kernel::prelude::LaunchArg;
 use bad_econ_compute::system::{BoundArgument, Constant, FaultId, Resource, ResourceTouch, Tiling};
-use cubecl::prelude::LaunchArg;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

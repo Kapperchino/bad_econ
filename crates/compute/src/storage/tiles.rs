@@ -1,8 +1,8 @@
-use super::layout::{HIGH_WORD, LOW_WORD, WORD_BYTES};
+use super::layout::{HIGH_WORD, LOW_WORD};
 use super::words::{Ticks, native, plus, ticks};
 use crate::system::{FrameArg, FrameContents, StandIn, shader::ShaderInput};
+use bad_econ_compute::kernel::prelude::*;
 use bad_econ_shader::Buffer;
-use cubecl::prelude::*;
 
 impl<'a> From<&'a mut WordsExpand> for &'a WordsExpand {
     fn from(words: &'a mut WordsExpand) -> Self {
@@ -10,7 +10,7 @@ impl<'a> From<&'a mut WordsExpand> for &'a WordsExpand {
     }
 }
 
-#[derive(CubeType, Clone)]
+#[derive(KernelType, Clone)]
 #[expand(derive(Clone))]
 pub struct Words {
     buffer: Box<[u32]>,
@@ -18,7 +18,7 @@ pub struct Words {
     len: u32,
 }
 
-#[cube]
+#[device_fn]
 impl Words {
     #[allow(dead_code)]
     fn whole(buffer: Box<[u32]>) -> Words {
@@ -79,12 +79,12 @@ impl Words {
     }
 }
 
-#[derive(CubeType, Clone)]
+#[derive(KernelType, Clone)]
 pub struct Row {
     words: Words,
 }
 
-#[cube]
+#[device_fn]
 impl Row {
     pub fn of(table: &Words, row: u32, width: u32) -> Row {
         Row {
@@ -111,11 +111,11 @@ impl Row {
 
 impl Words {
     pub fn stand_in(label: &str) -> StandIn {
-        StandIn::new::<Self>(label, Self::standing())
+        StandIn::new::<Self>(label, ())
     }
 
     pub fn standing() -> <Self as LaunchArg>::CompilationArg {
-        BufferCompilationArg { inplace: None }
+        Default::default()
     }
 }
 
@@ -124,12 +124,7 @@ impl LaunchArg for Words {
     type CompilationArg = <Box<[u32]> as LaunchArg>::CompilationArg;
 
     fn register(arg: Self::RuntimeArg, launcher: &mut KernelLauncher) -> Self::CompilationArg {
-        let inplace = match &arg {
-            BufferArg::Handle { .. } => None,
-            BufferArg::Alias { input_pos, .. } => Some(*input_pos),
-        };
-        launcher.register_buffer(arg, WORD_BYTES, 1);
-        BufferCompilationArg { inplace }
+        launcher.register_buffer(arg);
     }
 
     fn expand(arg: &Self::CompilationArg, builder: &mut KernelBuilder) -> WordsExpand {
@@ -164,7 +159,7 @@ mod tests {
     const EXTENT: usize = 16;
     const GUARD: u32 = 0xA5A5_A5A5;
 
-    #[derive(CubeType, CubeLaunch)]
+    #[derive(KernelType, KernelArgs)]
     struct OverhangInput {
         target: Words,
     }
@@ -174,6 +169,72 @@ mod tests {
         let mut target = input.value.target;
         target.set(members.item, members.item);
         target.set(members.item + comptime!(EXTENT as u32), members.item);
+    }
+
+    #[system(threads)]
+    fn alternatives(input: Config<OverhangInput>, members: Members) {
+        let mut target = input.value.target;
+        let row = members.item;
+        let code = match target.get(row) {
+            1 | 2 | 4 => 11u32,
+            7 => 13u32,
+            _ => 17u32,
+        };
+        target.set(row, code);
+    }
+
+    #[test]
+    fn alternatives_compare_each_pattern_on_gpu() -> anyhow::Result<()> {
+        let device = crate::testing::device(64)?;
+        let target = device.tensor(&[0, 1, 2, 3, 4, 7, 8]);
+        dispatch(
+            &device,
+            alternatives,
+            Tiling::items(7),
+            OverhangInputLaunch {
+                target: target.buffer_arg(),
+            },
+        );
+        assert_eq!(device.read(&target)?, [17, 11, 11, 17, 11, 13, 17]);
+        Ok(())
+    }
+
+    #[system(threads)]
+    fn conditional_window(input: Config<OverhangInput>, members: Members) {
+        let target = input.value.target;
+        let row = members.item;
+        let mut window = target.window(row * 2);
+        let original = window.get(0);
+        let changed = original > 0 && {
+            window.set(0, original + 1);
+            true
+        };
+        let stored = changed || {
+            window.set(0, 9u32);
+            false
+        };
+        window.set(1, window.get(0) + stored as u32);
+    }
+
+    #[test]
+    fn conditional_writes_preserve_slice_offsets_and_read_order_on_gpu() -> anyhow::Result<()> {
+        for device in [crate::testing::device(64)?, crate::Device::portable(64)?] {
+            let padded = device.tensor(&[GUARD, GUARD, 0, 0, 2, 0, 0, 0, 4, 0, GUARD]);
+            let slice = word_slice(&word_slice(&padded, 1, 9), 1, 8);
+            dispatch(
+                &device,
+                conditional_window,
+                Tiling::items(4),
+                OverhangInputLaunch {
+                    target: slice.buffer_arg(),
+                },
+            );
+            assert_eq!(
+                device.read(&padded)?,
+                [GUARD, GUARD, 9, 9, 3, 4, 9, 9, 5, 6, GUARD]
+            );
+        }
+        Ok(())
     }
 
     #[system(threads)]

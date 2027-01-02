@@ -6,7 +6,7 @@ use bad_econ_domain::{Legislation, Statute};
 #[value(settings)]
 #[derive(Clone)]
 pub struct Statutes {
-    settings: Sequence<u32>,
+    settings: FixedSequence<u32>,
 }
 
 impl Statutes {

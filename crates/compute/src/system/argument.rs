@@ -1,25 +1,9 @@
 use super::frame::ScalarCount;
+use crate::kernel::prelude::*;
 use crate::{
     Device,
     memo::Memo,
     storage::tiles::{Words, WordsExpand},
-};
-use cubecl::{
-    ir::{
-        AddressSpace, AddressType,
-        dialect::{
-            general::{BufferLenOp, ReadScalarOp},
-            vector::CompositeConstructOp,
-        },
-        interfaces::side_effects::{MemoryEffect, MemoryEffectsOp, MemoryLocation, MemoryScope},
-        prelude::{
-            OneResultInterface, Op, Operation, Typed, Value, visit_all_ops_of_type,
-            visit_all_ops_with_interface,
-        },
-        settings::{ExecutionMode, KernelSettings},
-        types::PointerType,
-    },
-    prelude::*,
 };
 use std::{
     any::{Any, type_name},
@@ -80,14 +64,6 @@ impl Hasher for QuickHasher {
     }
 }
 
-pub(super) fn scratch_settings() -> KernelSettings {
-    KernelSettings::new(
-        CubeDim::new_single().into(),
-        ExecutionMode::Checked,
-        AddressType::U32,
-    )
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub(super) struct SharedSlots(u32);
 
@@ -105,29 +81,23 @@ impl SharedSlots {
     }
 }
 
-struct Redirected {
-    read: Value,
-    word: Value,
-}
-
 pub(super) struct Frame {
     table: WordsExpand,
     row: NativeExpand<u32>,
-    redirected: RefCell<Vec<Redirected>>,
     shared: RefCell<HashSet<usize>>,
 }
 
-#[cube]
+#[device_fn]
 fn frame_row(first: u32, part: u32, #[comptime] stride: u32) -> u32 {
     first + part * stride
 }
 
-#[cube]
+#[device_fn]
 fn frame_word(table: &Words, row: u32, #[comptime] word: u32) -> u32 {
     table.get(row + word)
 }
 
-#[cube]
+#[device_fn]
 fn frame_decimal(table: &Words, row: u32, #[comptime] word: u32) -> f32 {
     f32::reinterpret(table.get(row + word))
 }
@@ -143,72 +113,45 @@ impl Frame {
         Self {
             row: frame_row::expand(scope, first, part, stride),
             table,
-            redirected: RefCell::default(),
             shared: RefCell::default(),
         }
     }
 
     pub fn writes_shared(&self, scope: &Scope) -> bool {
         let shared = self.shared.borrow();
-        written(scope).into_iter().any(|location| match location {
-            MemoryLocation::Pointer(pointer, _) => {
-                buffer_position(scope, pointer).is_some_and(|at| shared.contains(&at))
-            }
-            MemoryLocation::Scope(scopes) => {
-                scopes.contains(MemoryScope::Global) && !shared.is_empty()
-            }
-            MemoryLocation::All => !shared.is_empty(),
-        })
-    }
-
-    pub fn settle(&self, scope: &Scope) {
-        self.redirected
-            .borrow_mut()
-            .drain(..)
-            .for_each(|Redirected { read, word }| read.replace_all_uses_with(scope.ctx(), &word));
+        shared.iter().any(|&id| scope.written(id))
     }
 
     fn word(&self, scope: &Scope, word: usize) -> NativeExpand<u32> {
         frame_word::expand(scope, &self.table, self.row, word as u32)
     }
 
-    fn index(&self, scope: &Scope, word: usize) -> Value {
-        usize::__expand_cast_from(scope, self.word(scope, word)).read_value(scope)
+    fn index(&self, scope: &Scope, word: usize) -> NativeExpand<usize> {
+        usize::__expand_cast_from(scope, self.word(scope, word))
     }
 
     fn decimal(&self, scope: &Scope, word: usize) -> NativeExpand<f32> {
         frame_decimal::expand(scope, &self.table, self.row, word as u32)
     }
 
-    fn laid_out(&self, scope: &Scope, shape: FrameShape) -> FrameRow {
+    fn laid_out(&self, scope: &Scope, shape: FrameShape) -> InputRow {
         let decimals = shape.start + shape.scalars.words;
-        FrameRow {
+        InputRow {
             words: (shape.start..decimals)
-                .map(|word| self.word(scope, word).read_value(scope))
+                .map(|word| self.word(scope, word))
                 .collect(),
             decimals: (decimals..decimals + shape.scalars.decimals)
-                .map(|word| self.decimal(scope, word).read_value(scope))
+                .map(|word| self.decimal(scope, word))
                 .collect(),
             windows: (0..shape.buffers)
                 .map(|buffer| shape.start + shape.scalars.all() + 2 * buffer)
                 .map(|word| Window {
-                    offset: self.index(scope, word),
+                    start: self.index(scope, word),
                     length: self.index(scope, word + 1),
                 })
                 .collect(),
         }
     }
-}
-
-struct Window {
-    offset: Value,
-    length: Value,
-}
-
-struct FrameRow {
-    words: Vec<Value>,
-    decimals: Vec<Value>,
-    windows: Vec<Window>,
 }
 
 trait ErasedArgument: fmt::Debug + Send + Sync {
@@ -255,9 +198,9 @@ impl<P: LaunchArg> ErasedArgument for Registered<P> {
         type_name::<P>().hash(&mut state);
         self.argument.hash(&mut state);
         *COUNTS.get(state.finish(), || {
-            let mut builder = KernelBuilder::new(scratch_settings());
+            let mut builder = KernelBuilder::default();
             P::expand(&self.argument, &mut builder);
-            operations::<BufferLenOp>(&builder.scope).len()
+            builder.buffers
         })
     }
 }
@@ -282,152 +225,20 @@ struct Framed {
     shape: FrameShape,
 }
 
-fn operations<T: Op>(scope: &Scope) -> Vec<T> {
-    let mut found = Vec::new();
-    visit_all_ops_of_type::<T, Vec<T>>(
-        scope.ctx(),
-        &mut found,
-        scope.state().entry_func.get_operation(),
-        |_, found, operation| found.push(operation),
-    );
-    found
-}
-
-struct Reads {
-    scalars: Vec<ReadScalarOp>,
-    lengths: Vec<BufferLenOp>,
-    slices: Vec<CompositeConstructOp>,
-}
-
-fn fresh<T: Op>(all: Vec<T>, known: &[T]) -> Vec<T> {
-    let known = known.iter().map(Op::get_operation).collect::<HashSet<_>>();
-    all.into_iter()
-        .filter(|operation| !known.contains(&operation.get_operation()))
-        .collect()
-}
-
-impl Reads {
-    fn of(scope: &Scope) -> Self {
-        Self {
-            scalars: operations(scope),
-            lengths: operations(scope),
-            slices: operations(scope),
-        }
-    }
-
-    fn since(self, known: &Self) -> Self {
-        Self {
-            scalars: fresh(self.scalars, &known.scalars),
-            lengths: fresh(self.lengths, &known.lengths),
-            slices: fresh(self.slices, &known.slices),
-        }
-    }
-}
-
-fn written(scope: &Scope) -> Vec<MemoryLocation> {
-    let mut effects = Vec::new();
-    visit_all_ops_with_interface::<dyn MemoryEffectsOp, Vec<MemoryEffect>>(
-        scope.ctx(),
-        &mut effects,
-        scope.state().entry_func.get_operation(),
-        |ctx, effects, operation| effects.extend(operation.memory_effects(ctx)),
-    );
-    effects
-        .into_iter()
-        .filter_map(|effect| match effect {
-            MemoryEffect::Write(location) => Some(location),
-            _ => None,
-        })
-        .collect()
-}
-
-fn buffer_position(scope: &Scope, value: Value) -> Option<usize> {
-    match value
-        .get_type(scope.ctx())
-        .deref(scope.ctx())
-        .downcast_ref::<PointerType>()
-    {
-        Some(PointerType {
-            address_space: AddressSpace::Global(position),
-            ..
-        }) => Some(*position),
-        _ => None,
-    }
-}
-
-impl Framed {
-    fn redirect(&self, scope: &Scope, reads: Reads, row: &FrameRow, frame: &Frame) {
-        let ctx = scope.ctx();
-        let Reads {
-            scalars,
-            mut lengths,
-            slices,
-        } = reads;
-        let read_as = |native| {
-            let mut read = scalars
-                .iter()
-                .filter(|scalar| scalar.get_result(ctx).get_type(ctx) == native)
-                .collect::<Vec<_>>();
-            read.sort_by_key(|scalar| scalar.id(ctx).0);
-            read
-        };
-        let words = read_as(u32::__expand_as_type(scope));
-        let decimals = read_as(f32::__expand_as_type(scope));
-        assert_eq!(
-            [words.len(), decimals.len(), scalars.len(), lengths.len()],
-            [
-                self.shape.scalars.words,
-                self.shape.scalars.decimals,
-                self.shape.scalars.all(),
-                self.shape.buffers
-            ],
-            "an instanced launch reads only u32 and f32 scalars and plain buffers"
-        );
-        let read = words.into_iter().chain(decimals);
-        let framed = row.words.iter().chain(&row.decimals);
-        frame
-            .redirected
-            .borrow_mut()
-            .extend(read.zip(framed).map(|(scalar, word)| Redirected {
-                read: scalar.get_result(ctx),
-                word: *word,
-            }));
-        lengths.sort_by_key(|length| length.buffer_idx(ctx).0);
-        let first = lengths.first().map_or(0, |length| length.buffer_idx(ctx).0);
-        frame.shared.borrow_mut().extend(
-            (0..self.shape.buffers)
-                .filter(|&buffer| self.shape.shared.holds(buffer))
-                .map(|buffer| first + buffer),
-        );
-        lengths
-            .iter()
-            .zip(&row.windows)
-            .for_each(|(length, window)| {
-                length
-                    .get_result(ctx)
-                    .replace_all_uses_with(ctx, &window.length);
-            });
-        slices.iter().for_each(|slice| {
-            let operation = slice.get_operation();
-            let pointer = operation.deref(ctx).get_operand(0);
-            let window = buffer_position(scope, pointer)
-                .and_then(|position| position.checked_sub(first))
-                .and_then(|buffer| row.windows.get(buffer));
-            window.iter().for_each(|window| {
-                Operation::replace_operand(operation, ctx, 1, window.offset);
-            });
-        });
-    }
-}
-
 impl ErasedArgument for Framed {
     fn expand(&self, builder: &mut KernelBuilder, frame: Option<&Frame>) -> Box<dyn Any> {
         let frame = frame.expect("an instanced argument needs a frame");
         let row = frame.laid_out(&builder.scope, self.shape);
-        let known = Reads::of(&builder.scope);
+        let first = builder.buffers;
+        frame.shared.borrow_mut().extend(
+            (0..self.shape.buffers)
+                .filter(|&slot| self.shape.shared.holds(slot))
+                .map(|slot| first + slot),
+        );
+        builder.row = Some(row);
         let expanded = self.argument.expand(builder, None);
-        let reads = Reads::of(&builder.scope).since(&known);
-        self.redirect(&builder.scope, reads, &row, frame);
+        let row = builder.row.take().unwrap();
+        assert!(row.words.is_empty() && row.decimals.is_empty() && row.windows.is_empty());
         expanded
     }
 
@@ -517,10 +328,9 @@ impl BoundArgument {
     }
 
     pub(super) fn compiled(self) -> CompiledArgument {
-        let mut launcher = KernelLauncher::new(scratch_settings());
-        let compiled = self.register(&mut launcher);
-        launcher.discard();
-        compiled
+        let mut launcher = KernelLauncher::default();
+
+        self.register(&mut launcher)
     }
 
     pub fn stand_in(self) -> StandIn {
@@ -710,15 +520,13 @@ mod tests {
         let words = device.tensor(&[0]);
         let bound = |label: &str| BoundArgument::new::<Words>(label, words.buffer_arg());
         let kept = |most: usize| {
-            let mut launcher = KernelLauncher::new(scratch_settings());
+            let mut launcher = KernelLauncher::default();
             let held = ["first", "second"].map(|label| bound(label).register(&mut launcher));
             let spare = BoundArgument {
                 need: Need::WithinBuffers(most),
                 ..bound("spare")
             };
-            let kept = spare.fitted(&held, &mut launcher).is_some();
-            launcher.discard();
-            kept
+            spare.fitted(&held, &mut launcher).is_some()
         };
         assert_eq!([2, 3].map(kept), [false, true]);
         Ok(())

@@ -1,16 +1,16 @@
-use cubecl::prelude::*;
+use bad_econ_compute::kernel::prelude::*;
 
-#[cube]
-pub trait Candidates: CubeType {
+#[device_fn]
+pub trait Candidates: KernelType {
     fn next(&self, start: u32) -> u32;
 }
 
-#[cube]
-pub trait SortedProbe: CubeType {
+#[device_fn]
+pub trait SortedProbe: KernelType {
     fn precedes(&self, index: u32) -> bool;
 }
 
-#[cube]
+#[device_fn]
 pub fn partition_point<P: SortedProbe>(probe: &P, start: u32, end: u32) -> u32 {
     let mut low = start;
     let mut high = end;
@@ -33,20 +33,20 @@ mod tests {
         system::{Config, Members, Tiling, dispatch},
     };
 
-    #[derive(CubeType)]
+    #[derive(KernelType)]
     struct BelowTarget {
         values: Words,
         target: u32,
     }
 
-    #[cube]
+    #[device_fn]
     impl SortedProbe for BelowTarget {
         fn precedes(&self, index: u32) -> bool {
             self.values.get(index) < self.target
         }
     }
 
-    #[cube]
+    #[device_fn]
     fn below(values: &Words, count: u32, target: u32, start: u32) -> u32 {
         let probe = BelowTarget {
             values: values.clone(),
@@ -55,7 +55,7 @@ mod tests {
         partition_point::<BelowTarget>(&probe, start, count)
     }
 
-    #[derive(CubeType, CubeLaunch)]
+    #[derive(KernelType, KernelArgs)]
     struct PartitionInput {
         values: Words,
         targets: Words,

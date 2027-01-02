@@ -10,7 +10,7 @@ use crate::{
     system::{AsBufferArg, Config, Members, Tiling, dispatch, word_count},
 };
 use anyhow::Result;
-use cubecl::prelude::*;
+use bad_econ_compute::kernel::prelude::*;
 use std::hint::black_box;
 
 const STRIP: usize = 32;
@@ -19,7 +19,7 @@ const PACKED_MIN_TICKS: usize = 16_384;
 const STRIPS_PER_EXPECTED: usize = 8;
 const PAGE_TICKS: usize = 512;
 
-#[derive(CubeType, CubeLaunch, crate::system::shader::ShaderInput)]
+#[derive(KernelType, KernelArgs, crate::system::shader::ShaderInput)]
 struct StripInput {
     ticks: Words,
     places: Words,

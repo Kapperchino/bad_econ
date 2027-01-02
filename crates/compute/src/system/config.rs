@@ -1,5 +1,5 @@
 use super::{ArgumentKey, BoundArgument, StandIns, SystemParam, Unit};
-use cubecl::prelude::*;
+use bad_econ_compute::kernel::prelude::*;
 use std::{any::type_name, fmt};
 
 pub const CONFIG_LABEL: &str = "config";
@@ -38,7 +38,7 @@ impl fmt::Display for ConfigId {
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Config<C: LaunchArg> {
     pub value: C,
 }
@@ -54,7 +54,10 @@ impl<C: LaunchArg> SystemParam for Config<C> {
 
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
         ConfigExpand {
-            value: unit.arguments.read::<C>(CONFIG_LABEL).clone_unchecked(),
+            value: unit
+                .arguments
+                .read::<C>(CONFIG_LABEL)
+                .capture(unit.scope, Capture::Alias),
         }
     }
 }

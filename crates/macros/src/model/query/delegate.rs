@@ -76,8 +76,12 @@ impl VisitMut for Delegate<'_> {
             && let [target, value] = call.args.iter().collect::<Vec<_>>().as_slice()
         {
             self.inputs.insert(Input::QueryGroup);
+            let target = match target {
+                Expr::Path(path) => crate::kernel::identity(&path.path),
+                _ => unreachable!(),
+            };
             *expr = parse_quote!({
-                ::bad_econ_core::model::query::enter(__query_group.clone(), comptime!(::std::any::Any::type_id(&#target)));
+                ::bad_econ_core::model::query::enter(__query_group.clone(), comptime!( #target));
                 let __forwarded = #value;
                 ::bad_econ_core::model::query::leave();
                 __forwarded

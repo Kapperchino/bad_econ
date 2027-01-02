@@ -1,5 +1,5 @@
 use super::{Ref, RefExpand};
-use cubecl::{prelude::*, unexpanded};
+use bad_econ_compute::kernel::prelude::*;
 use std::marker::PhantomData;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,14 +52,14 @@ impl Reaching {
     }
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[derive(KernelType, Clone, Copy)]
 #[expand(derive(Clone, Copy))]
 pub struct Lattice {
     pub width: u32,
     pub height: u32,
 }
 
-#[cube]
+#[device_fn]
 fn stepped(at: u32, size: u32, #[comptime] step: Step) -> u32 {
     match comptime!(step) {
         Step::Back => select(at == 0, size, at) - 1,
@@ -68,12 +68,12 @@ fn stepped(at: u32, size: u32, #[comptime] step: Step) -> u32 {
     }
 }
 
-#[cube]
+#[device_fn]
 fn shifted(at: u32, size: u32, by: i32) -> u32 {
     u32::cast_from((i32::cast_from(at) + by).mod_floor(i32::cast_from(size)))
 }
 
-#[cube]
+#[device_fn]
 impl Lattice {
     pub fn new(width: u32, rows: u32) -> Lattice {
         Lattice {
@@ -119,15 +119,15 @@ impl Lattice {
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 #[allow(dead_code)]
 pub struct Surrounding<T: 'static> {
     lattice: Lattice,
     x: u32,
     y: u32,
-    #[cube(comptime)]
+    #[fixed]
     reaching: Reaching,
-    #[cube(comptime)]
+    #[fixed]
     table: PhantomData<T>,
 }
 

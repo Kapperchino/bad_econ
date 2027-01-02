@@ -78,7 +78,7 @@ impl Addition {
     fn record(&self, record: &Ident) -> TokenStream {
         let fields = &self.joined;
         quote! {
-            #[cube]
+            #[device_fn]
             impl #record {
                 pub fn joined(&self, other: &#record) -> #record {
                     #record { #(#fields,)* }
@@ -161,10 +161,10 @@ impl Layout {
         let column_sums = addition.as_ref().map(|sum| sum.methods(record));
         Ok(quote! {
             #record_sum
-            #[derive(CubeType)]
+            #[derive(KernelType)]
             #vis struct #name { #(#fields,)* }
 
-            #[cube]
+            #[device_fn]
             impl #name {
                 pub fn empty(#parameter) -> #name {
                     #name { #(#create,)* }

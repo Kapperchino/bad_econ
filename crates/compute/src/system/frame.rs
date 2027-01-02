@@ -1,6 +1,6 @@
 use crate::storage::layout::WORD_BYTES;
+use bad_econ_compute::kernel::prelude::*;
 use bad_econ_shader::Buffer;
-use cubecl::{prelude::*, server::BufferBinding};
 
 #[derive(Default)]
 pub struct FrameContents {
@@ -60,27 +60,16 @@ impl FrameContents {
     pub(crate) fn bind_words(&mut self, input: &mut BufferArg) -> Option<Buffer> {
         let slot = Buffer(self.buffers.len());
         let logical = input.len().checked_mul(WORD_BYTES)?;
-        match input {
-            BufferArg::Handle { .. } if (WORD_BYTES..=u32::MAX as usize).contains(&logical) => {
-                self.hold(input, Some(input.len()));
-                let size = self.buffers[slot.0].size_in_used();
-                (size == logical as u64).then_some(slot)
-            }
-            _ => None,
-        }
+        ((WORD_BYTES..=u32::MAX as usize).contains(&logical)
+            && input.handle.size_in_used() == logical as u64)
+            .then(|| {
+                self.hold(input);
+                slot
+            })
     }
 
-    fn hold(&mut self, buffer: &mut BufferArg, limit: Option<usize>) {
-        match std::mem::replace(buffer, BufferArg::alias(0, 0)) {
-            BufferArg::Handle { handle } => {
-                let binding = handle.into_tensor().handle;
-                let available = binding.size_in_used() as usize / WORD_BYTES;
-                let words = limit.map_or(available, |count| available.min(count));
-                *buffer = unsafe { BufferArg::from_raw_parts_binding(binding.clone(), words) };
-                self.buffers.push(binding);
-            }
-            BufferArg::Alias { .. } => panic!("a framed launch binds only plain buffers"),
-        }
+    fn hold(&mut self, buffer: &BufferArg) {
+        self.buffers.push(buffer.handle.clone());
     }
 }
 
@@ -102,13 +91,13 @@ impl FrameArg for f32 {
 
 impl FrameArg for Box<[u32]> {
     fn record(argument: &mut Self::RuntimeArg, contents: &mut FrameContents) {
-        contents.hold(argument, None);
+        contents.hold(argument);
     }
 }
 
 impl FrameArg for Box<[Atomic<u32>]> {
     fn record(argument: &mut Self::RuntimeArg, contents: &mut FrameContents) {
-        contents.hold(argument, None);
+        contents.hold(argument);
     }
 }
 

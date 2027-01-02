@@ -5,7 +5,7 @@ use crate::{
     system,
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
-use cubecl::prelude::*;
+use bad_econ_compute::kernel::prelude::*;
 use std::sync::Arc;
 
 #[derive(Clone, Copy)]
@@ -48,7 +48,7 @@ pub struct ColumnCopy<'a> {
     pub places: Places<'a>,
 }
 
-#[derive(CubeType, CubeLaunch, crate::system::shader::ShaderInput)]
+#[derive(KernelType, KernelArgs, crate::system::shader::ShaderInput)]
 struct ColumnCopyInput {
     source: Words,
     target: Words,
@@ -59,13 +59,13 @@ struct ColumnCopyInput {
     target_stride: u32,
     rows: u32,
     offset: u32,
-    #[cube(comptime)]
+    #[fixed]
     runs: Arc<[ColumnRun]>,
-    #[cube(comptime)]
+    #[fixed]
     placing: Placing,
 }
 
-#[derive(CubeType, Clone, Copy, crate::system::shader::ShaderRecord)]
+#[derive(KernelType, Clone, Copy, crate::system::shader::ShaderRecord)]
 #[expand(derive(Clone, Copy))]
 struct RowPair {
     source: u32,
@@ -177,7 +177,7 @@ pub struct WordPatch {
     pub value: u32,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(KernelType, KernelArgs)]
 struct PatchInput {
     patches: Words,
     target: Words,

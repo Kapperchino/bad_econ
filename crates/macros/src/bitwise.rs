@@ -120,5 +120,5 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
             ))?;
         }
     }
-    Ok(quote!(#[cube] #function))
+    Ok(quote!(#[device_fn] #function))
 }

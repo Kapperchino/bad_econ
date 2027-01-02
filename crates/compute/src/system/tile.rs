@@ -1,5 +1,5 @@
 use crate::parallel::{Reduction, workgroup::combine};
-use cubecl::prelude::*;
+use bad_econ_compute::kernel::prelude::*;
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Tile {
@@ -25,7 +25,7 @@ impl Tile {
     }
 }
 
-#[cube]
+#[device_fn]
 pub(super) fn reduce_tile(value: u32, #[comptime] tile: Tile, #[comptime] op: Reduction) -> u32 {
     let mut result = value;
     #[unroll]
@@ -36,7 +36,7 @@ pub(super) fn reduce_tile(value: u32, #[comptime] tile: Tile, #[comptime] op: Re
     result
 }
 
-#[cube]
+#[device_fn]
 pub(super) fn prefix_tile(value: u32, lane: u32, #[comptime] tile: Tile) -> u32 {
     let mut result = value;
     #[unroll]
@@ -48,7 +48,7 @@ pub(super) fn prefix_tile(value: u32, lane: u32, #[comptime] tile: Tile) -> u32 
     result
 }
 
-#[cube]
+#[device_fn]
 pub(super) fn before_tile(value: u32, lane: u32, #[comptime] tile: Tile) -> u32 {
     let previous = plane_shuffle(value, UNIT_POS_PLANE - min(lane, 1u32));
     let mut result = select(lane > 0, previous, 0u32);

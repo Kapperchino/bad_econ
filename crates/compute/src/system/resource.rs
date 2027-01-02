@@ -1,5 +1,5 @@
 use super::{ConfigId, StandIn, StandIns, SystemParam, Unit, config::CONFIG_LABEL};
-use cubecl::prelude::*;
+use bad_econ_compute::kernel::prelude::*;
 use std::{fmt, ops::Deref};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -89,12 +89,12 @@ impl ResourceTouch {
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Res<T: Resource> {
     value: T,
 }
 
-#[cube]
+#[device_fn]
 impl<T: Resource> Res<T> {
     pub fn get(&self) -> &T {
         &self.value
@@ -128,12 +128,15 @@ impl<T: Resource> SystemParam for Res<T> {
 
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
         ResExpand {
-            value: unit.arguments.read::<T>(CONFIG_LABEL).clone_unchecked(),
+            value: unit
+                .arguments
+                .read::<T>(CONFIG_LABEL)
+                .capture(unit.scope, Capture::Alias),
         }
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct ResMut<T: Resource> {
     pub value: T,
 }
@@ -149,7 +152,10 @@ impl<T: Resource> SystemParam for ResMut<T> {
 
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
         ResMutExpand {
-            value: unit.arguments.read::<T>(CONFIG_LABEL).clone_unchecked(),
+            value: unit
+                .arguments
+                .read::<T>(CONFIG_LABEL)
+                .capture(unit.scope, Capture::Alias),
         }
     }
 }

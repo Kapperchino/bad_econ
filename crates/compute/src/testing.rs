@@ -4,9 +4,9 @@ use crate::{
     system::{Compiler, Input, Launched, Tiling, launch},
 };
 use anyhow::Result;
-use cubecl::prelude::*;
+use bad_econ_compute::kernel::prelude::*;
 
-#[cube]
+#[device_fn]
 pub fn physical_lane() -> u32 {
     UNIT_POS
 }
@@ -26,13 +26,13 @@ pub fn compare_shaders<S: Launched>(
 ) {
     let expected = match device.capabilities.backend {
         Backend::Metal => Compiler::Naga,
-        Backend::Wgpu => Compiler::CubeCl,
+        Backend::Wgpu => Compiler::General,
     };
     let grid = Tiling::items(items);
     assert_eq!(launch(device, system.clone(), grid, candidate), expected);
     let partitioned = Tiling::items(items).parts(1);
     assert_eq!(
         launch(device, system, partitioned, reference),
-        Compiler::CubeCl
+        Compiler::General
     );
 }

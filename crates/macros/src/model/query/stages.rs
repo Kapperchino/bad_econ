@@ -172,7 +172,7 @@ impl Weights {
             false => {
                 let capacity = capacity(range)?;
                 Self {
-                    storage: quote!(let mut __weights = cubecl::prelude::Array::<u64>::new(comptime!(const { #capacity }));),
+                    storage: quote!(let mut __weights = bad_econ_compute::kernel::prelude::Array::<u64>::new(comptime!(const { #capacity }));),
                     store: quote!(__weights[__position as usize] = __claim;),
                     fallback: quote!(let __whole = __total;),
                     read: quote!(__weights[__position as usize]),

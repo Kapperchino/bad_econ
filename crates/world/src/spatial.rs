@@ -47,6 +47,7 @@ impl SpatialGrid {
         }
     }
 
+    #[host]
     pub fn cell_at(&self, x: u32, y: u32) -> u32 {
         y / self.tile * self.side + x / self.tile
     }

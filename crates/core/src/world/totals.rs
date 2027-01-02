@@ -219,10 +219,7 @@ impl ColumnTotals {
             sum_column,
             Tiling::whole(channels * blocks * width, width as u32),
             ColumnSumInputLaunch {
-                previous: match previous {
-                    Some(previous) => ComptimeOptionArgs::Some(previous),
-                    None => ComptimeOptionArgs::None,
-                },
+                previous,
                 table: table.buffer.buffer_arg(),
                 partial: words.buffer_arg(),
                 faults: faults(),

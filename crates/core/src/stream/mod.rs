@@ -16,7 +16,7 @@ pub(crate) use store::Layout;
 pub use store::{Counts, DISPATCH_GROUPS, Placed, StreamStore};
 
 use crate::{system::System, table::Column};
-use cubecl::prelude::*;
+use bad_econ_compute::kernel::prelude::*;
 use std::fmt::Debug;
 
 pub trait Record: RecordLoad {
@@ -33,8 +33,8 @@ pub trait Emitting: System {
     type Record: Record;
 }
 
-#[cube]
-pub trait RecordLoad: CubeType + Sized + 'static {
+#[device_fn]
+pub trait RecordLoad: KernelType + Sized + 'static {
     fn load(words: &Words, capacity: u32, row: u32) -> Self;
     fn store(words: &mut Words, capacity: u32, row: u32, value: Self);
 }
@@ -58,4 +58,14 @@ pub trait FieldMarker: 'static {
     type Record: Record;
     type Value: Column;
     const START: usize;
+}
+
+impl bad_econ_compute::kernel::Symbol for FieldSpan {
+    fn capture(
+        &self,
+        _: &bad_econ_compute::kernel::Scope,
+        _: bad_econ_compute::kernel::Capture,
+    ) -> Self {
+        *self
+    }
 }

@@ -36,11 +36,7 @@ pub fn every_attribute<T: Parse>(attributes: &[Attribute], name: &str) -> Result
 }
 
 pub fn comptime(field: &Field) -> bool {
-    named(&field.attrs, "cube").any(|attribute| {
-        attribute
-            .parse_args::<Ident>()
-            .is_ok_and(|argument| argument == "comptime")
-    })
+    marked(&field.attrs, "fixed")
 }
 
 pub fn assigned<T: Parse>(input: ParseStream) -> Result<T> {

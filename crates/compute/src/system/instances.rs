@@ -7,7 +7,7 @@ use super::{
     stage::{Fit, Seating},
 };
 use crate::storage::layout::WORD_BYTES;
-use cubecl::{prelude::*, server::BufferBinding};
+use bad_econ_compute::kernel::prelude::*;
 use std::ops::Range;
 
 pub struct InstanceArgument {
@@ -103,7 +103,7 @@ impl ProbedArgument {
                 .buffers
                 .iter()
                 .zip(&other.contents.buffers)
-                .all(|(own, other)| own.memory.id() == other.memory.id())
+                .all(|(own, other)| own.id == other.id)
     }
 
     fn shape(&self, start: usize, shared: SharedSlots) -> FrameShape {
@@ -144,7 +144,7 @@ impl ProbedArgument {
         move |launcher| {
             buffers
                 .into_iter()
-                .for_each(|buffer| launcher.register_buffer(buffer, WORD_BYTES, 1));
+                .for_each(|buffer| launcher.register_buffer(buffer));
             scalars.register(launcher);
         }
     }
@@ -164,13 +164,11 @@ impl ProbedArgument {
 }
 
 fn spanning(buffer: &BufferBinding, span: &Range<u64>) -> BufferArg {
-    let binding = BufferBinding {
-        offset_start: Some(span.start),
-        offset_end: Some(buffer.size - span.end),
-        ..buffer.clone()
-    };
+    let mut binding = buffer.clone();
+    binding.offset_start = Some(span.start);
+    binding.offset_end = Some(buffer.size - span.end);
     let words = (span.end - span.start) as usize / WORD_BYTES;
-    unsafe { BufferArg::from_raw_parts_binding(binding, words) }
+    BufferArg::new(binding, words)
 }
 
 struct Framing {
@@ -247,7 +245,7 @@ impl Holding {
                             instance,
                             argument,
                             buffer,
-                            memory: binding.memory.id().value,
+                            memory: binding.id as usize,
                             range: binding.range(),
                         })
                     })
@@ -426,8 +424,7 @@ impl Batch {
         let table = device.tensor(&table.iter().copied().chain(rows).collect::<Vec<_>>());
         let arguments = &self.instances[0].arguments;
         launches.into_iter().for_each(|launch| {
-            let mut tables = SequenceArg::new();
-            tables.push(table.buffer_arg());
+            let tables = vec![table.buffer_arg()];
             let seating = Seating {
                 roster: RosterLaunch {
                     counts: SequenceArg::new(),
@@ -556,13 +553,13 @@ mod tests {
         Multiply,
     }
 
-    #[derive(CubeType, CubeLaunch, FrameArg)]
+    #[derive(KernelType, KernelArgs, FrameArg)]
     struct Perks {
         bonus: u32,
         shared: Words,
     }
 
-    #[derive(CubeType, CubeLaunch, FrameArg)]
+    #[derive(KernelType, KernelArgs, FrameArg)]
     struct LotInput {
         prices: Words,
         stock: Box<[u32]>,
@@ -570,7 +567,7 @@ mod tests {
         perks: Perks,
         output: Words,
         rate: u32,
-        #[cube(comptime)]
+        #[fixed]
         rule: Rule,
     }
 
@@ -609,7 +606,7 @@ mod tests {
         }
     }
 
-    #[derive(CubeType, CubeLaunch, FrameArg)]
+    #[derive(KernelType, KernelArgs, FrameArg)]
     struct TotalInput {
         output: Words,
         totals: Words,
@@ -780,7 +777,7 @@ mod tests {
             .sum()
     }
 
-    #[derive(CubeType, CubeLaunch, FrameArg)]
+    #[derive(KernelType, KernelArgs, FrameArg)]
     struct Row {
         first: Words,
         second: Words,
@@ -790,7 +787,7 @@ mod tests {
         sixth: Words,
     }
 
-    #[cube]
+    #[device_fn]
     impl Row {
         fn total(&self, at: u32) -> u32 {
             self.first.get(at)
@@ -802,7 +799,7 @@ mod tests {
         }
     }
 
-    #[derive(CubeType, CubeLaunch, FrameArg)]
+    #[derive(KernelType, KernelArgs, FrameArg)]
     struct CrowdInput {
         rows: u32,
         left: Row,
@@ -913,12 +910,12 @@ mod tests {
             }));
     }
 
-    #[derive(CubeType, CubeLaunch, FrameArg)]
+    #[derive(KernelType, KernelArgs, FrameArg)]
     struct SpareInput {
         rows: u32,
         source: Words,
         spare: ComptimeOption<Words>,
-        #[cube(comptime)]
+        #[fixed]
         rule: Rule,
     }
 
@@ -947,7 +944,7 @@ mod tests {
                     rows: 4,
                     source: source.buffer_arg(),
                     rule: spare.map_or(Rule::Add, |_| Rule::Multiply),
-                    spare: spare.map(AsBufferArg::buffer_arg).into(),
+                    spare: spare.map(AsBufferArg::buffer_arg),
                 },
             )
         };

@@ -3,7 +3,6 @@ use anyhow::Result;
 use bad_econ_core::table::TableName;
 use bad_econ_domain::Good;
 use bad_econ_domain::Scenario;
-use bad_econ_economy::prelude::*;
 use bad_econ_world::tables::{Profile, ProfileMirror};
 
 pub(crate) mod tests {

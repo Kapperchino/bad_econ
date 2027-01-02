@@ -3,9 +3,9 @@ use super::{
     StandIns, StreamBindings, Survey, System, SystemSpec, TallyUse, View, declared,
 };
 use crate::capabilities::SIMDGROUP_WIDTH;
-use cubecl::prelude::*;
+use bad_econ_compute::kernel::prelude::*;
 
-#[derive(CubeType, Clone, Copy)]
+#[derive(KernelType, Clone, Copy)]
 #[expand(derive(Clone, Copy))]
 pub struct Place {
     pub thread: u32,
@@ -19,7 +19,7 @@ pub struct Place {
     pub present: bool,
 }
 
-#[cube]
+#[device_fn]
 impl Place {
     pub fn of(members: &Members, #[comptime] lanes: Lanes) -> Place {
         let width = match comptime!(lanes) {
@@ -70,7 +70,7 @@ impl Spare {
     }
 }
 
-pub trait SystemParam: CubeType {
+pub trait SystemParam: KernelType + 'static {
     fn row_source() -> Option<super::row::Source> {
         None
     }
@@ -143,7 +143,7 @@ pub trait SystemParam: CubeType {
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType;
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[derive(KernelType, Clone, Copy)]
 #[expand(derive(Clone, Copy))]
 pub struct RowId {
     pub row: u32,

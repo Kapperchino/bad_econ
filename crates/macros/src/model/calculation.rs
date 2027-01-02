@@ -38,7 +38,7 @@ pub(crate) fn deref(item: &mut ItemStruct) -> Result<TokenStream> {
                 }
 
                 impl #parameters ::std::ops::Deref for #expanded #arguments #bounds {
-                    type Target = <#target as cubecl::prelude::CubeType>::ExpandType;
+                    type Target = <#target as bad_econ_compute::kernel::prelude::KernelType>::ExpandType;
 
                     fn deref(&self) -> &Self::Target {
                         &self.#member
@@ -52,11 +52,6 @@ pub(crate) fn deref(item: &mut ItemStruct) -> Result<TokenStream> {
 pub(crate) fn fields(item: &mut ItemStruct) {
     for field in &mut item.fields {
         optional(&mut field.ty);
-        for attr in &mut field.attrs {
-            if attr.path().is_ident("fixed") {
-                *attr = parse_quote!(#[cube(comptime)]);
-            }
-        }
     }
 }
 
@@ -85,14 +80,14 @@ fn definition(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
     fields(&mut item);
     for field in &mut item.fields {
         if let Type::Array(array) = &field.ty
-            && !crate::syntax::marked(&field.attrs, "cube")
+            && !crate::syntax::marked(&field.attrs, "fixed")
             && matches!(
                 type_name(&array.elem).as_str(),
                 "u32" | "u64" | "i32" | "f32"
             )
         {
             let ty = &array.elem;
-            field.ty = parse_quote!(cubecl::prelude::Array<#ty>);
+            field.ty = parse_quote!(bad_econ_compute::kernel::prelude::Array<#ty>);
         }
     }
     let deref = deref(&mut item)?;
@@ -126,8 +121,8 @@ fn definition(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
         .iter()
         .filter(|option| *option != "exchange")
         .map(|option| match option.to_string().as_str() {
-            "mutable" => Ok(quote!(CubeTypeMut)),
-            "settings" => Ok(quote!(CubeLaunch)),
+            "mutable" => Ok(quote!(MutableValue)),
+            "settings" => Ok(quote!(KernelArgs)),
             _ => Err(Error::new_spanned(
                 option,
                 "expected mutable, settings or exchange",
@@ -135,7 +130,7 @@ fn definition(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
         })
         .collect::<Result<Vec<_>>>()?;
     Ok(quote! {
-        #[derive(CubeType, #(#derives),*)]
+        #[derive(KernelType, #(#derives),*)]
         #item
         #exchange
         #deref
@@ -162,14 +157,14 @@ fn exchange(item: &ItemStruct) -> Result<TokenStream> {
         fields.push(quote!(#id: #read));
     }
     Ok(quote! {
-        #[cube]
+        #[device_fn]
         impl #parameters ::bad_econ_core::groups::Exchangeable for #name #arguments #bounds {
             fn exchange(value: &#name #arguments, group: &::bad_econ_core::system::Group, lane: u32) -> #name #arguments {
                 value.read_lane(group, lane)
             }
         }
 
-        #[cube]
+        #[device_fn]
         impl #parameters #name #arguments #bounds {
             pub fn read_from(&self, reader: &::bad_econ_core::system::LaneReader) -> Self {
                 #name { #(#fields,)* }
@@ -439,6 +434,24 @@ pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
         Item::Impl(implementation) => rules(implementation)?,
         _ => TokenStream::new(),
     };
+    let host = match &mut item {
+        Item::Impl(implementation) => {
+            let mut host = implementation.clone();
+            host.items = implementation
+                .items
+                .iter_mut()
+                .filter_map(|part| match part {
+                    syn::ImplItem::Fn(method) if crate::syntax::marked(&method.attrs, "host") => {
+                        method.attrs.retain(|attr| !attr.path().is_ident("host"));
+                        Some(syn::ImplItem::Fn(method.clone()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            (!host.items.is_empty()).then(|| quote!(#host))
+        }
+        _ => None,
+    };
     let facts = summaries(&item)?;
     let insert = |sig: &syn::Signature, block: &mut syn::Block| {
         let name = sig.ident.to_string();
@@ -465,8 +478,8 @@ pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
     };
     let wrapper = super::query::calculations(&mut item)?.map(|mut wrapper| {
         expand(&mut wrapper);
-        quote!(#[cube(debug_symbols)] #wrapper)
+        quote!(#[device_fn] #wrapper)
     });
     expand(&mut item);
-    Ok(quote!(#[cube(debug_symbols)] #item #wrapper #rules #shader))
+    Ok(quote!(#[device_fn] #item #host #wrapper #rules #shader))
 }

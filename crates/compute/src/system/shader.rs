@@ -1,21 +1,11 @@
+use crate::runtime::Grid;
 mod rows;
 use super::{FrameArg, FrameContents, Tiling};
+use crate::kernel::prelude::*;
 use crate::{Device, memo::Memo};
 pub use bad_econ_macros::{ShaderInput, ShaderRecord};
-use bad_econ_shader::{Access, Metal, Parameter};
 pub use bad_econ_shader::{BinaryOperator, Builder, Config, Operand, Target, Value};
-use cubecl::{
-    ir::{
-        AddressType,
-        metadata::Info,
-        settings::{ExecutionMode, KernelSettings},
-    },
-    prelude::*,
-};
-use cubecl_runtime::{
-    kernel::{BufferIOAttr, CubeKernel, KernelDefinition, KernelMetadata, PrecompiledSource},
-    server::{KernelArguments, MetadataBindingInfo},
-};
+use bad_econ_shader::{Metal, Parameter};
 pub use rows::{RelatedTable, RowProgram, RowTable};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -80,7 +70,9 @@ impl<F: Clone + Ord> Shaders<F> {
             match code.finish(name) {
                 Ok(metal) => Some(Kernel::new(metal, target.width)),
                 Err(error) => {
-                    eprintln!("Naga could not compile {name}, using CubeCL. {error:#}");
+                    eprintln!(
+                        "Naga could not compile {name}, using the general compiler. {error:#}"
+                    );
                     None
                 }
             }
@@ -99,53 +91,19 @@ impl<F: Clone + Ord> Default for Shaders<F> {
 #[derive(Clone)]
 struct Kernel {
     metal: Arc<Metal>,
-    id: KernelId,
+    id: [u8; 32],
+    width: u32,
 }
-
 impl Kernel {
     fn new(metal: Metal, width: u32) -> Self {
-        let digest: [u8; 32] = Sha256::digest(metal.source.as_bytes()).into();
-        let id = KernelId::new::<Self>()
-            .with_cube_dim(CubeDim::new_1d(width).into())
-            .with_info(digest);
+        let id = Sha256::digest(metal.source.as_bytes()).into();
         Self {
             metal: Arc::new(metal),
             id,
+            width,
         }
     }
 }
-
-impl KernelMetadata for Kernel {
-    fn id(&self) -> KernelId {
-        self.id.clone()
-    }
-
-    fn address_type(&self) -> ElemType {
-        AddressType::U32.unsigned_type()
-    }
-}
-
-impl CubeKernel for Kernel {
-    fn define(&self) -> KernelDefinition {
-        let settings =
-            KernelSettings::new(self.id.cube_dim(), ExecutionMode::Checked, AddressType::U32)
-                .kernel_name(&self.metal.entry);
-        KernelDefinition {
-            body: Scope::root(settings.clone()),
-            settings,
-            info: Info::default(),
-        }
-    }
-
-    fn source(&self) -> Option<PrecompiledSource> {
-        Some(PrecompiledSource {
-            source: self.metal.source.clone(),
-            entrypoint_name: self.metal.entry.clone(),
-            lang: "msl",
-        })
-    }
-}
-
 pub struct Prepared {
     kernel: Kernel,
     frame: FrameContents,
@@ -154,39 +112,24 @@ pub struct Prepared {
 impl Prepared {
     pub(super) fn launch(self, device: &Device, tiling: &Tiling, label: impl FnOnce() -> String) {
         let workload = tiling.workload();
-        let count = CubeCount::Static(workload.groups as u32, 1, 1);
-        let mut metadata = self
+        let count = Grid::Static(workload.groups as u32, 1, 1);
+        let metadata = self
             .frame
             .buffers
             .iter()
-            .map(|buffer| buffer.size_in_used() as u32)
-            .chain(self.frame.scalars.words);
-        let info = std::iter::from_fn(|| {
-            let low = metadata.next()?;
-            let high = metadata.next().unwrap_or_default();
-            Some(u64::from(low) | (u64::from(high) << 32))
-        })
-        .collect();
-        let arguments = self
-            .frame
-            .buffers
-            .into_iter()
-            .zip(&self.kernel.metal.access)
-            .fold(KernelArguments::new(), |args, (binding, access)| {
-                let io = match access {
-                    Access::Read => BufferIOAttr::ReadOnly,
-                    Access::Write => BufferIOAttr::WriteOnly,
-                    Access::ReadWrite => BufferIOAttr::ReadWrite,
-                    Access::Unused => BufferIOAttr::Dead,
-                };
-                args.with_buffer_io(binding, io)
-            });
-        let arguments = arguments.with_info(MetadataBindingInfo::custom(info));
+            .map(|b| b.size_in_used() as u32)
+            .chain(self.frame.scalars.words)
+            .collect::<Vec<_>>();
         let notice = device.meter.notice(label);
         device.meter.measure(device, notice, workload, || {
-            device
-                .client
-                .launch(Box::new(self.kernel), count, arguments);
+            device.client.launch_metal(
+                count,
+                self.kernel.width,
+                self.kernel.id,
+                &self.kernel.metal,
+                &self.frame.buffers,
+                &metadata,
+            );
         });
     }
 }

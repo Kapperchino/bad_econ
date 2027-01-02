@@ -1,6 +1,8 @@
 use super::{Group, LaneMode, Lanes, StandIns, SystemParam, Unit};
 use crate::GpuBuffer;
+use crate::kernel::prelude::*;
 use crate::parallel::workgroup::{TickTree, WorkgroupTree};
+use crate::runtime::Grid;
 use crate::storage::{
     layout::WORD_BYTES,
     tiles::Words,
@@ -11,25 +13,10 @@ use crate::{
     capabilities::{Backend, SIMDGROUP_WIDTH},
     gpu::profiling::Workload,
 };
-use cubecl::tile::launch::Grid;
-use cubecl::tile::space::{CubeOrder, PlaneOrder};
-use cubecl::tile::{Dimension, Launcher, Levels, Region, Space};
-use cubecl::{prelude::*, server};
-
-use std::{
-    collections::HashMap,
-    sync::{Arc, RwLock},
-};
-
-pub(super) use cubecl::tile::Partitioning;
-
 const PERSISTENT_GROUPS_PER_CORE: usize = 32;
 pub const DISPATCH_WORDS: usize = 3;
 
-const ITEMS: Dimension = Dimension(0);
-const PARTS: Dimension = Dimension(1);
-
-#[derive(CubeType, Clone)]
+#[derive(KernelType, Clone)]
 #[expand(derive(Clone))]
 pub struct Members {
     pub unit: u32,
@@ -39,13 +26,13 @@ pub struct Members {
     pub part: u32,
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct TickPrefix {
     pub value: Ticks,
     pub total: Ticks,
 }
 
-#[cube]
+#[device_fn]
 impl Members {
     pub fn tick_prefix(&self, words: &Words, at: u32, count: u32) -> TickPrefix {
         let mut value = zero();
@@ -73,25 +60,7 @@ impl Members {
     }
 
     pub fn barrier(&self) {
-        sync_cube();
-    }
-
-    pub fn of(space: &Partitioning, unit: &Region) -> Members {
-        let launched = comptime!(space.levels()[0].dimensions().collect::<Vec<_>>());
-        let work = comptime!(launched[0]);
-        let width = comptime!(space.levels()[0].tile(work).unwrap_or(1) as u32);
-        let item = unit.origin(work) as u32;
-        let mut part = 0u32;
-        if comptime!(launched.contains(&PARTS)) {
-            part = unit.origin(PARTS) as u32;
-        }
-        Members {
-            unit: unit.coord(work) as u32,
-            width,
-            item,
-            group: item / width,
-            part,
-        }
+        sync_group();
     }
 }
 
@@ -119,7 +88,7 @@ pub trait AsBufferArg {
 
 impl AsBufferArg for GpuBuffer {
     fn buffer_arg(&self) -> BufferArg {
-        unsafe { BufferArg::from_raw_parts(self.handle.clone(), self.meta.num_elements()) }
+        BufferArg::new(self.handle.clone(), self.meta.num_elements())
     }
 }
 
@@ -129,31 +98,6 @@ enum Dispatch {
         dispatches: Box<GpuBuffer>,
         slot: usize,
     },
-}
-
-pub(super) enum Route {
-    Levels,
-    Counted(CubeCount),
-}
-
-impl Dispatch {
-    fn route(&self) -> Route {
-        match self {
-            Self::Levels => Route::Levels,
-            Self::Indirect { dispatches, slot } => {
-                Route::Counted(CubeCount::Dynamic(count_binding(dispatches, *slot)))
-            }
-        }
-    }
-}
-
-pub(super) fn count_binding(dispatches: &GpuBuffer, slot: usize) -> server::BufferBinding {
-    let handle = dispatches.handle.clone();
-    let size = handle.size_in_used();
-    handle
-        .offset_start((slot * WORD_BYTES) as u64)
-        .offset_end(size - ((slot + DISPATCH_WORDS) * WORD_BYTES) as u64)
-        .binding()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -168,47 +112,18 @@ pub(super) enum Stay {
     Repeating,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum Attendance {
-    Exact,
-    Rounded,
-}
-
-impl Attendance {
-    fn of(launched: &CubeCount, invited: usize) -> Self {
-        let seats = match launched {
-            CubeCount::Static(x, y, z) => *x as usize * *y as usize * *z as usize,
-            CubeCount::Dynamic(_) => invited,
-        };
-        match seats > invited {
-            true => Self::Rounded,
-            false => Self::Exact,
-        }
-    }
-}
-
-#[derive(CubeType, CubeLaunch)]
+#[derive(KernelType, KernelArgs)]
 pub(super) struct Invited {
-    groups: u32,
-    parts: u32,
+    pub groups: u32,
+    pub parts: u32,
 }
 
-#[cube]
-impl Invited {
-    pub(super) fn has(&self, space: &Partitioning, group: &Region) -> bool {
-        let launched = comptime!(space.levels()[0].dimensions().collect::<Vec<_>>());
-        let width = comptime!(space.levels()[0].tile(ITEMS).unwrap_or(1) as u32);
-        let mut part = 0u32;
-        if comptime!(launched.contains(&PARTS)) {
-            part = group.origin(PARTS) as u32;
-        }
-        group.origin(ITEMS) as u32 / width < self.groups && part < self.parts
-    }
-}
-
-pub(super) struct Turnout {
-    pub invited: InvitedLaunch,
-    pub attendance: Attendance,
+pub(super) fn count_binding(dispatches: &GpuBuffer, slot: usize) -> BufferBinding {
+    let handle = dispatches.handle.clone();
+    let size = handle.size_in_used();
+    handle
+        .offset_start((slot * WORD_BYTES) as u64)
+        .offset_end(size - ((slot + DISPATCH_WORDS) * WORD_BYTES) as u64)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -223,28 +138,6 @@ struct Shape {
     width: u32,
     parts: PartAxis,
     launch: Launch,
-}
-
-const KEPT_LAUNCHERS: usize = 4096;
-
-#[derive(Clone, Default)]
-pub(crate) struct Launchers {
-    kept: Arc<RwLock<HashMap<Shape, Launcher>>>,
-}
-
-impl Launchers {
-    fn of(&self, shape: &Shape, build: impl FnOnce() -> Launcher) -> Launcher {
-        let known = self.kept.read().expect("launchers").get(shape).cloned();
-        known.unwrap_or_else(|| {
-            let built = build();
-            let mut kept = self.kept.write().expect("launchers");
-            if kept.len() >= KEPT_LAUNCHERS {
-                kept.clear();
-            }
-            kept.insert(shape.clone(), built.clone());
-            built
-        })
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -427,87 +320,26 @@ impl Tiling {
         }
     }
 
-    pub(super) fn turnout(&self, launched: &CubeCount) -> Turnout {
-        let parts = match self.shape.parts {
-            PartAxis::Absent => 1,
-            PartAxis::Launched(parts) => parts,
+    pub(super) fn width(&self) -> u32 {
+        self.shape.width
+    }
+    pub(super) fn invited(&self) -> InvitedLaunch {
+        InvitedLaunch {
+            groups: self.groups() as u32,
+            parts: self.writers().parts as u32,
+        }
+    }
+    pub(super) fn grid(&self) -> Grid {
+        let count = match (self.shape.launch, self.shape.parts) {
+            (Launch::Capped(limit), PartAxis::Absent) => self.groups().min(limit),
+            _ => self.groups() * self.writers().parts,
         };
-        let groups = self.groups();
-        Turnout {
-            invited: InvitedLaunch {
-                groups: groups as u32,
-                parts,
-            },
-            attendance: Attendance::of(launched, groups * parts as usize),
-        }
-    }
-
-    fn order(&self) -> PlaneOrder {
-        match (self.shape.launch, self.shape.parts) {
-            (Launch::Capped(cubes), PartAxis::Absent) => {
-                PlaneOrder::new(&[(ITEMS, 1)], CubeOrder::RowMajor).capped(cubes)
+        match &self.dispatch {
+            Dispatch::Levels => Grid::over(count),
+            Dispatch::Indirect { dispatches, slot } => {
+                Grid::Dynamic(count_binding(dispatches, *slot))
             }
-            _ => PlaneOrder::new(&[], CubeOrder::RowMajor),
         }
-    }
-
-    fn partitioning(&self) -> Partitioning {
-        let Shape {
-            extent,
-            width,
-            parts,
-            ..
-        } = &self.shape;
-        let launched = match parts {
-            PartAxis::Absent => vec![(ITEMS, *extent)],
-            PartAxis::Launched(parts) => {
-                vec![(ITEMS, *extent), (PARTS, *parts as usize)]
-            }
-        };
-        let leaf = launched
-            .iter()
-            .map(|&(dimension, _)| (dimension, 1))
-            .collect::<Vec<_>>();
-        let planes = launched
-            .iter()
-            .map(|&(dimension, _)| dimension)
-            .collect::<Vec<_>>();
-        Partitioning::new(
-            Space::new(&launched),
-            Levels::leaf(&leaf)
-                .units(&[(ITEMS, *width as usize)])
-                .launch_planes(&planes, self.order())
-                .build(),
-        )
-    }
-
-    pub(super) fn route(&self) -> Route {
-        self.dispatch.route()
-    }
-
-    pub(super) fn launcher(&self, device: &Device, route: &Route) -> Launcher {
-        match route {
-            Route::Counted(count) => self.built(device, Some(count.clone())),
-            Route::Levels => device
-                .launchers
-                .of(&self.shape, || self.built(device, None)),
-        }
-    }
-
-    fn built(&self, device: &Device, counted: Option<CubeCount>) -> Launcher {
-        let concrete = self.partitioning();
-        let cube_count = counted.unwrap_or_else(|| concrete.cube_count());
-        let space = concrete.space().clone();
-        Launcher::new(
-            &device.client,
-            concrete.all_dynamic(),
-            &space,
-            Grid::Stated {
-                cube_count,
-                cube_dim: CubeDim::new_1d(self.shape.width),
-            },
-        )
-        .unwrap_or_else(|decline| panic!("kernel launch declined: {decline}"))
     }
 }
 

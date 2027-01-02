@@ -683,7 +683,7 @@ fn lower_calculation(
 
 fn wrapper_body(block: &Block, target: Option<proc_macro2::TokenStream>) -> Block {
     let target = match target {
-        Some(name) => quote!(Some(::std::any::Any::type_id(&#name))),
+        Some(name) => quote!(Some(#name)),
         None => quote!(None),
     };
     let mut body = block.clone();
@@ -702,7 +702,7 @@ pub(super) fn calculations(item: &mut syn::Item) -> Result<Option<syn::Item>> {
             wrapper.sig = sig;
             let target = wrapper.sig.generics.params.is_empty().then(|| {
                 let name = &wrapper.sig.ident;
-                quote!(#name)
+                quote!(::std::any::Any::type_id(&#name::expand))
             });
             *wrapper.block = wrapper_body(&f.block, target);
             syn::Item::Fn(wrapper)
@@ -723,7 +723,13 @@ pub(super) fn calculations(item: &mut syn::Item) -> Result<Option<syn::Item>> {
                         {
                             delegate::receiver(&ty.path).map(|path| {
                                 let name = &wrapper.sig.ident;
-                                quote!(#path::#name)
+                                match wrapper.sig.receiver() {
+                                    Some(_) => crate::kernel::identity(&parse_quote!(#path::#name)),
+                                    None => {
+                                        let method = quote::format_ident!("__expand_{name}");
+                                        quote!(::std::any::Any::type_id(&#path::#method))
+                                    }
+                                }
                             })
                         }
                         _ => None,

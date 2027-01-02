@@ -451,7 +451,7 @@ impl Model {
         quote! {
             use ::bad_econ_core::prelude::*;
             use ::bad_econ_core::model::Scheduled;
-            use ::bad_econ_core::model::backend::{bad_econ_compute, cubecl};
+            use ::bad_econ_core::model::backend::{bad_econ_compute};
             #(#quantities)*
             #(#metrics)*
             #(#types)*

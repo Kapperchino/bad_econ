@@ -2,7 +2,7 @@ use super::{
     AccessScope, ConfigId, Gift, IndexId, ResourceTouch, Spare, StandIns, Survey, SystemParam,
     TallyUse, Unit, View,
 };
-use cubecl::prelude::*;
+use bad_econ_compute::kernel::prelude::*;
 
 impl<P: SystemParam> SystemParam for ComptimeOption<P> {
     fn tables() -> Vec<&'static str> {
@@ -69,8 +69,8 @@ impl<P: SystemParam> SystemParam for ComptimeOption<P> {
             .chain(indexes)
             .all(|part| unit.arguments.holds(&part))
         {
-            true => ComptimeOptionExpand::Some(P::fetch(unit)),
-            false => ComptimeOptionExpand::None,
+            true => Option::Some(P::fetch(unit)),
+            false => Option::None,
         }
     }
 }

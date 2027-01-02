@@ -4,7 +4,7 @@ use crate::{
     storage::{tiles::Words, words::ceildiv},
     system::{Members, Tiling},
 };
-use cubecl::{features::Plane, prelude::*};
+use bad_econ_compute::kernel::prelude::*;
 use std::any::TypeId;
 
 pub const CREW: u32 = MAX_WORKGROUP_SIZE;
@@ -16,13 +16,13 @@ pub fn one_crew() -> Tiling {
     Tiling::whole(CREW as usize, CREW)
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[derive(KernelType, Clone, Copy)]
 pub struct Chunk {
     pub start: u32,
     pub end: u32,
 }
 
-#[cube]
+#[device_fn]
 impl Chunk {
     pub fn of(count: u32, members: &Members) -> Chunk {
         Self::partition(count, members.unit, members.width)
@@ -38,19 +38,19 @@ impl Chunk {
     }
 }
 
-#[cube]
+#[device_fn]
 pub fn hand_over() {
     sync_storage();
-    sync_cube();
+    sync_group();
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Tally<T: Numeric> {
     lanes: Shared<[T]>,
     benches: Shared<[T]>,
 }
 
-#[cube]
+#[device_fn]
 impl<T: Numeric> Tally<T> {
     pub fn idle() -> Self {
         Tally::<T> {
@@ -61,9 +61,7 @@ impl<T: Numeric> Tally<T> {
 
     pub fn prefix(&mut self, value: T, members: &Members) -> PrefixSum<T> {
         let device = comptime::device_properties().comptime();
-        if comptime!(
-            TypeId::of::<T>() == TypeId::of::<u32>() && device.features.plane.contains(Plane::Ops)
-        ) {
+        if comptime!(TypeId::of::<T>() == TypeId::of::<u32>() && device.subgroups) {
             let prefix = scan_prefix(u32::cast_from(value), comptime!(ScanMode::Plane), members);
             PrefixSum::<T> {
                 inclusive: T::cast_from(prefix.inclusive),
@@ -77,7 +75,7 @@ impl<T: Numeric> Tally<T> {
     fn shared_prefix(&mut self, value: T, members: &Members) -> PrefixSum<T> {
         let bench = members.unit / BENCH;
         self.lanes[members.unit as usize] = value;
-        sync_cube();
+        sync_group();
         let mut inclusive = T::from_int(0);
         for unit in bench * BENCH..members.unit + 1 {
             inclusive += self.lanes[unit as usize];
@@ -85,7 +83,7 @@ impl<T: Numeric> Tally<T> {
         if members.unit % BENCH == BENCH - 1 || members.unit == members.width - 1 {
             self.benches[bench as usize] = inclusive;
         }
-        sync_cube();
+        sync_group();
         let mut preceding = T::from_int(0);
         let mut total = T::from_int(0);
         for seated in 0..ceildiv(members.width, BENCH) {
@@ -102,7 +100,7 @@ impl<T: Numeric> Tally<T> {
     }
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[derive(KernelType, Clone, Copy)]
 pub struct RowPass {
     pub source: u32,
     pub target: u32,
@@ -110,7 +108,7 @@ pub struct RowPass {
     pub shift: u32,
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[derive(KernelType, Clone, Copy)]
 pub struct PairPass {
     pub keys: u32,
     pub values: u32,
@@ -120,23 +118,23 @@ pub struct PairPass {
     pub shift: u32,
 }
 
-#[cube]
+#[device_fn]
 fn digit(key: u32, shift: u32) -> usize {
     ((key >> shift) & (DIGITS - 1)) as usize
 }
 
-#[cube]
+#[device_fn]
 fn no_places() -> Array<u32> {
     Array::<u32>::new(DIGITS as usize)
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct RowSorter {
     counts: Shared<[u32]>,
     pub tally: Tally<u32>,
 }
 
-#[cube]
+#[device_fn]
 impl RowSorter {
     pub fn idle() -> RowSorter {
         RowSorter {
@@ -150,7 +148,7 @@ impl RowSorter {
         for digit in 0..DIGITS {
             self.counts[(digit * members.width + members.unit) as usize] = places[digit as usize];
         }
-        sync_cube();
+        sync_group();
         let first = members.unit * DIGITS;
         let mut counted = 0u32;
         #[unroll]
@@ -165,7 +163,7 @@ impl RowSorter {
             self.counts[(first + entry) as usize] = next;
             next += count;
         }
-        sync_cube();
+        sync_group();
         #[unroll]
         for digit in 0..DIGITS {
             places[digit as usize] = self.counts[(digit * members.width + members.unit) as usize];
@@ -198,13 +196,13 @@ impl RowSorter {
                 places[digit] = place + 1;
             }
         }
-        sync_cube();
+        sync_group();
         #[unroll]
         for card in 0..cards {
             let place = members.unit * cards + card;
             hand[card as usize] = select(place < total, bench[place as usize], 0u32);
         }
-        sync_cube();
+        sync_group();
         total
     }
 

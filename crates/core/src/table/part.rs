@@ -4,7 +4,7 @@ use crate::{
     gift::AtomicWords,
     system::Unit,
 };
-use cubecl::prelude::*;
+use bad_econ_compute::kernel::prelude::*;
 
 pub struct SeatsExhausted;
 
@@ -12,14 +12,14 @@ impl Fault for SeatsExhausted {}
 
 pub(super) const HOME_STRIPS: u32 = 1 << 24;
 
-#[derive(CubeType, CubeLaunch, Clone)]
+#[derive(KernelType, KernelArgs, Clone)]
 #[expand(derive(Clone))]
 pub struct SeatingInput {
     pub seats: AtomicWords,
     pub terms: SeatingTerms,
 }
 
-#[derive(CubeType, CubeLaunch, Clone, Copy)]
+#[derive(KernelType, KernelArgs, Clone, Copy)]
 #[expand(derive(Clone, Copy))]
 pub struct SeatingTerms {
     pub base: u32,
@@ -29,7 +29,7 @@ pub struct SeatingTerms {
     pub rows: u32,
 }
 
-#[cube]
+#[device_fn]
 impl SeatingInput {
     pub fn seat(&self, row: u32) -> u32 {
         let terms = self.terms;
@@ -62,7 +62,7 @@ impl SeatingInput {
 impl SeatingInputExpand {
     pub(crate) fn of(unit: &Unit<'_>, part: PartSchema) -> Self {
         Self {
-            seats: unit.arguments.read::<AtomicWords>(part.store).clone(),
+            seats: *unit.arguments.read::<AtomicWords>(part.store),
             terms: *unit.arguments.read::<SeatingTerms>(part.seats),
         }
     }

@@ -8,10 +8,10 @@ use crate::{
     system::{Launched, Tiling, dispatch},
 };
 use anyhow::Result;
+use bad_econ_compute::kernel::prelude::*;
 use bytemuck::Pod;
-use cubecl::prelude::*;
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(KernelType, KernelArgs)]
 pub struct RecordInput {
     records: Words,
     output: Words,
@@ -20,7 +20,7 @@ pub struct RecordInput {
     result_words: u32,
 }
 
-#[cube]
+#[device_fn]
 impl RecordInput {
     pub fn record(&self, item: u32) -> Row {
         Row::of(&self.records, item, self.record_words)

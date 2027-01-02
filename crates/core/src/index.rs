@@ -550,10 +550,10 @@ impl<C: ColumnMarker> SystemParam for Partition<C> {
 
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
         PartitionExpand {
-            input: match unit.arguments.find::<IndexInput>(&Self::id().label()) {
-                Some(input) => ComptimeOptionExpand::Some(input.clone()),
-                None => ComptimeOptionExpand::None,
-            },
+            input: unit
+                .arguments
+                .find::<IndexInput>(&Self::id().label())
+                .map(|input| input.clone()),
             column: PhantomData,
         }
     }

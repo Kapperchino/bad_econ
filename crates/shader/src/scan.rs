@@ -146,7 +146,7 @@ impl Members {
             None => {
                 let sums = Array::scratch(code, self.width);
                 sums.set(code, self.unit, value);
-                code.sync_cube();
+                code.sync_group();
                 for level in 0..self.width.ilog2() {
                     let stride = 1u32 << level;
                     let offset = code.min(self.unit, stride);
@@ -154,9 +154,9 @@ impl Members {
                     let current = sums.get(code, self.unit);
                     let other = sums.get(code, index);
                     let previous = code.select(code.binary(Less, self.unit, stride), 0, other);
-                    code.sync_cube();
+                    code.sync_group();
                     sums.set(code, self.unit, code.binary(Add, current, previous));
-                    code.sync_cube();
+                    code.sync_group();
                 }
                 WordPrefix {
                     inclusive: sums.get(code, self.unit),
@@ -192,7 +192,7 @@ impl Members {
                     },
                     || {},
                 );
-                code.sync_cube();
+                code.sync_group();
                 let read = code.min(group.lane, groups - 1);
                 let prior = code.min(code.binary(Subtract, group.index, 1), groups - 1);
                 let first = code.binary(Equal, group.index, 0);

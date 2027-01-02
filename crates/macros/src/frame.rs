@@ -16,7 +16,7 @@ pub fn expand(item: TokenStream) -> Result<TokenStream> {
     Ok(quote! {
         impl #generics bad_econ_compute::system::FrameArg for #name #arguments #bounds {
             fn record(
-                argument: &mut <Self as cubecl::prelude::LaunchArg>::RuntimeArg,
+                argument: &mut <Self as bad_econ_compute::kernel::prelude::LaunchArg>::RuntimeArg,
                 contents: &mut bad_econ_compute::system::FrameContents,
             ) {
                 #(

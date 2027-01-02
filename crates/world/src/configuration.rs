@@ -281,7 +281,7 @@ pub struct EconomyTerms {
     pub fatigue: FatigueConfig,
     pub statutes: Statutes,
     pub bargaining: BargainingConfig,
-    pub tax_brackets: Sequence<TaxBracket>,
+    pub tax_brackets: FixedSequence<TaxBracket>,
 }
 
 struct CartageAccounts {

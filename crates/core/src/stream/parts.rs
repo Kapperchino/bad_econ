@@ -1,25 +1,25 @@
 use super::{Record, Words};
 use crate::system::{ConfigId, Sharing, SystemParam, Unit};
 use bad_econ_compute::GpuBuffer;
+use bad_econ_compute::kernel::prelude::*;
 use bad_econ_compute::{
     Device,
     system::{AsBufferArg, Binding, BoundArgument, ResourceId, ResourceTouch},
 };
-use cubecl::prelude::*;
 use std::marker::PhantomData;
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(KernelType, KernelArgs)]
 pub struct PartInput {
     words: Words,
     parts: u32,
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Part<R: Record> {
     pub value: R,
 }
 
-#[cube]
+#[device_fn]
 impl<R: Record> Part<R> {
     pub fn of(input: &PartInput, part: u32) -> Part<R> {
         Part::<R> {

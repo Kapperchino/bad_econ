@@ -1,14 +1,14 @@
 use crate::fault::Faults;
-use cubecl::prelude::*;
+use bad_econ_compute::kernel::prelude::*;
 
-#[derive(CubeType, Clone, Copy)]
+#[derive(KernelType, Clone, Copy)]
 #[expand(derive(Clone, Copy))]
 pub struct Nearest {
     pub index: u32,
     pub distance_squared: f32,
 }
 
-#[cube]
+#[device_fn]
 impl Nearest {
     pub fn found(&self) -> bool {
         self.index != u32::MAX
@@ -19,14 +19,14 @@ impl Nearest {
     }
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[derive(KernelType, Clone, Copy)]
 #[expand(derive(Clone, Copy))]
 pub struct Route {
     pub next: u32,
     pub distance: u32,
 }
 
-#[cube]
+#[device_fn]
 impl Route {
     pub fn found(&self) -> bool {
         self.distance != u32::MAX
@@ -37,16 +37,16 @@ impl Route {
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Paths {
     distances: Array<u32>,
     hops: Array<u32>,
     start: u32,
-    #[cube(comptime)]
+    #[fixed]
     nodes: usize,
 }
 
-#[cube]
+#[device_fn]
 impl Paths {
     pub fn from(start: u32, #[comptime] nodes: usize, faults: &mut Faults) -> Paths {
         let first = super::query::bucket(start, comptime!(nodes), faults);
@@ -94,12 +94,12 @@ impl Paths {
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Flow {
     remaining: Array<u64>,
     parent: Array<u32>,
     queue: Array<u32>,
-    #[cube(comptime)]
+    #[fixed]
     nodes: usize,
 }
 
@@ -108,7 +108,7 @@ pub const fn matrix(nodes: usize) -> usize {
     nodes * nodes
 }
 
-#[cube]
+#[device_fn]
 impl Flow {
     pub fn new(#[comptime] nodes: usize) -> Flow {
         Flow {

@@ -5,7 +5,7 @@ use crate::{
     table::DirtyRows,
     world::World,
 };
-use cubecl::prelude::*;
+use bad_econ_compute::kernel::prelude::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RouteStorage {
@@ -45,7 +45,7 @@ impl SearchPlan {
     }
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[derive(KernelType, Clone, Copy)]
 #[expand(derive(Clone, Copy))]
 pub struct Edge {
     pub id: u32,
@@ -54,7 +54,7 @@ pub struct Edge {
     pub open: bool,
 }
 
-#[derive(CubeType, CubeTypeMut, Clone, Copy)]
+#[derive(KernelType, MutableValue, Clone, Copy)]
 #[expand(derive(Clone, Copy))]
 pub struct Path {
     pub node: u32,
@@ -62,7 +62,7 @@ pub struct Path {
     pub distance: u32,
 }
 
-#[cube]
+#[device_fn]
 impl Path {
     pub fn new(node: u32, penalty: u32, distance: u32) -> Path {
         Path {
@@ -103,8 +103,8 @@ impl Path {
     }
 }
 
-#[cube]
-pub trait Graph: CubeType {
+#[device_fn]
+pub trait Graph: KernelType {
     fn edges(&self, from: u32, to: u32) -> u32;
     fn edge(&self, from: u32, to: u32, ordinal: u32) -> Edge;
     fn tentative(&self, node: u32) -> Path;
@@ -112,7 +112,7 @@ pub trait Graph: CubeType {
     fn store(&self, path: &Path, predecessor: u32, visits: u32);
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 struct Frontier {
     rows: DirtyRows,
     distance: Array<u32>,
@@ -120,7 +120,7 @@ struct Frontier {
     edges: Array<u32>,
 }
 
-#[cube]
+#[device_fn]
 impl Frontier {
     fn new(group: &Group, nodes: u32, start: u32, limit: u32, #[comptime] slots: usize) -> Self {
         let mut paths = Frontier {
@@ -170,7 +170,7 @@ impl Frontier {
     }
 }
 
-#[cube]
+#[device_fn]
 fn local<G: Graph>(
     graph: &G,
     group: &Group,
@@ -211,7 +211,7 @@ fn local<G: Graph>(
     }
 }
 
-#[cube]
+#[device_fn]
 fn table<G: Graph>(graph: &G, group: &Group, nodes: u32, start: u32, limit: u32) {
     for node in group.split(0u32, nodes) {
         let cost = select(node == start, 0, limit);
@@ -246,7 +246,7 @@ fn table<G: Graph>(graph: &G, group: &Group, nodes: u32, start: u32, limit: u32)
     }
 }
 
-#[cube]
+#[device_fn]
 impl SearchPlan {
     pub fn routes<G: Graph>(
         &self,

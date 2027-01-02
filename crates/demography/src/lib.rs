@@ -209,6 +209,7 @@ impl DemographyParameters {
 
 #[calculation]
 impl DemographyParameters {
+    #[host]
     pub(crate) fn is_working_age(&self, age: u32) -> bool {
         age >= self.working_age && age < self.retirement_age
     }

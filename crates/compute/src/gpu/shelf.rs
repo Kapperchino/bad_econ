@@ -1,4 +1,4 @@
-use cubecl::{client::Client, server::Handle};
+use crate::runtime::{Client, Handle};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 pub(super) const SHELVED_BYTES: usize = 32 * 1024 * 1024;
@@ -13,7 +13,7 @@ struct Shelved {
 
 impl Shelved {
     fn finished(&self) -> bool {
-        self.buffer.can_mut() && !self.buffer.memory.is_bound()
+        self.buffer.can_mut()
     }
 
     fn fits(&self, bytes: usize) -> bool {
@@ -47,15 +47,24 @@ impl Shelf {
         let snuggest = (0..buffers.len())
             .filter(|&place| buffers[place].fits(bytes))
             .min_by_key(|&place| buffers[place].buffer.size());
-        let capacity = snuggest.map_or(roomy(bytes), |place| {
-            buffers.swap_remove(place).buffer.size() as usize
-        });
-        let buffer = client.memory_persistent_allocation(capacity, |bytes| client.empty(bytes));
+        let buffer = match snuggest {
+            Some(place) => buffers.swap_remove(place).buffer.recycled(),
+            None => client.empty(roomy(bytes)),
+        };
+        let capacity = buffer.size() as usize;
         buffers.push(Shelved {
             buffer: buffer.clone(),
             unused_sweeps: 0,
         });
         buffer.offset_end((capacity - bytes) as u64)
+    }
+
+    pub fn idle_bytes(&self) -> u64 {
+        self.buffers()
+            .iter()
+            .filter(|entry| entry.finished())
+            .map(|entry| entry.buffer.size())
+            .sum()
     }
 
     pub fn sweep(&self) -> Sweep {
@@ -105,17 +114,21 @@ mod tests {
         let device = crate::testing::device(64)?.metered();
         let held = device.empty(WORDS);
         let finished = device.empty(2 * WORDS);
-        let identity = finished.handle.memory.descriptor().id();
+        let identity = finished.handle.id;
         device.sync()?;
         let reserved = device.memory_usage().reserved_bytes;
         drop(finished);
+        assert_eq!(
+            device.memory_usage().in_use_bytes,
+            reserved - bytes(2 * WORDS)
+        );
         let next = device.empty(WORDS + 5);
         device.write(&held, &vec![7; WORDS]);
         device.write(&next, &vec![9; WORDS + 5]);
         assert_eq!(device.read(&held)?, vec![7; WORDS]);
         assert_eq!(device.read(&next)?, vec![9; WORDS + 5]);
         assert_eq!(shelved(&device), [bytes(WORDS), bytes(2 * WORDS)]);
-        assert_ne!(next.handle.memory.descriptor().id(), identity);
+        assert_ne!(next.handle.id, identity);
         assert!(device.memory_usage().reserved_bytes < reserved + bytes(WORDS));
         Ok(())
     }

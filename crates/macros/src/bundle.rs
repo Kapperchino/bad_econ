@@ -24,8 +24,8 @@ pub fn expand(options: TokenStream, item: TokenStream) -> Result<TokenStream> {
                     ::std::marker::PhantomData<#name #arguments>
                 ) #bounds;
 
-                impl #parameters cubecl::prelude::CubeType for #binding #arguments #bounds {
-                    type ExpandType = <#name #arguments as cubecl::prelude::CubeType>::ExpandType;
+                impl #parameters bad_econ_compute::kernel::prelude::KernelType for #binding #arguments #bounds {
+                    type ExpandType = <#name #arguments as bad_econ_compute::kernel::prelude::KernelType>::ExpandType;
                 }
 
                 impl #parameters ::bad_econ_core::settlement::Port for #name #arguments #bounds {
@@ -58,7 +58,7 @@ pub fn expand(options: TokenStream, item: TokenStream) -> Result<TokenStream> {
         }
     });
     Ok(quote! {
-        #[derive(cubecl::prelude::CubeType)]
+        #[derive(bad_econ_compute::kernel::prelude::KernelType)]
         #item
         #deref
         #port

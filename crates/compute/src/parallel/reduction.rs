@@ -19,7 +19,7 @@ use crate::{
         ProgramHost, Rows,
     },
 };
-use cubecl::prelude::*;
+use bad_econ_compute::kernel::prelude::*;
 
 const ROWS_EACH: u32 = 16;
 const CREW_ROWS: u32 = CREW * ROWS_EACH;
@@ -96,29 +96,29 @@ impl TickRows<'_> {
     }
 }
 
-#[derive(CubeType, CubeLaunch, FrameArg)]
+#[derive(KernelType, KernelArgs, FrameArg)]
 struct ColumnInput {
     rows: Words,
     partials: Words,
     totals: Words,
     count: u32,
     crews: u32,
-    #[cube(comptime)]
+    #[fixed]
     columns: u32,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(KernelType, KernelArgs)]
 struct FaultWords {
     words: Box<[u32]>,
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 struct ColumnHalves {
     low: Array<u64>,
     high: Array<u64>,
 }
 
-#[cube]
+#[device_fn]
 impl ColumnHalves {
     fn none(#[comptime] columns: u32) -> ColumnHalves {
         let mut halves = ColumnHalves {
@@ -214,14 +214,14 @@ fn total_columns(input: Config<ColumnInput>, mut control: Config<FaultWords>, me
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 struct MetricTree {
     values: Shared<[u64]>,
     operation: Code<Reduction>,
     faults: KernelFaults,
 }
 
-#[cube]
+#[device_fn]
 impl TreeStorage for MetricTree {
     fn merge(&mut self, destination: usize, source: usize) {
         self.values[destination] = combine_metric(
@@ -233,7 +233,7 @@ impl TreeStorage for MetricTree {
     }
 }
 
-#[cube]
+#[device_fn]
 fn combine_metric(a: u64, b: u64, operation: Code<Reduction>, faults: &mut KernelFaults) -> u64 {
     match operation.bits() {
         Reduction::MINIMUM_WORD => min(a, b),
@@ -249,7 +249,7 @@ fn combine_metric(a: u64, b: u64, operation: Code<Reduction>, faults: &mut Kerne
     }
 }
 
-#[cube]
+#[device_fn]
 pub fn checked_sum(a: u64, b: u64, control: &mut [u32]) -> u64 {
     let sum = a + b;
     if sum < a {
@@ -258,14 +258,14 @@ pub fn checked_sum(a: u64, b: u64, control: &mut [u32]) -> u64 {
     sum
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[derive(KernelType, Clone, Copy)]
 pub struct Folded {
     total: u64,
     operation: Code<Reduction>,
     faults: KernelFaults,
 }
 
-#[cube]
+#[device_fn]
 impl Folded {
     pub fn none(operation: Code<Reduction>) -> Folded {
         Folded {

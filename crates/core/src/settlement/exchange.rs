@@ -10,7 +10,6 @@ use crate::{
     table::TableName,
 };
 use anyhow::{Context, Result};
-use cubecl::prelude::KernelBuilder;
 use std::{collections::BTreeSet, marker::PhantomData, ptr};
 
 pub struct Issued<E>(PhantomData<E>);

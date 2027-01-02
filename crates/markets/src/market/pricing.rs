@@ -520,7 +520,7 @@ impl NearbyCells {
 }
 
 #[value]
-pub struct ReplacementMarket<'a, 'b> {
+pub struct ReplacementMarket<'a, 'b: 'a> {
     market: &'a Marketplace<'b>,
     shops: &'a Shops<'b>,
     timetables: &'a routing::Timetables,

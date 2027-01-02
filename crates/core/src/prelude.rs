@@ -21,4 +21,4 @@ pub use crate::{
         World, WorldBuilder,
     },
 };
-pub use cubecl::prelude::*;
+pub use bad_econ_compute::kernel::prelude::*;

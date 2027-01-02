@@ -1,10 +1,10 @@
 use super::Domain;
+use bad_econ_compute::kernel::prelude::*;
 use bad_econ_compute::storage::{
     layout::{HIGH_WORD, LOW_WORD, TICK_WORDS},
     tiles::Words,
     words::{Ticks, equal, narrowed, native, ticks, zero},
 };
-use cubecl::prelude::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Measure {
@@ -33,9 +33,9 @@ impl Amount for Ticks {}
 
 impl Amount for u64 {}
 
-#[cube]
+#[device_fn]
 #[allow(clippy::useless_conversion)]
-pub trait ColumnLoad: CubeType + Sized + 'static {
+pub trait ColumnLoad: KernelType + Sized + 'static {
     fn load(words: &Words, at: u32) -> Self;
     fn store(words: &mut Words, at: u32, value: Self);
     fn vacant(value: &Self) -> bool;
@@ -75,19 +75,15 @@ pub trait ColumnLoad: CubeType + Sized + 'static {
 
 const NO_AMOUNT: &str = "only a column of amounts keeps its keys in two places";
 
-fn holding_no_amount<C: CubeType>() -> C {
-    panic!("{NO_AMOUNT}")
-}
-
 mod holding_no_amount {
-    use super::{CubeType, NO_AMOUNT, Scope};
+    use super::{KernelType, NO_AMOUNT, Scope};
 
-    pub fn expand<C: CubeType>(_scope: &Scope) -> C::ExpandType {
+    pub fn expand<C: KernelType>(_scope: &Scope) -> C::ExpandType {
         panic!("{NO_AMOUNT}")
     }
 }
 
-#[cube]
+#[device_fn]
 impl ColumnLoad for Ticks {
     fn unchanged(first: u32, second: u32, value: &Ticks) -> bool {
         equal(ticks(first, second), *value)
@@ -153,7 +149,7 @@ impl Column for Ticks {
     }
 }
 
-#[cube]
+#[device_fn]
 impl ColumnLoad for u64 {
     fn unchanged(first: u32, second: u32, value: &u64) -> bool {
         native(ticks(first, second)) == *value
@@ -213,7 +209,7 @@ impl Column for u64 {
     }
 }
 
-#[cube]
+#[device_fn]
 impl ColumnLoad for u32 {
     fn unchanged(first: u32, _second: u32, value: &u32) -> bool {
         first == *value
@@ -254,7 +250,7 @@ impl Column for u32 {
     }
 }
 
-#[cube]
+#[device_fn]
 impl ColumnLoad for i32 {
     fn unchanged(first: u32, _second: u32, value: &i32) -> bool {
         first == u32::reinterpret(*value)
@@ -287,7 +283,7 @@ impl Column for i32 {
     }
 }
 
-#[cube]
+#[device_fn]
 impl ColumnLoad for f32 {
     fn unchanged(first: u32, _second: u32, value: &f32) -> bool {
         first == u32::reinterpret(*value)
@@ -320,7 +316,7 @@ impl Column for f32 {
     }
 }
 
-#[cube]
+#[device_fn]
 impl ColumnLoad for bool {
     fn unchanged(first: u32, _second: u32, value: &bool) -> bool {
         first == u32::cast_from(*value)

@@ -25,10 +25,10 @@ impl SystemParam for RunningSum {
 
     fn fetch(unit: &Unit<'_>) -> Self::ExpandType {
         RunningSumExpand {
-            words: match unit.arguments.find::<Words>(TOTALS) {
-                Some(words) => ComptimeOptionExpand::Some(words.clone()),
-                None => ComptimeOptionExpand::None,
-            },
+            words: unit
+                .arguments
+                .find::<Words>(TOTALS)
+                .map(|words| words.clone()),
         }
     }
 }

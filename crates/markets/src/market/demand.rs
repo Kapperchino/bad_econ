@@ -26,7 +26,7 @@ use bad_econ_world::{
 const EXPANSION_CASH_FLOOR: u32 = 10_000;
 
 #[value]
-pub struct Sources<'a, 'b> {
+pub struct Sources<'a, 'b: 'a> {
     market: &'a Marketplace<'b>,
     shops: &'a Shops<'b>,
     networks: &'a routing::Networks,

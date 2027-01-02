@@ -97,7 +97,7 @@ mod tests {
     use bad_econ_compute::{storage::layout::decode, testing::device};
 
     #[test]
-    fn naga_scans_match_cubecl_across_workgroups_and_overflow_on_gpu() -> Result<()> {
+    fn naga_scans_match_general_shaders_across_workgroups_and_overflow_on_gpu() -> Result<()> {
         use bad_econ_compute::{capabilities::PlaneOps, testing::compare_shaders};
         for width in [32, 64, 128, 256] {
             let native = device(width)?;

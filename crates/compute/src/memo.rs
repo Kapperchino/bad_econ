@@ -21,11 +21,12 @@ impl<K: Ord, V> Memo<K, V> {
     pub fn get(&self, key: K, make: impl FnOnce() -> V) -> Arc<V> {
         let known = self.known.read().expect("memo").get(&key).cloned();
         known.unwrap_or_else(|| {
+            let value = Arc::new(make());
             self.known
                 .write()
                 .expect("memo")
                 .entry(key)
-                .or_insert_with(|| Arc::new(make()))
+                .or_insert(value)
                 .clone()
         })
     }

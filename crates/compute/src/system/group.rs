@@ -17,7 +17,7 @@ use crate::{
         words::{CheckedTicks, Ticks, narrowed, native, ticks},
     },
 };
-use cubecl::{prelude::*, unexpanded};
+use bad_econ_compute::kernel::prelude::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LaneMode {
@@ -41,18 +41,18 @@ const PIECE_BITS: u32 = u32::BITS - SIMDGROUP_WIDTH.ilog2();
 const PIECES: u32 = u64::BITS.div_ceil(PIECE_BITS);
 const _: () = assert!(PIECES == 3);
 
-#[cube]
+#[device_fn]
 fn piece_of(amount: u64, #[comptime] piece: u32) -> u32 {
     let mask = comptime!((1u64 << PIECE_BITS) - 1);
     u32::cast_from((amount >> comptime!((piece * PIECE_BITS) as u64)) & mask)
 }
 
-#[cube]
+#[device_fn]
 fn restored(sum: u32, #[comptime] piece: u32) -> u64 {
     u64::cast_from(sum) << comptime!((piece * PIECE_BITS) as u64)
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[derive(KernelType, Clone, Copy)]
 #[expand(derive(Clone, Copy))]
 pub struct Winner {
     pub key: u32,
@@ -60,21 +60,21 @@ pub struct Winner {
     pub own: bool,
 }
 
-#[derive(CubeType, Clone)]
+#[derive(KernelType, Clone)]
 #[expand(derive(Clone))]
 pub struct Group {
     members: Members,
-    #[cube(comptime)]
+    #[fixed]
     mode: LaneMode,
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct LaneReader {
     group: Group,
     index: u32,
 }
 
-#[cube]
+#[device_fn]
 impl LaneReader {
     pub fn read<T: Numeric>(&self, value: T) -> T {
         match comptime!(self.group.mode) {
@@ -82,9 +82,9 @@ impl LaneReader {
             LaneMode::Tile(_) | LaneMode::Plane => plane_shuffle(value, self.index),
             LaneMode::Shared => {
                 let values = WorkgroupTree::lanes::<T>(value, &self.group.members);
-                sync_cube();
+                sync_group();
                 let result = values[self.index as usize];
-                sync_cube();
+                sync_group();
                 result
             }
         }
@@ -97,7 +97,7 @@ impl LaneReader {
     }
 }
 
-#[cube]
+#[device_fn]
 impl Group {
     pub fn over(members: Members, #[comptime] mode: LaneMode) -> Group {
         Group { members, mode }
@@ -296,7 +296,7 @@ impl Group {
 
     pub fn before64(&self, amount: u64) -> u64 {
         match comptime!(self.mode) {
-            LaneMode::Single => u64::new(0),
+            LaneMode::Single => 0u64,
             LaneMode::Tile(_) => {
                 let mut through = 0u64;
                 #[unroll]
@@ -389,7 +389,7 @@ impl Group {
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 #[allow(dead_code)]
 pub struct Split {
     first: u32,
@@ -418,13 +418,13 @@ impl Iterable for SplitExpand {
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Round {
     pub index: u32,
     pub active: bool,
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 #[allow(dead_code)]
 pub struct Rounds {
     start: u32,
@@ -433,7 +433,7 @@ pub struct Rounds {
     stride: u32,
 }
 
-#[cube]
+#[device_fn]
 impl Rounds {
     pub fn at(&self, first: u32) -> Round {
         Round {
@@ -488,14 +488,14 @@ mod tests {
     };
     use anyhow::Result;
 
-    #[derive(CubeType, CubeLaunch)]
+    #[derive(KernelType, KernelArgs)]
     struct ScanInput {
         values: Words,
         before: Words,
         through: Words,
         totals: Words,
         faults: Words,
-        #[cube(comptime)]
+        #[fixed]
         mode: LaneMode,
     }
 

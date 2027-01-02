@@ -2,7 +2,7 @@ use super::ledger::{Entry, Ledger};
 use crate::Device;
 use anyhow::{Context, Result};
 use bad_econ_timing::{Batch, Bounds, Listening, Run, Span, Tag, Traced};
-use cubecl_runtime::execution::{ProcessMode, ProcessModeOverride, StatisticsCollector};
+
 use std::{sync::Arc, time::Duration};
 
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -52,13 +52,11 @@ impl Trace {
     pub fn of<T>(device: &Device, work: impl FnOnce() -> T) -> Result<(T, Self)> {
         device.sync()?;
         let listening = Listening::open().context("another profile is being taken")?;
-        let collector = StatisticsCollector::new();
-        let compiling_in_place = ProcessModeOverride::new(ProcessMode::Execute, &collector);
         let keeping = Keeping::on(device);
         let outcome = work();
         let ledger = keeping.ledger.clone();
         drop(keeping);
-        drop(compiling_in_place);
+
         device.sync()?;
         let trace = Self::new(ledger.take(), listening.close(PATIENCE), device.cores());
         if let Some(reason) = trace.traced.lane_errors.first() {
@@ -120,13 +118,13 @@ mod tests {
         system::{AsBufferArg, Config, Members, Tiling, dispatch},
         testing,
     };
+    use bad_econ_compute::kernel::prelude::*;
     use bad_econ_timing::{Effort, QueueOperation, Work};
-    use cubecl::prelude::*;
 
     const ROWS: usize = 1 << 16;
     const PAUSE: Duration = Duration::from_millis(30);
 
-    #[derive(CubeType, CubeLaunch)]
+    #[derive(KernelType, KernelArgs)]
     struct ChurnInput {
         words: Words,
         turns: u32,

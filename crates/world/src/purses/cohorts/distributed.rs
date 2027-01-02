@@ -58,9 +58,7 @@ impl Purchases {
 impl Portions for Purchases {
     type Item = Holding;
 
-    fn count() -> u32 {
-        3u32
-    }
+    const COUNT: u32 = 3;
 
     fn part(&self, index: u32) -> Holding {
         match index {

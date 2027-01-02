@@ -1,7 +1,8 @@
+use super::crew::RowPass;
 mod repair;
 use super::{
     ScanHierarchy,
-    crew::{CREW, Chunk, DIGIT_BITS, RowPass, RowSorter, hand_over, one_crew},
+    crew::{CREW, Chunk, DIGIT_BITS, RowSorter, hand_over, one_crew},
     scan,
 };
 use crate::GpuBuffer;
@@ -12,7 +13,7 @@ use crate::{
     system,
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
-use cubecl::prelude::*;
+use bad_econ_compute::kernel::prelude::*;
 pub use repair::LIMIT as REPAIR_LIMIT;
 use repair::Repair;
 
@@ -73,12 +74,12 @@ impl DigitWidth {
     }
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[derive(KernelType, Clone, Copy)]
 pub(crate) struct GroupRegions {
     items: u32,
 }
 
-#[cube]
+#[device_fn]
 impl GroupRegions {
     pub fn new(items: u32) -> GroupRegions {
         GroupRegions { items }
@@ -105,13 +106,13 @@ impl GroupRegions {
     }
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[derive(KernelType, Clone, Copy)]
 pub struct Grouped {
     regions: GroupRegions,
     order: u32,
 }
 
-#[cube]
+#[device_fn]
 impl Grouped {
     pub fn new(items: u32, region: u32) -> Grouped {
         let regions = GroupRegions::new(items);
@@ -152,7 +153,7 @@ impl Grouped {
     }
 }
 
-#[cube]
+#[device_fn]
 pub fn store_key(words: &mut Words, item: u32, key: u32) {
     words.set(item, key + 1);
 }
@@ -391,24 +392,24 @@ impl KeyGroups {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(KernelType, KernelArgs)]
 struct CrewSortInput {
     buffer: Words,
     items: u32,
     passes: u32,
 }
 
-#[cube]
-pub trait CrewKeys: CubeType {
+#[device_fn]
+pub trait CrewKeys: KernelType {
     fn settle(&mut self, words: &mut Words, item: u32) -> u32;
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 struct StoredKeys {
     items: u32,
 }
 
-#[cube]
+#[device_fn]
 impl CrewKeys for StoredKeys {
     fn settle(&mut self, words: &mut Words, item: u32) -> u32 {
         words.get(GroupRegions::new(self.items).key(item))
@@ -423,7 +424,7 @@ fn sort_by_crew(input: Config<CrewSortInput>, members: Members) {
     sort_in_crew::<StoredKeys>(&mut keys, &mut words, input.items, input.passes, &members);
 }
 
-#[cube]
+#[device_fn]
 pub fn sort_in_crew<K: CrewKeys>(
     keys: &mut K,
     words: &mut Words,
@@ -466,21 +467,21 @@ pub fn sort_in_crew<K: CrewKeys>(
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(KernelType, KernelArgs)]
 struct RadixInput {
     buffer: Words,
     items: u32,
     tiles: u32,
     shift: u32,
-    #[cube(comptime)]
+    #[fixed]
     digits: DigitWidth,
-    #[cube(comptime)]
+    #[fixed]
     source: OrderSource,
     origin: u32,
     target: u32,
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[derive(KernelType, Clone, Copy)]
 struct RadixItem {
     slot: u32,
     item: u32,
@@ -488,7 +489,7 @@ struct RadixItem {
     present: bool,
 }
 
-#[cube]
+#[device_fn]
 impl RadixItem {
     fn load(input: &RadixInput, regions: &GroupRegions, slot: u32) -> RadixItem {
         let words = &input.buffer;
@@ -516,13 +517,13 @@ impl RadixItem {
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 struct DigitRuns {
     firsts: Shared<[u32]>,
     ends: Shared<[u32]>,
 }
 
-#[cube]
+#[device_fn]
 impl DigitRuns {
     fn none(members: &Members) -> DigitRuns {
         let mut runs = DigitRuns {
@@ -533,7 +534,7 @@ impl DigitRuns {
             runs.firsts[members.unit as usize] = 0u32;
             runs.ends[members.unit as usize] = 0u32;
         }
-        sync_cube();
+        sync_group();
         runs
     }
 
@@ -553,7 +554,7 @@ impl DigitRuns {
 const CARD_DIGIT: u32 = 16;
 const CARD_SLOT: u32 = (1 << CARD_DIGIT) - 1;
 
-#[cube]
+#[device_fn]
 fn card(entry: &RadixItem, start: u32) -> u32 {
     select(
         entry.present,
@@ -562,7 +563,7 @@ fn card(entry: &RadixItem, start: u32) -> u32 {
     )
 }
 
-#[cube]
+#[device_fn]
 fn card_digit(card: u32) -> u32 {
     (card >> CARD_DIGIT) & comptime!(MAX_BINS as u32 - 1)
 }
@@ -599,7 +600,7 @@ fn rank_digits(input: Config<RadixInput>, members: Members) {
             runs.mark(&bench, place, total);
         }
     }
-    sync_cube();
+    sync_group();
     let mut words = input.buffer;
     #[unroll]
     for at in 0..comptime!(HAND) {

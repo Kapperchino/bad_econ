@@ -9,16 +9,12 @@ use super::{
     sightings::Sightings,
 };
 use crate::GpuBuffer;
-use crate::{
-    storage::layout::WORD_BYTES,
-    system::{Launchers, word_count},
-};
+use crate::runtime::WgpuSetup;
+use crate::runtime::{Client, Handle, Readback};
+use crate::{storage::layout::WORD_BYTES, system::word_count};
 use anyhow::{Context, Result, anyhow};
-use cubecl::wgpu::{WgpuSetup, wgpu};
-use cubecl::{client::Client, server::Handle};
 use std::{
     ops::Range,
-    pin::Pin,
     sync::{
         Arc, OnceLock,
         atomic::{AtomicU64, Ordering},
@@ -28,16 +24,14 @@ use std::{
 pub const MAX_WORKGROUP_SIZE: u32 = 256;
 const WORKGROUP_SIZES: [u32; 4] = [32, 64, 128, MAX_WORKGROUP_SIZE];
 const USUAL_CORES: u32 = 16;
-const DEDICATED_UPLOAD_BYTES: usize = 1024 * 1024;
 const MAX_READBACK_WORDS: usize = 4 * 1024 * 1024;
 const DIRECT_READBACK_WORDS: usize = 1024;
 const FLAGGED_ROWS: usize = 1 << 16;
 
-type PendingBytes =
-    std::result::Result<Vec<cubecl_common::bytes::Bytes>, cubecl::server::ServerError>;
+type PendingBytes = Result<Vec<Vec<u8>>>;
 
 pub struct PendingRange {
-    chunks: Vec<Pin<Box<dyn Future<Output = PendingBytes> + Send>>>,
+    chunks: Vec<Readback>,
     meter: LaunchMeter,
 }
 
@@ -46,34 +40,29 @@ impl PendingRange {
         self.chunks
             .into_iter()
             .try_fold(Vec::new(), |mut words, chunk| {
-                let transfer = |bytes: &PendingBytes| Transfer::Read {
-                    bytes: bytes.iter().flatten().map(|part| part.len() as u64).sum(),
+                let transfer = |bytes: &Result<Vec<u8>>| Transfer::Read {
+                    bytes: bytes.as_ref().map_or(0, |part| part.len() as u64),
                 };
-                let bytes = self
-                    .meter
-                    .transfer(transfer, || pollster::block_on(chunk))?;
-                words.extend(bytes.iter().flat_map(|part| little_endian(part)));
+                let bytes = self.meter.transfer(transfer, || chunk.wait())?;
+                words.extend(little_endian(&bytes));
                 Ok(words)
             })
     }
 }
 
 pub struct PendingWord {
-    bytes: Pin<Box<dyn Future<Output = PendingBytes> + Send>>,
+    bytes: Result<Readback>,
     meter: LaunchMeter,
 }
 
 impl PendingWord {
     pub fn wait(self) -> Result<u32> {
-        let transfer = |_: &PendingBytes| Transfer::Read {
+        let transfer = |_: &Result<Vec<u8>>| Transfer::Read {
             bytes: WORD_BYTES as u64,
         };
-        let buffers = self
-            .meter
-            .transfer(transfer, || pollster::block_on(self.bytes))?;
-        buffers
-            .first()
-            .and_then(|bytes| bytes.first_chunk::<WORD_BYTES>())
+        let bytes = self.meter.transfer(transfer, || self.bytes?.wait())?;
+        bytes
+            .first_chunk::<WORD_BYTES>()
             .map(|&word| u32::from_le_bytes(word))
             .context("the requested word was not returned")
     }
@@ -89,11 +78,6 @@ impl WorkgroupSize {
             .then_some(Self(size))
             .with_context(|| format!("workgroup must be one of {WORKGROUP_SIZES:?}"))
     }
-}
-
-enum TensorAllocation {
-    Pooled,
-    Dedicated,
 }
 
 #[cfg(test)]
@@ -117,7 +101,6 @@ impl ReadbackMeter {
 #[derive(Clone)]
 pub struct Device {
     pub client: Client,
-    pub cube: cubecl::Device,
     pub name: String,
     workgroup: WorkgroupSize,
     pub memory_budget: MemoryBudget,
@@ -127,7 +110,6 @@ pub struct Device {
     pub sightings: Sightings,
     pub flagged_rows: usize,
     pub row_packing: super::workload::RowPacking,
-    pub(crate) launchers: Launchers,
     pub(super) shelf: Shelf,
     blank: Arc<OnceLock<GpuBuffer>>,
 }
@@ -218,12 +200,6 @@ fn little_endian(bytes: &[u8]) -> impl Iterator<Item = u32> + '_ {
 const SHARED_WORKGROUP: u32 = 64;
 
 impl Device {
-    pub fn use_current_stream(&mut self) {
-        unsafe {
-            self.client
-                .set_stream(cubecl_common::stream::StreamId::current());
-        }
-    }
     pub fn shared() -> Result<Self> {
         static SHARED: OnceLock<std::result::Result<Device, String>> = OnceLock::new();
         SHARED
@@ -258,31 +234,17 @@ impl Device {
     }
     #[cfg(target_os = "macos")]
     pub fn headless(workgroup: u32) -> Result<Self> {
-        use cubecl::metal::{MetalDevice, device::all_devices};
-        use objc2_metal::{MTLDevice, MTLGPUFamily};
-
+        use objc2_metal::{MTLCreateSystemDefaultDevice, MTLDevice, MTLGPUFamily};
         let workgroup = WorkgroupSize::new(workgroup)?;
-        let devices = all_devices();
-        let discrete = devices
-            .iter()
-            .filter(|gpu| !gpu.hasUnifiedMemory())
-            .enumerate()
-            .map(|(index, gpu)| (gpu, MetalDevice::DiscreteGpu(index)));
-        let integrated = devices
-            .iter()
-            .filter(|gpu| gpu.hasUnifiedMemory())
-            .enumerate()
-            .map(|(index, gpu)| (gpu, MetalDevice::IntegratedGpu(index)));
-        let (gpu, kind) = discrete
-            .chain(integrated)
-            .find(|(gpu, _)| gpu.supportsFamily(MTLGPUFamily::Metal3))
+        let gpu = MTLCreateSystemDefaultDevice()
+            .filter(|gpu| gpu.supportsFamily(MTLGPUFamily::Metal3))
             .context("no GPU supporting Metal 3")?;
-        let cube = cubecl::Device::metal(kind)?;
-        let memory_budget = super::memory::metal_memory(gpu);
+        let memory_budget = super::memory::metal_memory(&gpu);
+        let name = gpu.name().to_string();
         Ok(Self::gpu(
-            cube,
+            Client::metal(gpu)?,
             Backend::Metal,
-            gpu.name().to_string(),
+            name,
             workgroup,
             memory_budget,
         ))
@@ -305,35 +267,17 @@ impl Device {
         }))
         .context("no GPU adapter")?;
         let info = adapter.get_info();
-        let native = match info.backend {
-            #[cfg(any(
-                windows,
-                target_os = "linux",
-                target_os = "android",
-                target_os = "freebsd"
-            ))]
-            wgpu::Backend::Vulkan => {
-                pollster::block_on(cubecl::wgpu::vulkan::try_request_vulkan_device(&adapter))
-                    .map_err(|error| anyhow!("{error}"))?
-            }
-            _ => None,
+        let descriptor = wgpu::DeviceDescriptor {
+            label: Some("bad-econ simulation"),
+            required_limits: adapter.limits(),
+            required_features: adapter.features()
+                & (wgpu::Features::TIMESTAMP_QUERY
+                    | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
+                    | wgpu::Features::SHADER_INT64
+                    | wgpu::Features::SUBGROUP),
+            ..Default::default()
         };
-        let (device, queue) = match native {
-            Some(native) => native,
-            None => {
-                let descriptor = wgpu::DeviceDescriptor {
-                    label: Some("bad-econ simulation"),
-                    required_limits: adapter.limits(),
-                    required_features: adapter.features()
-                        & (wgpu::Features::TIMESTAMP_QUERY
-                            | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
-                            | wgpu::Features::SHADER_INT64
-                            | wgpu::Features::SUBGROUP),
-                    ..Default::default()
-                };
-                pollster::block_on(adapter.request_device(&descriptor))?
-            }
-        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&descriptor))?;
         Self::import(
             WgpuSetup {
                 instance,
@@ -355,20 +299,8 @@ impl Device {
             .context("Integer reductions require GPU SHADER_INT64 support")?;
         let name = format!("{} / {:?}", setup.adapter.get_info().name, setup.backend);
         let memory_budget = MemoryBudget::gpu(&setup.adapter);
-        let options = cubecl::wgpu::RuntimeOptions::with_tasks_max(
-            std::env::var_os("CUBECL_WGPU_MAX_TASKS")
-                .is_none()
-                .then_some(match setup.backend {
-                    wgpu::Backend::Metal => 512,
-                    wgpu::Backend::Vulkan => 32,
-                    _ => 128,
-                }),
-        )
-        .map_err(|error| anyhow!("{error}"))?;
-        let imported =
-            cubecl::wgpu::try_init_device(setup, options).map_err(|error| anyhow!("{error}"))?;
         Ok(Self::gpu(
-            cubecl::Device::Wgpu(imported),
+            Client::portable(setup),
             Backend::Wgpu,
             name,
             workgroup,
@@ -377,18 +309,15 @@ impl Device {
     }
 
     fn gpu(
-        cube: cubecl::Device,
+        client: Client,
         backend: Backend,
         name: String,
         workgroup: WorkgroupSize,
         memory_budget: MemoryBudget,
     ) -> Self {
-        let client = cube.client();
-        let name = format!("{name} / {}", client.name());
         Self {
             capabilities: Capabilities::new(backend, &client),
             client,
-            cube,
             name,
             workgroup,
             memory_budget,
@@ -397,17 +326,12 @@ impl Device {
             sightings: Sightings::default(),
             flagged_rows: FLAGGED_ROWS,
             row_packing: super::workload::RowPacking::default(),
-            launchers: Launchers::default(),
             shelf: Shelf::default(),
             blank: Arc::default(),
         }
     }
     pub fn tensor(&self, words: &[u32]) -> GpuBuffer {
-        let allocation = match words.len() * WORD_BYTES {
-            bytes if bytes >= DEDICATED_UPLOAD_BYTES => TensorAllocation::Dedicated,
-            _ => TensorAllocation::Pooled,
-        };
-        self.upload(words, allocation)
+        self.upload(words)
     }
     pub fn record_tensor<T: bytemuck::Pod>(&self, records: &[T]) -> GpuBuffer {
         match records {
@@ -415,20 +339,13 @@ impl Device {
             records => self.tensor(bytemuck::cast_slice(records)),
         }
     }
-    fn upload(&self, words: &[u32], allocation: TensorAllocation) -> GpuBuffer {
+    fn upload(&self, words: &[u32]) -> GpuBuffer {
         let bytes: &[u8] = bytemuck::cast_slice(words);
         let handle = self.meter.transfer(
             |_| Transfer::Write {
                 bytes: bytes.len() as u64,
             },
-            || match allocation {
-                TensorAllocation::Dedicated => {
-                    self.client.memory_dedicated_allocation(bytes, |bytes| {
-                        self.client.create_from_slice(bytes)
-                    })
-                }
-                TensorAllocation::Pooled => self.client.create_from_slice(bytes),
-            },
+            || self.client.create_from_slice(bytes),
         );
         self.contiguous([words.len()], handle, DType::U32)
     }
@@ -587,9 +504,7 @@ impl Device {
                 words: (words - offset).min(MAX_READBACK_WORDS),
             };
             let handle = range.handle()?;
-            requested
-                .chunks
-                .push(Box::pin(self.client.read_async(vec![handle])));
+            requested.chunks.push(self.client.request(handle)?);
             self.readbacks.carry((range.words * WORD_BYTES) as u64);
         }
         Ok(requested)
@@ -604,7 +519,7 @@ impl Device {
             .offset_end(size - ((word + 1) * WORD_BYTES) as u64);
         self.readbacks.carry(WORD_BYTES as u64);
         PendingWord {
-            bytes: Box::pin(self.client.read_async(vec![handle])),
+            bytes: self.client.request(handle),
             meter: self.meter.clone(),
         }
     }
@@ -627,7 +542,7 @@ impl Device {
             || {
                 self.client.write(
                     &handle.offset_start((start * WORD_BYTES) as u64),
-                    cubecl_common::bytes::Bytes::from_elems(words),
+                    bytemuck::cast_slice(&words),
                 );
             },
         );
@@ -652,24 +567,22 @@ impl Device {
 
     pub fn flush(&self) -> Result<()> {
         bad_econ_timing::Log::queue(bad_econ_timing::QueueOperation::Flush, || {
-            self.client.flush().map_err(Into::into)
+            self.client.flush()
         })
     }
     pub fn sync(&self) -> Result<()> {
         self.meter
-            .transfer(
-                |_| Transfer::Sync,
-                || pollster::block_on(self.client.sync()),
-            )
-            .map_err(Into::into)
+            .transfer(|_| Transfer::Sync, || self.client.sync())
     }
-    pub fn memory_usage(&self) -> cubecl::MemoryUsage {
-        self.client
-            .memory_report(cubecl::MemoryScope::Device)
-            .usage()
+    pub fn memory_usage(&self) -> crate::runtime::MemoryUsage {
+        let mut usage = self
+            .client
+            .memory_report(crate::runtime::MemoryScope::Device);
+        usage.in_use_bytes = usage.reserved_bytes.saturating_sub(self.shelf.idle_bytes());
+        usage
     }
 
-    pub fn reclaim_memory(&self, additional_bytes: u64) -> Result<cubecl::MemoryUsage> {
+    pub fn reclaim_memory(&self, additional_bytes: u64) -> Result<crate::runtime::MemoryUsage> {
         let usage = self.memory_usage();
         if usage.reserved_bytes.saturating_add(additional_bytes) <= self.memory_budget.bytes() {
             Ok(usage)
@@ -698,7 +611,7 @@ impl Device {
         &self,
         purpose: impl std::fmt::Display,
         bytes: u64,
-    ) -> Result<cubecl::MemoryUsage> {
+    ) -> Result<crate::runtime::MemoryUsage> {
         let usage = self.reclaim_memory(bytes)?;
         self.memory_budget.admit_usage(purpose, &usage, bytes)?;
         Ok(usage)
@@ -746,6 +659,21 @@ mod tests {
         assert!(device.read_range(&buffer, 3, 0)?.is_empty());
         assert!(device.read_range(&buffer, 2, 2).is_err());
         assert!(device.read_range(&buffer, usize::MAX, 1).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn pending_reads_capture_the_requested_version_on_gpu() -> Result<()> {
+        for device in [crate::testing::device(64)?, Device::portable(64)?] {
+            let buffer = device.tensor(&[1, 2, 3, 4]);
+            let range = device.request_range(&buffer, 1, 2)?;
+            device.write(&buffer, &[5, 6, 7, 8]);
+            let word = device.request_word(&buffer, 1);
+            device.write(&buffer, &[9, 10, 11, 12]);
+            assert_eq!(word.wait()?, 6);
+            assert_eq!(range.wait()?, [2, 3]);
+            assert_eq!(device.read(&buffer)?, [9, 10, 11, 12]);
+        }
         Ok(())
     }
 

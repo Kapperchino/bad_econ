@@ -1,4 +1,4 @@
-use cubecl::{client::Client, features::Plane};
+use crate::runtime::Client;
 
 pub const SIMDGROUP_WIDTH: u32 = 32;
 
@@ -70,7 +70,7 @@ pub enum SharedMemory {
 
 impl SharedMemory {
     fn new(backend: Backend, client: &Client) -> Self {
-        match (backend, client.name().contains("wgsl")) {
+        match (backend, client.properties().portable) {
             (Backend::Metal, _) | (Backend::Wgpu, false) => Self::Reused,
             (Backend::Wgpu, true) => Self::Separate,
         }
@@ -97,7 +97,7 @@ impl Capabilities {
             backend,
             platform: Platform::new(backend, planes.width()),
             planes,
-            plane_ops: match properties.features.plane.contains(Plane::Ops) {
+            plane_ops: match properties.subgroups {
                 true => PlaneOps::Supported,
                 false => PlaneOps::Unsupported,
             },

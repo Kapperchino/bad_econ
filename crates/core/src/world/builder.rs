@@ -18,11 +18,11 @@ use crate::{
     },
 };
 use anyhow::{Result, anyhow};
+use bad_econ_compute::kernel::prelude::LaunchArg;
 use bad_econ_compute::{
     Device,
     system::{Constant, Resource},
 };
-use cubecl::prelude::LaunchArg;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,

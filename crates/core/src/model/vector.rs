@@ -4,14 +4,14 @@ use crate::{
     table::{Column, TableName},
     world::{Scratch, World},
 };
+use bad_econ_compute::kernel::prelude::*;
 use bad_econ_compute::{
     storage::tiles::Words,
     system::{AsBufferArg, BoundArgument, Cardinality, Temporary},
 };
-use cubecl::prelude::*;
 use std::marker::PhantomData;
 
-#[derive(CubeType, CubeLaunch, Clone)]
+#[derive(KernelType, KernelArgs, Clone)]
 #[expand(derive(Clone))]
 pub struct Storage {
     words: Words,
@@ -49,10 +49,10 @@ impl Layout for Partitioned {
     const OWNERS: Option<&'static str> = None;
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Space<S: 'static, O: 'static, T: 'static, K: 'static> {
     storage: Storage,
-    #[cube(comptime)]
+    #[fixed]
     marker: PhantomData<(S, O, T, K)>,
 }
 
@@ -138,16 +138,16 @@ pub(crate) fn bind(world: &World, space: &Temporary, slot: usize) -> BoundArgume
     )
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Values<T: Column> {
     storage: Storage,
     start: u32,
     used: u32,
-    #[cube(comptime)]
+    #[fixed]
     marker: PhantomData<T>,
 }
 
-#[cube]
+#[device_fn]
 impl<S: 'static, O: 'static, T: Column, K: 'static> Space<S, O, T, K> {
     pub fn for_row(&self, row: u32) -> Values<T> {
         self.at(row * self.storage.stride)
@@ -163,7 +163,7 @@ impl<S: 'static, O: 'static, T: Column, K: 'static> Space<S, O, T, K> {
     }
 }
 
-#[cube]
+#[device_fn]
 impl<T: Column> Values<T> {
     pub fn count(&self) -> u32 {
         self.used

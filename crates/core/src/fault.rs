@@ -5,11 +5,11 @@ use crate::{
     system::name_seed,
     table::{ColumnId, SeatsExhausted, Unlisted},
 };
+use bad_econ_compute::kernel::prelude::*;
 use bad_econ_compute::{
     storage::{flags::KernelFaults, tiles::Words, words::CheckedTicks},
     system::{ResourceTouch, Sharing, StandIn, StandIns, SystemParam, Unit, Writers, touch_fault},
 };
-use cubecl::prelude::*;
 use std::{ops::Range, sync::Arc};
 
 pub struct ArithmeticOverflow;
@@ -24,19 +24,19 @@ impl Fault for DanglingReference {}
 impl Fault for DoubleClaim {}
 impl Fault for ColumnOutgrown {}
 
-#[cube]
+#[device_fn]
 pub fn reject<F: Fault>() {
     let context = crate::model::query::context(comptime!(None));
     let mut faults = context.faults();
     faults.raise(comptime!(FaultId::of::<F>()), true);
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct CheckedAmounts {
     errors: KernelFaults,
 }
 
-#[cube]
+#[device_fn]
 impl CheckedAmounts {
     pub fn empty() -> Self {
         CheckedAmounts {
@@ -61,7 +61,7 @@ impl CheckedAmounts {
     }
 }
 
-#[cube]
+#[device_fn]
 pub fn checked(amount: CheckedTicks) -> crate::Ticks {
     if !amount.is_valid() {
         reject::<ArithmeticOverflow>();
@@ -69,14 +69,14 @@ pub fn checked(amount: CheckedTicks) -> crate::Ticks {
     amount.value
 }
 
-#[cube]
+#[device_fn]
 pub fn divide_up(amount: crate::Ticks, divisor: u32) -> crate::Ticks {
     let increment = crate::storage::words::ticks(divisor - 1, 0);
     let rounded = checked(crate::storage::words::plus(amount, increment));
     crate::storage::words::divide(rounded, divisor)
 }
 
-#[cube]
+#[device_fn]
 pub fn checked_sum(left: u64, right: u64) -> u64 {
     let sum = left + right;
     if sum < left {
@@ -85,7 +85,7 @@ pub fn checked_sum(left: u64, right: u64) -> u64 {
     sum
 }
 
-#[cube]
+#[device_fn]
 pub fn subtract<F: Fault>(left: crate::Ticks, right: crate::Ticks) -> crate::Ticks {
     if crate::storage::words::lt(left, right) {
         reject::<F>();
@@ -227,7 +227,7 @@ impl FaultKinds {
 
 const MARK_WORDS: usize = 3;
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(KernelType, KernelArgs)]
 pub struct FaultAudit {
     marks: AtomicWords,
 }
@@ -238,16 +238,16 @@ impl FaultAuditLaunch {
     }
 }
 
-#[derive(CubeType, CubeLaunch, Clone)]
+#[derive(KernelType, KernelArgs, Clone)]
 #[expand(derive(Clone))]
 pub struct Witness {
     marks: AtomicWords,
     row: u32,
-    #[cube(comptime)]
+    #[fixed]
     system: u32,
 }
 
-#[cube]
+#[device_fn]
 impl Witness {
     pub fn over(audit: &FaultAudit, row: u32, #[comptime] system: u32) -> Witness {
         Witness {
@@ -267,15 +267,14 @@ impl Witness {
 
 impl Witness {
     fn called(unit: &Unit<'_>) -> ComptimeOptionExpand<Self> {
-        match unit.arguments.find::<FaultAudit>("") {
-            Some(audit) => ComptimeOptionExpand::Some(Self::__expand_over(
+        unit.arguments.find::<FaultAudit>("").map(|audit| {
+            Self::__expand_over(
                 unit.scope,
                 &audit,
                 unit.place().row,
                 system_mark(unit.spec.name),
-            )),
-            None => ComptimeOptionExpand::None,
-        }
+            )
+        })
     }
 }
 
@@ -319,12 +318,12 @@ impl FaultMark {
     }
 }
 
-#[derive(CubeType, CubeLaunch, Clone)]
+#[derive(KernelType, KernelArgs, Clone)]
 #[expand(derive(Clone))]
 pub struct Faults {
     words: Words,
     witness: ComptimeOption<Witness>,
-    #[cube(comptime)]
+    #[fixed]
     kinds: FaultKinds,
 }
 
@@ -338,7 +337,7 @@ impl FaultsLaunch {
     }
 }
 
-#[cube]
+#[device_fn]
 fn note(witness: &ComptimeOption<Witness>, #[comptime] kind: u32) {
     #[comptime]
     match witness {
@@ -347,7 +346,7 @@ fn note(witness: &ComptimeOption<Witness>, #[comptime] kind: u32) {
     }
 }
 
-#[cube]
+#[device_fn]
 impl Faults {
     pub fn raise(&mut self, #[comptime] fault: FaultId, condition: bool) {
         comptime!(touch_fault(fault));
@@ -399,7 +398,7 @@ impl SystemParam for Faults {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(KernelType, KernelArgs)]
 pub struct ClaimAudit {
     marks: AtomicWords,
     previous: u32,
@@ -422,7 +421,7 @@ impl ClaimAuditLaunch {
     }
 }
 
-#[derive(CubeType, Clone)]
+#[derive(KernelType, Clone)]
 #[expand(derive(Clone))]
 pub struct Claims {
     marks: AtomicWords,
@@ -430,7 +429,7 @@ pub struct Claims {
     owner: u32,
 }
 
-#[cube]
+#[device_fn]
 impl Claims {
     pub fn new(audit: &ClaimAudit, thread: u32, part: u32) -> Claims {
         let valid = thread < audit.threads && part < audit.parts;
@@ -460,24 +459,18 @@ impl Claims {
 impl Claims {
     pub fn audited(unit: &Unit<'_>) -> ComptimeOptionExpand<Self> {
         let place = unit.place();
-        match unit.arguments.find::<ClaimAudit>("") {
-            Some(audit) => ComptimeOptionExpand::Some(Self::__expand_new(
-                unit.scope,
-                &audit,
-                place.thread,
-                place.part,
-            )),
-            None => ComptimeOptionExpand::None,
-        }
+        unit.arguments
+            .find::<ClaimAudit>("")
+            .map(|audit| Self::__expand_new(unit.scope, &audit, place.thread, place.part))
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct FaultWords {
     pub words: Box<[u32]>,
-    #[cube(comptime)]
+    #[fixed]
     pub(crate) progress: usize,
-    #[cube(comptime)]
+    #[fixed]
     pub(crate) completed: usize,
 }
 
@@ -518,11 +511,11 @@ mod tests {
         world::{TableStore, World},
     };
     use anyhow::Result;
+    use bad_econ_compute::kernel::prelude::*;
     use bad_econ_compute::{
         system::{Members, Program},
         testing::device,
     };
-    use cubecl::prelude::*;
 
     const SEATS: usize = 200;
 

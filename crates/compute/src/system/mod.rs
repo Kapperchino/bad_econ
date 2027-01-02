@@ -46,6 +46,7 @@ pub use program::{
 pub use query::{QuerySource, QueryWork};
 pub use resource::{Constant, Overlap, Res, ResMut, Resource, ResourceId, ResourceTouch, Sharing};
 pub use source::{FunctionInfo, RuleSource, SourceWork};
+pub(crate) use stage::StageKey;
 pub use stage::{Stage, StageInput};
 pub use streams::{StreamBinding, StreamBindings};
 pub use tile::Tile;
@@ -55,7 +56,7 @@ pub use trace::{Exposure, StandIns, Standings, Trace, Tracing, traced};
 pub use unit::{Place, PlaceExpand, RowId, Spare, SystemParam, Unit};
 
 use crate::{Device, memo::Memo};
-use cubecl::prelude::LaunchArg;
+use bad_econ_compute::kernel::prelude::LaunchArg;
 use std::{any::TypeId, fmt::Debug, hash::Hash, sync::Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

@@ -11,6 +11,7 @@ use crate::{
 };
 use anyhow::Result;
 use bad_econ_compute::GpuBuffer;
+use bad_econ_compute::kernel::prelude::*;
 use bad_econ_compute::{
     Device,
     parallel::reduction::TickRows,
@@ -25,7 +26,6 @@ use bad_econ_compute::{
         TallyUse,
     },
 };
-use cubecl::prelude::*;
 use std::{any::type_name, cell::RefCell, collections::BTreeMap, marker::PhantomData, rc::Rc};
 
 const SUM_WORDS: usize = 2;
@@ -63,19 +63,19 @@ fn sheet<T: Sheet>() -> TallyId {
     }
 }
 
-#[derive(CubeType, CubeLaunch, FrameArg)]
+#[derive(KernelType, KernelArgs, FrameArg)]
 pub struct OpenInput {
     pub words: Words,
     pub items: u32,
 }
 
-#[derive(CubeType, CubeLaunch, FrameArg)]
+#[derive(KernelType, KernelArgs, FrameArg)]
 pub struct PostInput {
     pub sums: AtomicWords,
     pub keys: u32,
 }
 
-#[derive(CubeType, CubeLaunch, FrameArg)]
+#[derive(KernelType, KernelArgs, FrameArg)]
 pub struct GatheredInput {
     pub words: Words,
     pub rows: u32,
@@ -117,15 +117,15 @@ impl GatheredInput {
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Post<T: 'static> {
     sums: AtomicWords,
     keys: u32,
-    #[cube(comptime)]
+    #[fixed]
     tally: PhantomData<T>,
 }
 
-#[cube]
+#[device_fn]
 impl<T: Tally> Post<T> {
     pub fn open(input: &PostInput) -> Post<T> {
         Post::<T> {
@@ -221,14 +221,14 @@ impl<T: Tally> SystemParam for Post<T> {
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Sums<T: 'static> {
     words: Words,
-    #[cube(comptime)]
+    #[fixed]
     tally: PhantomData<T>,
 }
 
-#[cube]
+#[device_fn]
 impl<T: Tally> Sums<T> {
     pub fn over(input: &GatheredInput) -> Sums<T> {
         Sums::<T> {
@@ -267,15 +267,15 @@ impl<T: Tally> SystemParam for Sums<T> {
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Enter<T: 'static> {
     words: Words,
     item: u32,
-    #[cube(comptime)]
+    #[fixed]
     roll: PhantomData<T>,
 }
 
-#[cube]
+#[device_fn]
 impl<T: Roll> Enter<T> {
     pub fn open(input: &OpenInput, item: u32) -> Enter<T> {
         let mut words = input.words.clone();
@@ -311,16 +311,16 @@ impl<T: Roll> SystemParam for Enter<T> {
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Shares<T: 'static> {
     words: Words,
     rows: u32,
     faults: Faults,
-    #[cube(comptime)]
+    #[fixed]
     roll: PhantomData<T>,
 }
 
-#[cube]
+#[device_fn]
 impl<T: Roll> Shares<T> {
     pub fn over(input: &GatheredInput, faults: &Faults) -> Shares<T> {
         Shares::<T> {
@@ -378,15 +378,15 @@ impl<T: Roll> SystemParam for Shares<T> {
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Fill<T: 'static> {
     words: Words,
     item: u32,
-    #[cube(comptime)]
+    #[fixed]
     sheet: PhantomData<T>,
 }
 
-#[cube]
+#[device_fn]
 impl<T: Sheet> Fill<T> {
     pub fn open(input: &OpenInput, item: u32) -> Fill<T> {
         let mut sheet = Fill::<T> {
@@ -426,14 +426,14 @@ impl<T: Sheet> SystemParam for Fill<T> {
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Columns<T: 'static> {
     words: Words,
-    #[cube(comptime)]
+    #[fixed]
     sheet: PhantomData<T>,
 }
 
-#[cube]
+#[device_fn]
 impl<T: Sheet> Columns<T> {
     pub fn over(input: &GatheredInput) -> Columns<T> {
         Columns::<T> {

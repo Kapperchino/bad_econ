@@ -4,14 +4,14 @@ use crate::{
     system,
     system::{Config, Members},
 };
-use cubecl::prelude::*;
+use bad_econ_compute::kernel::prelude::*;
 
-#[derive(CubeType, CubeLaunch, crate::system::shader::ShaderInput)]
+#[derive(KernelType, KernelArgs, crate::system::shader::ShaderInput)]
 pub(super) struct BlockScanInput {
     pub buffer: Words,
     pub offset: u32,
     pub count: u32,
-    #[cube(comptime)]
+    #[fixed]
     pub mode: ScanMode,
 }
 
@@ -33,13 +33,13 @@ pub(super) fn accumulate_blocks(input: Config<BlockScanInput>, members: Members)
     }
 }
 
-#[derive(CubeType, CubeLaunch, crate::system::shader::ShaderInput)]
+#[derive(KernelType, KernelArgs, crate::system::shader::ShaderInput)]
 pub(super) struct FlatScanInput {
     pub buffer: Words,
     pub offset: u32,
     pub count: u32,
     pub span: u32,
-    #[cube(comptime)]
+    #[fixed]
     pub mode: ScanMode,
 }
 
@@ -62,7 +62,7 @@ pub(super) fn scan_flat(input: Config<FlatScanInput>, members: Members) {
         words.set(input.offset + index, running);
     }
     sync_storage();
-    sync_cube();
+    sync_group();
     let mut level = input.offset;
     let mut count = input.count;
     let mut stride = 1u32;
@@ -81,7 +81,7 @@ pub(super) fn scan_flat(input: Config<FlatScanInput>, members: Members) {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(KernelType, KernelArgs)]
 pub(super) struct BlockOffsetInput {
     pub buffer: Words,
     pub offset: u32,
@@ -110,7 +110,7 @@ mod tests {
     use anyhow::Result;
 
     #[test]
-    fn naga_word_scans_match_cubecl_in_both_modes_on_gpu() -> Result<()> {
+    fn naga_word_scans_match_general_shaders_in_both_modes_on_gpu() -> Result<()> {
         for width in [32u32, 64, 128, 256] {
             let device = device(width)?;
             let count = width * 3 - 9;

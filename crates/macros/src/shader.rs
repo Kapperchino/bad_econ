@@ -15,7 +15,7 @@ pub fn calculation(input: TokenStream) -> Result<TokenStream> {
     let mut item = parse2(input)?;
     let shader = methods(&mut item)?;
     crate::model::calculation::lower(&mut item);
-    Ok(quote!(#[cube(debug_symbols)] #item #shader))
+    Ok(quote!(#[device_fn] #item #shader))
 }
 
 fn record_type(ty: &syn::Type) -> Result<syn::Type> {

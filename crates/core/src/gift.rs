@@ -510,9 +510,7 @@ impl OpenGift {
                 rows: self.rows as u32,
                 first: self.first,
                 second: self.second,
-                seating: partition.map_or(ComptimeOptionArgs::None, |partition| {
-                    ComptimeOptionArgs::Some(partition.launch())
-                }),
+                seating: partition.map(|partition| partition.launch()),
                 span: table.layout.span(self.gift.column),
                 settling: self.gift.settling,
             },

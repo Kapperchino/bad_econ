@@ -1,10 +1,7 @@
 use super::ledger::{Doing, Ledger, Scope, Transfer};
 use crate::Device;
 use anyhow::Result;
-use cubecl::{
-    client::ProfileWindow,
-    profile::{Duration, ProfileDuration, TimingMethod},
-};
+use std::time::Duration;
 use std::{
     any::Any,
     collections::BTreeMap,
@@ -17,14 +14,15 @@ use std::{
 };
 
 pub enum DeviceTimer {
-    Running { started: ProfileWindow },
+    Running { started: Instant },
     Silent,
 }
 
 impl DeviceTimer {
     pub fn device(device: &Device) -> Result<Self> {
+        device.sync()?;
         Ok(Self::Running {
-            started: device.client.profile_start()?,
+            started: Instant::now(),
         })
     }
 
@@ -42,7 +40,10 @@ impl DeviceTimer {
     pub fn stop(self, device: &Device) -> Result<Option<DeviceSpan>> {
         match self {
             Self::Running { started } => Ok(Some(DeviceSpan {
-                duration: device.client.profile_end(started)?,
+                duration: {
+                    device.sync()?;
+                    started.elapsed()
+                },
             })),
             Self::Silent => Ok(None),
         }
@@ -358,16 +359,16 @@ impl LaunchMeter {
 }
 
 pub struct DeviceSpan {
-    duration: ProfileDuration,
+    duration: Duration,
 }
 
 impl DeviceSpan {
-    pub fn method(&self) -> TimingMethod {
-        self.duration.timing_method()
+    pub fn method(&self) -> &'static str {
+        "synchronized host"
     }
 
     pub fn elapsed(self) -> Option<Duration> {
-        pollster::block_on(self.duration.resolve()).map(|ticks| ticks.duration())
+        Some(self.duration)
     }
 }
 

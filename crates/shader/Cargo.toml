@@ -11,4 +11,4 @@ workspace = true
 bad_econ_ir.workspace = true
 anyhow.workspace = true
 bad_econ_words.workspace = true
-naga = { version = "=30.0.1", features = ["msl-out"] }
+naga = { workspace = true, features = ["msl-out"] }

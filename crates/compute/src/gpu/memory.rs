@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use cubecl::wgpu::wgpu;
+
 use serde::Serialize;
 use std::fmt::Display;
 
@@ -61,11 +61,11 @@ impl MemoryBudget {
     pub(crate) fn admit_usage(
         self,
         purpose: impl Display,
-        usage: &cubecl::MemoryUsage,
+        usage: &crate::runtime::MemoryUsage,
         requested: u64,
     ) -> Result<()> {
         let budget = self.bytes();
-        let cubecl::MemoryUsage {
+        let crate::runtime::MemoryUsage {
             in_use_bytes,
             reserved_bytes,
             ..

@@ -11,7 +11,7 @@ pub use bad_econ_macros::projection;
 pub use projection::{ChangedRow, Delta, PendingProjection, Projection, decode};
 
 use crate::{system::Purpose, table::Table};
-use cubecl::prelude::*;
+use bad_econ_compute::kernel::prelude::*;
 
 pub use crate::{
     model,
@@ -23,20 +23,16 @@ pub use anyhow::Result;
 #[doc(hidden)]
 pub mod backend {
     pub use bad_econ_compute;
-    pub use cubecl;
 }
 
 pub mod prelude {
-    pub use super::{
-        backend::{bad_econ_compute, cubecl},
-        filled,
-    };
+    pub use super::{backend::bad_econ_compute, filled};
     pub use crate::groups::{PortionsExpand, RankedItemExpand};
     pub use crate::{calculation, value};
-    pub use cubecl::prelude::{Array as Scratch, *};
+    pub use bad_econ_compute::kernel::prelude::{Array as Scratch, *};
 }
 
-#[cube]
+#[device_fn]
 pub fn filled<T: Numeric>(value: T, #[comptime] count: usize) -> Array<T> {
     let mut values = Array::<T>::new(count);
     for index in 0..count {
@@ -45,7 +41,7 @@ pub fn filled<T: Numeric>(value: T, #[comptime] count: usize) -> Array<T> {
     values
 }
 
-#[cube]
+#[device_fn]
 pub fn deadline(day: u32, delay: u32, faults: &mut crate::fault::Faults) -> u32 {
     let due = day + delay + 1u32;
     faults.raise(

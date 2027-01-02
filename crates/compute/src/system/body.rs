@@ -1,5 +1,5 @@
 use super::{Arguments, MembersExpand};
-use cubecl::prelude::*;
+use bad_econ_compute::kernel::prelude::*;
 use std::{
     any::{Any, type_name},
     fmt,

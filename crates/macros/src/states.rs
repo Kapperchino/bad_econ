@@ -25,15 +25,26 @@ pub fn expand(item: TokenStream) -> Result<TokenStream> {
     let expanded = format_ident!("{name}Expand");
     let count = variants.len();
     Ok(quote! {
-        #[derive(cubecl::prelude::CubeType, Clone, Copy, Debug, PartialEq, Eq, Hash)]
-        #[cube(runtime_variants)]
-        #[expand(derive(Clone, Copy))]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+
+
         #(#attributes)*
         #visibility enum #name {
             #(#variants),*
         }
 
+        #[derive(Clone,Copy)]
+        #visibility struct #expanded {
+            discriminant: bad_econ_compute::kernel::NativeExpand<i32>,
+            value: (),
+        }
         const _: () = {
+            impl KernelType for #name{type ExpandType=#expanded;}
+            impl Symbol for #expanded{
+                fn capture(&self,scope:&Scope,mode:Capture)->Self{
+                    Self{discriminant:self.discriminant.capture(scope,mode),value:()}
+                }
+            }
             use ::bad_econ_core::{
                 state::{
                     State, StateExpand, States, put_word, state_code, state_index, state_vacant,
@@ -42,7 +53,7 @@ pub fn expand(item: TokenStream) -> Result<TokenStream> {
                 stream::{Words, WordsExpand},
                 table::{Column, ColumnLoad, Domain, Measure},
             };
-            use cubecl::{prelude::*, unexpanded};
+            use bad_econ_compute::kernel::prelude::*;
 
             impl Default for #name {
                 fn default() -> Self {

@@ -1,8 +1,8 @@
 use super::{FrameContents, ShaderInput, Shaders, Tiling};
 use crate::{Device, storage::tiles::Words};
+use bad_econ_compute::kernel::prelude::BufferArg;
 use bad_econ_ir::row::{Cell, Kind, Program};
 use bad_econ_shader::{Related, RowBindings};
-use cubecl::prelude::BufferArg;
 
 pub struct RowProgram {
     program: Program,

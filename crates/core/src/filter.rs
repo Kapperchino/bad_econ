@@ -6,18 +6,18 @@ use crate::{
     table::{Column, ColumnId, ColumnLoad, Ref, TableName},
     world::{StreamSet, World},
 };
+use bad_econ_compute::kernel::prelude::*;
 use bad_econ_compute::system::{AsBufferArg, BoundArgument, Standings, SystemSpec, Tiling, Unit};
 pub use changes::{Changes, Dependency, Notify, RunningSum};
 pub(crate) use changes::{Log, Observers};
-use cubecl::prelude::*;
 use std::{any::TypeId, sync::Arc};
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Active<T: TableName> {
     pub row: Ref<T>,
 }
 
-#[cube]
+#[device_fn]
 impl<T: TableName> Active<T> {
     pub fn new(row: u32) -> Active<T> {
         Active::<T> {
@@ -26,7 +26,7 @@ impl<T: TableName> Active<T> {
     }
 }
 
-#[cube]
+#[device_fn]
 impl<T: TableName> RecordLoad for Active<T> {
     fn load(words: &Words, _capacity: u32, row: u32) -> Active<T> {
         Active::<T> {
@@ -245,7 +245,7 @@ pub trait Filter: System + Default {
 
 pub(crate) const DERIVED_ROWS: &str = "changes/derived";
 
-#[derive(CubeType, CubeLaunch, Clone)]
+#[derive(KernelType, KernelArgs, Clone)]
 #[expand(derive(Clone))]
 pub struct ActiveInput {
     rows: Words,
@@ -255,7 +255,7 @@ pub struct ActiveInput {
     dense_at: u32,
 }
 
-#[cube]
+#[device_fn]
 impl ActiveInput {
     fn dense(&self, count: u32) -> bool {
         self.population > 0 && count >= self.dense_at
@@ -281,7 +281,7 @@ impl ActiveInput {
     }
 }
 
-#[cube]
+#[device_fn]
 fn restore<R: Record>(rows: &Words, slot: u32) -> R {
     R::load(rows, rows.len() / comptime!(R::WORDS as u32), slot)
 }
@@ -293,12 +293,12 @@ pub fn saved<R: Record>(unit: &Unit<'_>) -> ComptimeOptionExpand<R> {
         .as_ref()
         .and_then(|filter| unit.arguments.find::<ActiveInput>(filter.name));
     match active {
-        Some(input) => ComptimeOptionExpand::Some(restore::expand::<R>(
+        Some(input) => Option::Some(restore::expand::<R>(
             unit.scope,
             &input.rows,
             unit.place().thread,
         )),
-        None => ComptimeOptionExpand::None,
+        None => Option::None,
     }
 }
 

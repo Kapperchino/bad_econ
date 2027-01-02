@@ -376,7 +376,7 @@ pub fn expand(arguments: TokenStream, input: TokenStream) -> Result<TokenStream>
         .map(|(term, coefficient)| format!("{} {coefficient:+} * {}", term.asset, term.amount))
         .collect::<Vec<_>>();
     match (equation.coefficients.is_empty(), residuals.is_empty()) {
-        (false, true) => Ok(quote!(#[cube] #item)),
+        (false, true) => Ok(quote!(#[device_fn] #item)),
         (true, _) => Err(Error::new_spanned(
             item,
             "no conserved entries in settlement",

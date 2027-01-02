@@ -38,7 +38,7 @@ pub(super) fn generate(item: &mut ItemStruct) -> Result<TokenStream> {
                 fields.push(quote!(#id: #value));
             }
             Ok(quote! {
-                #[cube]
+                #[device_fn]
                 impl #name {
                     pub fn finish_query(&self, group: &::bad_econ_core::system::Group, faults: &mut ::bad_econ_core::fault::Faults) -> #name {
                         #name { #(#fields,)* }

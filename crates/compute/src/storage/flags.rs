@@ -1,6 +1,6 @@
 use super::tiles::Words;
 use anyhow::{Context, Result};
-use cubecl::prelude::*;
+use bad_econ_compute::kernel::prelude::*;
 use std::mem::offset_of;
 
 pub const CONTROL_WORDS: usize = size_of::<ControlLayout>() / size_of::<u32>();
@@ -52,12 +52,12 @@ impl FaultFlags {
     }
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[derive(KernelType, Clone, Copy)]
 #[expand(derive(Clone, Copy))]
 pub struct KernelFaults {
     bits: u32,
 }
-#[cube]
+#[device_fn]
 impl KernelFaults {
     pub fn none() -> KernelFaults {
         KernelFaults {
@@ -124,7 +124,7 @@ mod tests {
         system::{AsBufferArg, Config, Tiling, dispatch},
     };
 
-    #[derive(CubeType, CubeLaunch)]
+    #[derive(KernelType, KernelArgs)]
     struct FlagInput {
         control: Box<[u32]>,
     }

@@ -1,11 +1,11 @@
 use super::{ColumnId, KeySet};
 use crate::fault::{Faults, column_mark};
+use bad_econ_compute::kernel::prelude::*;
 use bad_econ_compute::storage::{
     layout::{HIGH_WORD, LOW_WORD, TICK_WORDS, decode},
     tiles::Words,
     words::{Ticks, ticks},
 };
-use cubecl::prelude::*;
 use std::{
     borrow::Cow,
     hash::{DefaultHasher, Hash, Hasher},
@@ -134,17 +134,17 @@ impl ColumnSpan {
     }
 }
 
-#[cube]
+#[device_fn]
 pub(crate) fn span_word(#[comptime] span: ColumnSpan, stride: u32, row: u32, key: u32) -> u32 {
     (comptime!(span.start) + key * comptime!(span.words)) * stride + row * comptime!(span.words)
 }
 
-#[cube]
+#[device_fn]
 pub fn cell_word(#[comptime] span: ColumnSpan, base: u32, stride: u32, row: u32, key: u32) -> u32 {
     base + span_word(span, stride, row, key)
 }
 
-#[cube]
+#[device_fn]
 pub fn amount_at(words: &Words, at: u32, #[comptime] span: ColumnSpan) -> Ticks {
     match comptime!(span.width) {
         Width::Narrow => ticks(words.get(at), 0u32),
@@ -152,7 +152,7 @@ pub fn amount_at(words: &Words, at: u32, #[comptime] span: ColumnSpan) -> Ticks 
     }
 }
 
-#[cube]
+#[device_fn]
 pub fn set_amount_at(
     words: &mut Words,
     faults: &mut Faults,
@@ -178,13 +178,13 @@ struct StripRun {
     count: u32,
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub(super) struct StripPlace {
     pub start: u32,
     pub words: u32,
 }
 
-#[cube]
+#[device_fn]
 pub(super) fn strip_place(#[comptime] layout: TableLayout, strip: u32) -> StripPlace {
     let mut start = strip;
     let mut words = 1u32;
@@ -358,5 +358,15 @@ impl TableLayout {
 
     pub fn retain(&self, keep: impl Fn(ColumnId) -> bool) -> Self {
         Self::new(self.spans.iter().copied().filter(|span| keep(span.column)))
+    }
+}
+
+impl bad_econ_compute::kernel::Symbol for ColumnSpan {
+    fn capture(
+        &self,
+        _: &bad_econ_compute::kernel::Scope,
+        _: bad_econ_compute::kernel::Capture,
+    ) -> Self {
+        *self
     }
 }

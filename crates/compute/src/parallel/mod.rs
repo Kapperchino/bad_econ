@@ -15,7 +15,7 @@ use crate::{
     storage::words::ceildiv,
     system::{AsBufferArg, Members, Tiling, dispatch},
 };
-use cubecl::prelude::*;
+use bad_econ_compute::kernel::prelude::*;
 use systems::*;
 pub use workgroup::{PrefixSum, Reduction, prefix_sum, reduce};
 
@@ -256,7 +256,7 @@ pub(crate) fn scan_planes(planes: PlaneSizes) -> PlaneWidth {
     }
 }
 
-#[cube]
+#[device_fn]
 fn plane_width() -> u32 {
     let hardware = comptime::hardware_properties().comptime();
     match comptime!(scan_planes(PlaneSizes {
@@ -268,7 +268,7 @@ fn plane_width() -> u32 {
     }
 }
 
-#[cube]
+#[device_fn]
 pub fn scan_minimum(value: u32, #[comptime] mode: ScanMode, members: &Members) -> u32 {
     match mode {
         ScanMode::Shared => reduce::<u32>(value, comptime!(Reduction::Minimum), members),
@@ -280,18 +280,18 @@ pub fn scan_minimum(value: u32, #[comptime] mode: ScanMode, members: &Members) -
                 if UNIT_POS_PLANE == 0 {
                     planes[PLANE_POS as usize] = least;
                 }
-                sync_cube();
+                sync_group();
                 for index in 0..ceildiv(members.width, width) {
                     least = min(least, planes[index as usize]);
                 }
-                sync_cube();
+                sync_group();
             }
             least
         }
     }
 }
 
-#[cube]
+#[device_fn]
 pub fn scan_prefix(value: u32, #[comptime] mode: ScanMode, members: &Members) -> PrefixSum<u32> {
     match mode {
         ScanMode::Shared => prefix_sum::<u32>(value, members),
@@ -308,7 +308,7 @@ pub fn scan_prefix(value: u32, #[comptime] mode: ScanMode, members: &Members) ->
                 if UNIT_POS_PLANE == min(width, members.width - plane * width) - 1 {
                     planes[plane as usize] = inclusive;
                 }
-                sync_cube();
+                sync_group();
                 for index in 0..ceildiv(members.width, width) {
                     let count = planes[index as usize];
                     total += count;
@@ -316,7 +316,7 @@ pub fn scan_prefix(value: u32, #[comptime] mode: ScanMode, members: &Members) ->
                         preceding += count;
                     }
                 }
-                sync_cube();
+                sync_group();
             }
             PrefixSum {
                 inclusive: inclusive + preceding,

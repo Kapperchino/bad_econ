@@ -9,12 +9,12 @@ use crate::{
     table::{Cells, CellsExpand, ColumnMarker, Link, LinksTo, Ref, TableInput, TableName, Unique},
     tally::{Post, Sums, Tally},
 };
+use bad_econ_compute::kernel::prelude::*;
 use bad_econ_compute::storage::{
     flags::{FaultFlags, KernelFaults},
     layout::{HIGH_WORD, LOW_WORD},
     words::{ticks, zero},
 };
-use cubecl::prelude::*;
 use std::marker::PhantomData;
 
 #[bundle]
@@ -41,7 +41,7 @@ impl Progress {
     }
 }
 
-#[cube]
+#[device_fn]
 impl Progress {
     pub fn report(&mut self, events: u32, depth: u32) {
         let completed = comptime!(self.state.completed);
@@ -67,7 +67,7 @@ pub struct Invoice {
     pub orders: u32,
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Value {
     pub quantity: Ticks,
     pub amount: Ticks,
@@ -80,7 +80,7 @@ fn value(units: u32, price: u32) -> Value {
     Value { quantity, amount }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 struct Posting {
     quantity: Ticks,
     charge: Ticks,
@@ -110,7 +110,7 @@ fn posting(
     }
 }
 
-#[cube]
+#[device_fn]
 impl Invoice {
     pub fn value(&self) -> Value {
         value(self.units, self.price)
@@ -125,17 +125,17 @@ impl Invoice {
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Order<E: Exchange> {
     valid: bool,
     buyer: u32,
     seller: u32,
     units: u32,
-    #[cube(comptime)]
+    #[fixed]
     market: PhantomData<E>,
 }
 
-#[cube]
+#[device_fn]
 impl<E: Exchange> Order<E> {
     pub fn buyer(&self) -> u32 {
         self.buyer
@@ -167,7 +167,7 @@ impl<C: ColumnMarker<Value: LinksTo<Target: TableName>>> Tally for Owners<C> {
     type By = <C::Value as LinksTo>::Target;
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Directory<C: 'static> {
     cells: Cells,
     owners: Post<Owners<C>>,
@@ -196,7 +196,7 @@ impl<C: ColumnMarker<Value: LinksTo<Target: TableName>>> SystemParam for Directo
     }
 }
 
-#[cube]
+#[device_fn]
 impl<E: Exchange> Matched<E> {
     fn claim(&self) -> u32 {
         self.trades.at(self.id.row).claim
@@ -278,7 +278,7 @@ pub struct Issuer<E: Exchange> {
     invoices: Listing<E>,
 }
 
-#[cube]
+#[device_fn]
 impl<E: Exchange> Issuer<E> {
     pub fn issue(
         &mut self,
@@ -303,7 +303,7 @@ impl<E: Exchange> Issuer<E> {
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Sale<A: 'static> {
     seller: Unique<A>,
     units: u32,
@@ -312,7 +312,7 @@ pub struct Sale<A: 'static> {
     orders: u32,
 }
 
-#[cube]
+#[device_fn]
 impl<A: 'static> Sale<A> {
     pub fn seller(&self) -> Unique<A> {
         self.seller
@@ -344,7 +344,7 @@ pub struct Receipts<E: Exchange> {
     orders: Sums<Orders<E>>,
 }
 
-#[cube]
+#[device_fn]
 impl<E: Exchange> Receipts<E> {
     pub fn collect(&self) -> Sale<E::Account> {
         let row = self.id.row;
@@ -358,7 +358,7 @@ impl<E: Exchange> Receipts<E> {
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct BuyerRun<A: 'static> {
     invoices: Invoices,
     start: u32,
@@ -368,11 +368,11 @@ pub struct BuyerRun<A: 'static> {
     price: u32,
     quantity: Ticks,
     amount: Ticks,
-    #[cube(comptime)]
+    #[fixed]
     account: PhantomData<A>,
 }
 
-#[cube]
+#[device_fn]
 impl<A: TableName> BuyerRun<A> {
     pub fn leads(&self) -> bool {
         self.start < self.end
@@ -421,7 +421,7 @@ pub struct Invoiced<E: Exchange> {
     orders: Post<Orders<E>>,
 }
 
-#[cube]
+#[device_fn]
 impl<E: Exchange> Invoiced<E> {
     pub fn collect(&self, control: &mut [u32]) -> BuyerRun<E::Account> {
         let invoices = self.bills.invoices();

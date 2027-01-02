@@ -1,25 +1,16 @@
+use super::Members;
 use super::{
-    Arguments, BoundArgument, Lanes, Members, MembersExpand, SystemHandle, Tiling,
+    Arguments, BoundArgument, Lanes, MembersExpand, SystemHandle, Tiling,
     argument::{CompiledArgument, Frame},
     program::{
         Fusing, Pace, Roster, RosterExpand, RosterLaunch, part_members, thread_members,
         walk_instances, walk_program,
     },
-    tiling::{Attendance, Invited, Partitioning, Route, Stay},
+    tiling::{Invited, Stay},
 };
-use crate::{Device, gpu::profiling::Workload};
-use cubecl::{
-    ir::{
-        AddressSpace, AddressType,
-        dialect::{general::FreeOp, memory::DeclareVariableOp},
-        prelude::{OneResultInterface, Op, Value, visit_all_ops_of_type},
-        settings::{ExecutionMode, KernelSettings},
-    },
-    prelude::*,
-    tile::Region,
-    unexpanded,
-};
-use std::{cell::RefCell, rc::Rc};
+use crate::runtime::Grid;
+use crate::{Device, gpu::profiling::Workload, kernel::prelude::*};
+use std::rc::Rc;
 
 const USUAL_ARGUMENTS: usize = 32;
 
@@ -41,6 +32,43 @@ pub(super) struct Seating {
 pub(super) enum Fit {
     Launched,
     Crowded,
+}
+
+#[derive(Hash, Eq, PartialEq)]
+pub(crate) struct StageKey {
+    plan: StagePlan,
+    walk: Walk,
+}
+#[derive(Hash, Eq, PartialEq)]
+enum Walk {
+    Instances(Pace),
+    Program {
+        roster: <Roster as LaunchArg>::CompilationArg,
+        pace: Pace,
+    },
+    Tiles {
+        invited: <Invited as LaunchArg>::CompilationArg,
+        stay: Stay,
+    },
+}
+impl StageKey {
+    pub(crate) fn label(&self) -> String {
+        label(&self.plan.systems)
+    }
+    pub(crate) fn expand(&self, builder: &mut KernelBuilder, width: u32) {
+        let stage = StageInput::expand(&self.plan, builder);
+        match &self.walk {
+            Walk::Instances(pace) => walk_instances::expand(&builder.scope, stage, pace.clone()),
+            Walk::Program { roster, pace } => {
+                let rows = Roster::expand(roster, builder);
+                walk_program::expand(&builder.scope, stage, rows, width, pace.clone());
+            }
+            Walk::Tiles { invited, stay } => {
+                let range = Invited::expand(invited, builder);
+                walk_tiles::expand(&builder.scope, stage, range, width, *stay);
+            }
+        }
+    }
 }
 
 impl Stage {
@@ -77,34 +105,25 @@ impl Stage {
             seating: Some(seating),
             ..self
         };
-        let mut settings = KernelSettings::new(
-            CubeDim::new_1d(width).into(),
-            ExecutionMode::Checked,
-            AddressType::U32,
-        );
-        let mut launcher = KernelLauncher::new(settings.clone());
-        launcher.with_scope(|scope| scope.device_properties(client.properties_shared()));
+        let mut launcher = KernelLauncher::default();
         let plan = StageInput::register(stage, &mut launcher);
-        settings.narrow_bindings = launcher.settings.narrow_bindings;
         match plan.buffers() <= client.properties().hardware.max_bindings as usize {
             true => {
-                let kernel = walk_instances::WalkInstances::new(
-                    settings,
-                    client.properties_shared(),
-                    client.target_properties_shared(),
-                    plan,
-                    pace,
-                );
                 let count = group_count(device, workload.groups, width);
                 device.meter.measure(device, notice, workload, || {
-                    launcher.launch(count, kernel, client);
+                    launcher.launch(
+                        client,
+                        count,
+                        width,
+                        StageKey {
+                            plan,
+                            walk: Walk::Instances(pace),
+                        },
+                    );
                 });
                 Fit::Launched
             }
-            false => {
-                launcher.discard();
-                Fit::Crowded
-            }
+            false => Fit::Crowded,
         }
     }
 
@@ -112,21 +131,24 @@ impl Stage {
         self,
         device: &Device,
         workload: Workload,
-        count: CubeCount,
+        count: Grid,
         roster: RosterLaunch,
         width: u32,
         pace: Pace,
     ) {
         let notice = device.meter.notice(|| label(&self.systems));
         device.meter.measure(device, notice, workload, || {
-            walk_program::launch(
+            let mut launcher = KernelLauncher::default();
+            let plan = StageInput::register(self, &mut launcher);
+            let roster = Roster::register(roster, &mut launcher);
+            launcher.launch(
                 &device.client,
                 count,
-                CubeDim::new_1d(width),
-                self,
-                roster,
                 width,
-                pace,
+                StageKey {
+                    plan,
+                    walk: Walk::Program { roster, pace },
+                },
             );
         });
     }
@@ -134,23 +156,22 @@ impl Stage {
     pub fn launch(self, device: &Device, tiling: Tiling) {
         let tiling = tiling.fitted(device, Lanes::Single);
         let workload = tiling.workload();
-        let route = tiling.route();
-        let launcher = tiling.launcher(device, &route);
         let notice = device.meter.notice(|| label(&self.systems));
         let stay = tiling.stay();
-        let count = launcher.cube_count();
-        let turnout = tiling.turnout(&count);
+        let width = tiling.width();
         let launch = || {
-            walk_tiles::launch(
+            let mut launcher = KernelLauncher::default();
+            let plan = StageInput::register(self, &mut launcher);
+            let invited = Invited::register(tiling.invited(), &mut launcher);
+            launcher.launch(
                 &device.client,
-                count,
-                launcher.cube_dim(),
-                self,
-                launcher.partitioning_arg(),
-                turnout.invited,
-                turnout.attendance,
-                stay,
-            )
+                tiling.grid(),
+                width,
+                StageKey {
+                    plan,
+                    walk: Walk::Tiles { invited, stay },
+                },
+            );
         };
         device.meter.measure(device, notice, workload, launch);
     }
@@ -164,13 +185,8 @@ fn label(systems: &[SystemHandle]) -> String {
         .join(" + ")
 }
 
-pub(super) fn group_count(device: &Device, groups: usize, width: u32) -> CubeCount {
-    match u16::try_from(groups) {
-        Ok(groups) => CubeCount::Static(u32::from(groups), 1, 1),
-        Err(_) => Tiling::whole(groups * width as usize, width)
-            .launcher(device, &Route::Levels)
-            .cube_count(),
-    }
+pub(super) fn group_count(_: &Device, groups: usize, _: u32) -> Grid {
+    Grid::over(groups)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -208,53 +224,11 @@ struct Seat {
 
 pub struct StageInput;
 
-impl StageInput {
-    fn run(&self, _members: &Members) {
-        unexpanded!()
-    }
-
-    pub(super) fn run_step(&self, _members: &Members, _at: usize) {
-        unexpanded!()
-    }
-
-    pub(super) fn release_shared(&self) {
-        unexpanded!()
-    }
-
-    pub(super) fn seated(&self) -> Members {
-        unexpanded!()
-    }
-
-    pub(super) fn roster(&self) -> &Roster {
-        unexpanded!()
-    }
-
-    pub(super) fn settle(&self) {
-        unexpanded!()
-    }
-}
-
 #[derive(Clone)]
 pub struct StageInputExpand {
     arguments: Rc<Arguments>,
     systems: Rc<[SystemHandle]>,
-    released: Rc<RefCell<Vec<Value>>>,
     seat: Option<Rc<Seat>>,
-}
-
-fn shared_declarations(scope: &Scope) -> Vec<DeclareVariableOp> {
-    let mut declarations = Vec::new();
-    visit_all_ops_of_type::<DeclareVariableOp, _>(
-        scope.ctx(),
-        &mut declarations,
-        scope.state().entry_func.get_operation(),
-        |ctx, declarations, declaration| {
-            if declaration.addr_space(ctx).0 == AddressSpace::Shared {
-                declarations.push(declaration);
-            }
-        },
-    );
-    declarations
 }
 
 impl StageInputExpand {
@@ -278,32 +252,16 @@ impl StageInputExpand {
 
     pub(super) fn __expand_settle_method(&self, scope: &Scope) {
         let frame = &self.seat().frame;
-        assert!(
-            !frame.writes_shared(scope),
-            "instances of {} write a buffer that other instances use",
-            label(&self.systems)
-        );
-        frame.settle(scope);
+        if frame.writes_shared(scope) {
+            scope.refusal.replace(Some(format!(
+                "instances of {} write a buffer that other instances use",
+                label(&self.systems)
+            )));
+        }
     }
 
     pub(super) fn __expand_release_shared_method(&self, scope: &Scope) {
-        let entry = scope.state().entry_func.get_entry_block(scope.ctx());
-        let mut released = self.released.borrow_mut();
-        shared_declarations(scope)
-            .into_iter()
-            .for_each(|declaration| {
-                let memory = declaration.get_result(scope.ctx());
-                if !released.contains(&memory) {
-                    let operation = declaration.get_operation();
-                    operation.unlink(scope.ctx());
-                    match released.last().and_then(Value::defining_op) {
-                        Some(last) => operation.insert_after(scope.ctx(), last),
-                        None => operation.insert_at_front(entry, scope.ctx()),
-                    }
-                    scope.register(&FreeOp::new(scope.ctx_mut(), memory));
-                    released.push(memory);
-                }
-            });
+        scope.release_shared();
     }
 
     pub(super) fn __expand_run_step_method(
@@ -316,45 +274,13 @@ impl StageInputExpand {
     }
 }
 
-impl CubeType for StageInput {
+impl KernelType for StageInput {
     type ExpandType = StageInputExpand;
 }
 
-impl IntoExpand for StageInputExpand {
-    type Expand = Self;
-
-    fn into_expand(self, _: &Scope) -> Self {
-        self
-    }
-}
-
-impl ExpandTypeClone for StageInputExpand {
-    fn clone_unchecked(&self) -> Self {
+impl Symbol for StageInputExpand {
+    fn capture(&self, _: &Scope, _: Capture) -> Self {
         self.clone()
-    }
-}
-
-impl PlaceExpand for StageInputExpand {
-    fn create_mut_place(self, _: &Scope) -> Self {
-        self
-    }
-
-    fn read_place(self, _: &Scope) -> Self {
-        self
-    }
-}
-
-impl CubeDebug for StageInputExpand {}
-
-impl AsRefExpand for StageInputExpand {
-    fn __expand_ref_method(&self, _: &Scope) -> &Self {
-        self
-    }
-}
-
-impl AsMutExpand for StageInputExpand {
-    fn __expand_ref_mut_method(&mut self, _: &Scope) -> &mut Self {
-        self
     }
 }
 
@@ -409,38 +335,41 @@ impl LaunchArg for StageInput {
                 seat.as_ref().map(|seat| &seat.frame),
             )),
             systems: plan.systems.clone().into(),
-            released: Rc::default(),
             seat,
         }
     }
 }
 
-#[cube]
-fn walk_group(input: &StageInput, space: &Partitioning, group: &Region, #[comptime] stay: Stay) {
-    for unit in group {
-        input.run(&Members::of(space, &unit));
-    }
+#[device_fn]
+fn walk_tiles(input: StageInput, range: Invited, #[comptime] width: u32, #[comptime] stay: Stay) {
+    let mut group = WORKGROUP_INDEX;
+    let limit = range.groups * range.parts;
     match comptime!(stay) {
-        Stay::Once => {}
-        Stay::Repeating => sync_cube(),
-    }
-}
-
-#[cube(launch)]
-fn walk_tiles(
-    input: StageInput,
-    space: Partitioning,
-    invited: Invited,
-    #[comptime] attendance: Attendance,
-    #[comptime] stay: Stay,
-) {
-    for group in &space {
-        match comptime!(attendance) {
-            Attendance::Exact => walk_group(&input, &space, &group, stay),
-            Attendance::Rounded => {
-                if invited.has(&space, &group) {
-                    walk_group(&input, &space, &group, stay);
-                }
+        Stay::Once => {
+            if group < limit {
+                let index = group % range.groups;
+                let members = Members {
+                    unit: UNIT_POS,
+                    width,
+                    item: index * width + UNIT_POS,
+                    group: index,
+                    part: group / range.groups,
+                };
+                input.run(&members);
+            }
+        }
+        Stay::Repeating => {
+            while group < limit {
+                let members = Members {
+                    unit: UNIT_POS,
+                    width,
+                    item: group * width + UNIT_POS,
+                    group,
+                    part: 0u32,
+                };
+                input.run(&members);
+                sync_group();
+                group += GRID_SIZE;
             }
         }
     }
@@ -464,7 +393,7 @@ mod tests {
         Square,
     }
 
-    #[cube]
+    #[device_fn]
     fn add(words: &mut Words, row: u32, #[comptime] amount: u32) {
         if row < words.len() {
             let value = words.get(row);
@@ -472,7 +401,7 @@ mod tests {
         }
     }
 
-    #[cube]
+    #[device_fn]
     fn square(words: &mut Words, row: u32) {
         if row < words.len() {
             let value = words.get(row);

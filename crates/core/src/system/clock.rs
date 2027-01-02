@@ -1,6 +1,6 @@
 use super::{StandIn, StandIns, SystemParam, Unit};
 use crate::table::{At, Extents, Key};
-use cubecl::prelude::*;
+use bad_econ_compute::kernel::prelude::*;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Moment {
@@ -10,7 +10,7 @@ pub struct Moment {
     pub round: u32,
 }
 
-#[derive(CubeType, CubeLaunch, Clone)]
+#[derive(KernelType, KernelArgs, Clone)]
 #[expand(derive(Clone))]
 pub struct ClockInput {
     pub day: u32,
@@ -18,7 +18,7 @@ pub struct ClockInput {
     pub round: u32,
     pub seed_low: u32,
     pub seed_high: u32,
-    #[cube(comptime)]
+    #[fixed]
     pub extents: Extents,
 }
 
@@ -51,13 +51,13 @@ impl ClockInputLaunch {
     }
 }
 
-#[derive(CubeType, Clone)]
+#[derive(KernelType, Clone)]
 #[expand(derive(Clone))]
 pub struct Clock {
     input: ClockInput,
 }
 
-#[cube]
+#[device_fn]
 impl Clock {
     pub fn over(input: &ClockInput) -> Clock {
         Clock {

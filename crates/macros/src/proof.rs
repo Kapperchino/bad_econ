@@ -492,5 +492,5 @@ pub fn expand(arguments: TokenStream, item: TokenStream) -> Result<TokenStream> 
         .try_for_each(|step| proof.statement(step))?;
     proof.output(output)?;
     claims.iter().try_for_each(|claim| proof.prove(claim))?;
-    Ok(quote!(#[cube] #function))
+    Ok(quote!(#[device_fn] #function))
 }

@@ -23,7 +23,7 @@ pub fn expand(item: TokenStream) -> Result<TokenStream> {
         })
         .collect::<Vec<_>>();
     Ok(quote! {
-        #[derive(cubecl::prelude::CubeType, Clone, Copy)]
+        #[derive(bad_econ_compute::kernel::prelude::KernelType, Clone, Copy)]
         #[expand(derive(Clone, Copy))]
         #visibility struct #name {
             #(pub #names: #values,)*
@@ -86,9 +86,9 @@ pub fn expand(item: TokenStream) -> Result<TokenStream> {
 
         const _: () = {
             #[allow(unused_imports)]
-            use cubecl::prelude::*;
+            use bad_econ_compute::kernel::prelude::*;
 
-            #[cubecl::prelude::cube]
+            #[bad_econ_compute::kernel::prelude::device_fn]
             impl ::bad_econ_core::stream::RecordLoad for #name {
                 fn load(
                     words: &::bad_econ_core::stream::Words,

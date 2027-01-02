@@ -163,15 +163,14 @@ impl<C: ColumnMarker, S: 'static> SystemParam for Notify<C, S> {
 pub(crate) struct Observers {
     #[fixed]
     pub(crate) columns: Arc<[ColumnId]>,
-    logs: Sequence<Entries>,
+    logs: FixedSequence<Entries>,
 }
 
 impl Observers {
     pub fn of(unit: &Unit<'_>) -> ComptimeOptionExpand<Self> {
-        match unit.arguments.find::<Self>("") {
-            Some(observers) => ComptimeOptionExpand::Some(observers.clone()),
-            None => ComptimeOptionExpand::None,
-        }
+        unit.arguments
+            .find::<Self>("")
+            .map(|observers| observers.clone())
     }
 
     pub fn argument(world: &World, journals: &[(Journal, Arc<Log>)]) -> Option<BoundArgument> {
@@ -468,10 +467,7 @@ impl Active {
             rows: self.rows.buffer_arg(),
             counts: self.counts.words.buffer_arg(),
             span: self.span,
-            flags: match &self.flags {
-                Some(flags) => ComptimeOptionArgs::Some(flags.buffer_arg()),
-                None => ComptimeOptionArgs::None,
-            },
+            flags: self.flags.as_ref().map(|flags| flags.buffer_arg()),
         }
     }
 }
@@ -875,10 +871,7 @@ impl Dependency {
                         Some(link) => {
                             let table = world.table(link.table);
                             ComptimeOptionArgs::Some(OwnersLaunch {
-                                contributions: match updates.take() {
-                                    Some(input) => ComptimeOptionArgs::Some(input),
-                                    None => ComptimeOptionArgs::None,
-                                },
+                                contributions: updates.take(),
                                 table: table.buffer.buffer_arg(),
                                 first: table.strip(link, 0).start as u32,
                                 rows: world.table(filter.table).rows as u32,
@@ -888,14 +881,10 @@ impl Dependency {
                     },
                     source: source.buffer_arg(),
                     output: next.as_ref().unwrap_or(destination).launch(),
-                    links: match &index {
-                        Some(index) => ComptimeOptionArgs::Some(index.input()),
-                        None => ComptimeOptionArgs::None,
-                    },
-                    previous: match &previous {
-                        Some(prior) => ComptimeOptionArgs::Some(prior.counts.words.buffer_arg()),
-                        None => ComptimeOptionArgs::None,
-                    },
+                    links: index.as_ref().map(|index| index.input()),
+                    previous: previous
+                        .as_ref()
+                        .map(|prior| prior.counts.words.buffer_arg()),
                     rows: rows as u32,
                 },
             );

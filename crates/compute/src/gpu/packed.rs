@@ -7,7 +7,7 @@ use crate::{
     system,
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
-use cubecl::prelude::*;
+use bad_econ_compute::kernel::prelude::*;
 use std::ops::Range;
 
 const MASK_WORDS: usize = 4;
@@ -125,7 +125,7 @@ impl PackedBuffer {
     }
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(KernelType, KernelArgs)]
 struct PackInput {
     source: Words,
     places: Words,
@@ -134,7 +134,7 @@ struct PackInput {
     blocks: u32,
 }
 
-#[derive(CubeType, CubeLaunch)]
+#[derive(KernelType, KernelArgs)]
 struct UnpackInput {
     places: Words,
     packed: Words,
@@ -145,14 +145,14 @@ struct UnpackInput {
     words: u32,
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 struct Bale {
     mask: Array<u32>,
     held: u32,
     width: u32,
 }
 
-#[cube]
+#[device_fn]
 impl Bale {
     fn of(source: &Words, block: u32) -> Bale {
         let first = block * comptime!(BLOCK_WORDS as u32);
@@ -222,7 +222,7 @@ fn pack_blocks(input: Config<PackInput>, members: Members) {
     if members.unit == 0 {
         start[0] = input.used[0].fetch_add(claimed.total);
     }
-    sync_cube();
+    sync_group();
     let start = start[0] + claimed.inclusive - words;
     if present {
         input.places.set(block, select(words > 0, start + 1, 0u32));

@@ -1,10 +1,10 @@
 use super::{Column, ColumnLoad, Measure};
 use crate::gift::{AtomicWords, DECIMAL_LIMBS, Giveable, Given, add_decimal, in_range};
+use bad_econ_compute::kernel::prelude::*;
 use bad_econ_compute::{storage::tiles::Words, system::GiftKind};
-use cubecl::prelude::*;
 use std::ops::{Add, AddAssign, Div, Mul, Neg, Sub, SubAssign};
 
-#[cube]
+#[device_fn]
 pub trait Spot: ColumnLoad {
     fn lifted(&self) -> Vec3;
     fn between(origin: &Self, spot: &Self) -> Self;
@@ -12,13 +12,13 @@ pub trait Spot: ColumnLoad {
 
 macro_rules! vector {
     ($vector:ident, $expand:ident, $words:literal; $($axis:ident = $at:literal),+) => {
-        #[derive(CubeType, Clone, Copy, Debug, Default, PartialEq)]
+        #[derive(KernelType, Clone, Copy, Debug, Default, PartialEq)]
         #[expand(derive(Clone, Copy))]
         pub struct $vector {
             $(pub $axis: f32,)+
         }
 
-        #[cube]
+        #[device_fn]
         impl $vector {
             pub fn new($($axis: f32),+) -> $vector {
                 $vector { $($axis),+ }
@@ -154,7 +154,7 @@ macro_rules! vector {
             }
         }
 
-        #[cube]
+        #[device_fn]
         impl ColumnLoad for $vector {
             fn load(words: &Words, at: u32) -> $vector {
                 $vector { $($axis: f32::reinterpret(words.get(at + $at))),+ }
@@ -171,7 +171,7 @@ macro_rules! vector {
             }
         }
 
-        #[cube]
+        #[device_fn]
         impl Given for $vector {
             fn fits(amount: &$vector) -> bool {
                 let mut fits = true;
@@ -213,7 +213,7 @@ macro_rules! vector {
 vector!(Vec2, Vec2Expand, 2; x = 0, y = 1);
 vector!(Vec3, Vec3Expand, 3; x = 0, y = 1, z = 2);
 
-#[cube]
+#[device_fn]
 impl Spot for Vec2 {
     fn lifted(&self) -> Vec3 {
         Vec3 {
@@ -228,7 +228,7 @@ impl Spot for Vec2 {
     }
 }
 
-#[cube]
+#[device_fn]
 impl Spot for Vec3 {
     fn lifted(&self) -> Vec3 {
         *self

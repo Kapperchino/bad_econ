@@ -235,7 +235,7 @@ impl Rule {
                 Ok(Self {
                     stage: Stage::Update,
                     definition: quote! {
-                        #[cube(debug_symbols)]
+                        #[device_fn]
                         fn #name(__entity: &#row, #(#inputs,)*) #output #block
                     },
                     step: TokenStream::new(),

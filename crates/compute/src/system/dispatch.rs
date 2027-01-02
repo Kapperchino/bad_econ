@@ -3,7 +3,7 @@ use super::{
     System, SystemBody, SystemHandle, SystemSpec, Tiling, Unit,
 };
 use crate::Device;
-use cubecl::prelude::*;
+use bad_econ_compute::kernel::prelude::*;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Dispatched<S> {
@@ -32,7 +32,7 @@ impl<S: System> SystemBody for Dispatched<S> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Compiler {
-    CubeCl,
+    General,
     Naga,
 }
 
@@ -66,7 +66,7 @@ pub(crate) fn launch<S: Launched>(
                 [ConfigId::argument::<S::Input>(input)],
             )
             .launch(device, tiling);
-            Compiler::CubeCl
+            Compiler::General
         }
     }
 }
@@ -82,7 +82,7 @@ mod tests {
     };
     use anyhow::Result;
 
-    #[derive(CubeType, CubeLaunch)]
+    #[derive(KernelType, KernelArgs)]
     struct Backwards {
         data: Words,
     }
@@ -94,7 +94,7 @@ mod tests {
         }
     }
 
-    #[derive(CubeType, CubeLaunch)]
+    #[derive(KernelType, KernelArgs)]
     struct Reverse {
         source: Backwards,
         output: Words,
@@ -125,13 +125,13 @@ mod tests {
         };
         assert_eq!(
             launch(&device, reverse, Tiling::items(4), args),
-            Compiler::CubeCl
+            Compiler::General
         );
         assert_eq!(device.read(&output)?, [4, 3, 2, 1]);
         Ok(())
     }
 
-    #[derive(CubeType, CubeLaunch)]
+    #[derive(KernelType, KernelArgs)]
     struct VisitInput {
         visits: Words,
         groups: u32,

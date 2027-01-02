@@ -6,7 +6,7 @@ use crate::{
     Device, system,
     system::{Config, Tiling, dispatch},
 };
-use cubecl::prelude::*;
+use bad_econ_compute::kernel::prelude::*;
 use std::ops::Range;
 
 pub(super) fn fill_words(device: &Device, tensor: &GpuBuffer, scope: ClearScope, value: u32) {
@@ -41,14 +41,14 @@ enum Clearing {
     Outside,
 }
 
-#[derive(CubeType, CubeLaunch, crate::system::shader::ShaderInput)]
+#[derive(KernelType, KernelArgs, crate::system::shader::ShaderInput)]
 struct ClearInput {
     words: Words,
     count: u32,
     value: u32,
     spared_start: u32,
     spared_end: u32,
-    #[cube(comptime)]
+    #[fixed]
     clearing: Clearing,
 }
 
@@ -75,7 +75,7 @@ mod tests {
     };
 
     #[test]
-    fn naga_clears_match_cubecl_with_spared_ranges_on_gpu() -> anyhow::Result<()> {
+    fn naga_clears_match_general_shaders_with_spared_ranges_on_gpu() -> anyhow::Result<()> {
         for width in [32, 64, 128, 256] {
             let device = device(width)?;
             let original = (0..141).collect::<Vec<u32>>();

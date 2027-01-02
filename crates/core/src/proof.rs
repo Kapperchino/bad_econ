@@ -1,4 +1,5 @@
 use crate::{Ticks, proven};
+use bad_econ_compute::kernel::prelude::*;
 use bad_econ_compute::storage::{
     flags::{FaultFlags, KernelFaults},
     words::{
@@ -6,35 +7,34 @@ use bad_econ_compute::storage::{
         zero,
     },
 };
-use cubecl::prelude::*;
 
-#[cube]
+#[device_fn]
 pub fn capped(available: Ticks) -> u32 {
     u32::cast_from(min(native(available), u64::cast_from(u32::MAX)))
 }
 
-#[cube]
+#[device_fn]
 pub fn capacity(resource: Ticks, rate: u32) -> u32 {
     capped(divide(resource, rate))
 }
 
-#[cube]
+#[device_fn]
 pub fn wide_capacity(resource: Ticks, rate: Ticks) -> u32 {
     let available = quotient(native(resource), native(rate));
     u32::cast_from(min(available, u64::cast_from(u32::MAX)))
 }
 
-#[cube]
+#[device_fn]
 pub fn least(first: u32, second: u32) -> u32 {
     min(first, second)
 }
 
-#[cube]
+#[device_fn]
 pub fn checked_add(a: Ticks, b: Ticks, control: &mut [u32]) -> Ticks {
     plus(a, b).record(control)
 }
 
-#[cube]
+#[device_fn]
 pub fn checked_sub(
     a: Ticks,
     b: Ticks,
@@ -47,12 +47,12 @@ pub fn checked_sub(
     minus(a, b)
 }
 
-#[cube]
+#[device_fn]
 pub fn funded(available: Ticks, due: Ticks) -> Ticks {
     select(lt(available, due), zero(), due)
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Reservation {
     pub count: u32,
     pub cost: Ticks,
@@ -99,7 +99,7 @@ pub fn reserve_shifts(
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Funding {
     pub paid: Ticks,
     pub remaining: Ticks,
@@ -117,7 +117,7 @@ pub fn cover(available: Ticks, claim: Ticks) -> Funding {
     Funding { paid, remaining }
 }
 
-#[cube]
+#[device_fn]
 pub fn prefix(weight: Ticks, amount: Ticks, total: Ticks) -> Ticks {
     let denominator = maximum(total, ticks(1, 0));
     if equal(weight, denominator) {
@@ -127,7 +127,7 @@ pub fn prefix(weight: Ticks, amount: Ticks, total: Ticks) -> Ticks {
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Allocation {
     pub before: Ticks,
     pub through: Ticks,

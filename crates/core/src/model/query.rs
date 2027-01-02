@@ -2,16 +2,16 @@ use crate::{
     fault::{ArithmeticOverflow, DanglingReference, FaultId, Faults},
     system::Group,
 };
-use cubecl::prelude::*;
+use bad_econ_compute::kernel::prelude::*;
 
-#[derive(CubeType, Clone, Copy)]
+#[derive(KernelType, Clone, Copy)]
 #[expand(derive(Clone, Copy))]
 pub struct Match {
     pub index: u32,
     pub key: u32,
 }
 
-#[cube]
+#[device_fn]
 impl Match {
     pub fn found(&self) -> bool {
         self.index != u32::MAX
@@ -26,7 +26,7 @@ impl Match {
     }
 }
 
-#[cube]
+#[device_fn]
 pub fn best(group: &Group, key: u32, index: u32, #[comptime] order: Order) -> Match {
     let key_best = match comptime!(order) {
         Order::Ascending => group.minimum(key),
@@ -45,14 +45,14 @@ pub enum Order {
     Descending,
 }
 
-#[cube]
+#[device_fn]
 pub fn add(total: u64, amount: u64, faults: &mut Faults) -> u64 {
     let sum = total + amount;
     faults.raise(comptime!(FaultId::of::<ArithmeticOverflow>()), sum < total);
     sum
 }
 
-#[cube]
+#[device_fn]
 pub fn total(group: &Group, value: u64, faults: &mut Faults) -> u64 {
     let sum = group.checked_total(value);
     faults.raise(
@@ -62,7 +62,7 @@ pub fn total(group: &Group, value: u64, faults: &mut Faults) -> u64 {
     crate::storage::words::native(sum.value)
 }
 
-#[cube]
+#[device_fn]
 pub fn total32(group: &Group, value: u64, faults: &mut Faults) -> u32 {
     let sum = group.sum64(value);
     faults.raise(
@@ -72,24 +72,24 @@ pub fn total32(group: &Group, value: u64, faults: &mut Faults) -> u32 {
     u32::cast_from(sum)
 }
 
-#[cube]
+#[device_fn]
 pub fn bucket(key: u32, #[comptime] count: usize, faults: &mut Faults) -> u32 {
     let width = comptime!(capacity(count) as u32);
     faults.raise(comptime!(FaultId::of::<DanglingReference>()), key >= width);
     min(key, width - 1)
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Matches {
     keys: Array<u32>,
     indices: Array<u32>,
-    #[cube(comptime)]
+    #[fixed]
     count: usize,
-    #[cube(comptime)]
+    #[fixed]
     order: Order,
 }
 
-#[cube]
+#[device_fn]
 impl Matches {
     pub fn new(#[comptime] count: usize, #[comptime] order: Order) -> Matches {
         let empty = match comptime!(order) {
@@ -169,13 +169,13 @@ impl Matches {
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Ranking {
     rows: Matches,
     seen: u32,
 }
 
-#[cube]
+#[device_fn]
 impl Ranking {
     pub fn new(#[comptime] count: usize, #[comptime] order: Order) -> Ranking {
         Ranking {
@@ -235,15 +235,15 @@ impl Ranking {
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Predicates {
     changes: Array<u32>,
     initial: u32,
-    #[cube(comptime)]
+    #[fixed]
     count: usize,
 }
 
-#[cube]
+#[device_fn]
 impl Predicates {
     pub fn new(#[comptime] count: usize, initial: u32) -> Predicates {
         Predicates {
@@ -274,14 +274,14 @@ impl Predicates {
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Totals {
     amounts: Array<u64>,
-    #[cube(comptime)]
+    #[fixed]
     count: usize,
 }
 
-#[cube]
+#[device_fn]
 impl Totals {
     pub fn new(#[comptime] count: usize) -> Totals {
         Totals {
@@ -310,7 +310,7 @@ impl Totals {
     }
 }
 
-#[cube]
+#[device_fn]
 pub fn first(group: &Group, index: u32) -> Match {
     let index = group.minimum(index);
     Match { index, key: index }
@@ -328,7 +328,7 @@ pub const fn capacity(count: usize) -> usize {
     count
 }
 
-#[cube]
+#[device_fn]
 pub fn total_ticks(group: &Group, value: crate::Ticks, faults: &mut Faults) -> crate::Ticks {
     crate::storage::words::narrowed(total(group, crate::storage::words::native(value), faults))
 }
@@ -362,31 +362,27 @@ impl From<u64> for Weight {
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Allocation {
     shares: crate::groups::Split,
-    #[cube(comptime)]
+    #[fixed]
     bits: u32,
 }
 
 impl Allocation {
-    pub fn new<T: Int>(amount: u64, total: T) -> Self {
-        Self::typed(amount, total)
-    }
-
     pub fn __expand_new(
         scope: &Scope,
         amount: NativeExpand<u64>,
-        total: Weight,
+        total: impl Into<Weight>,
     ) -> AllocationExpand {
-        match total {
+        match total.into() {
             Weight::Count(value) => Self::__expand_typed::<u32>(scope, amount, value),
             Weight::Wide(value) => Self::__expand_typed::<u64>(scope, amount, value),
         }
     }
 }
 
-#[cube]
+#[device_fn]
 impl Allocation {
     fn typed<T: Int>(amount: u64, total: T) -> Self {
         Allocation {
@@ -432,12 +428,12 @@ impl Allocation {
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Prefix {
     consumed: u64,
 }
 
-#[cube]
+#[device_fn]
 impl Prefix {
     pub fn empty() -> Self {
         Prefix { consumed: 0u64 }
@@ -450,13 +446,13 @@ impl Prefix {
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Context {
     group: Group,
     faults: Faults,
 }
 
-#[cube]
+#[device_fn]
 impl Context {
     pub fn new(group: Group, faults: Faults) -> Self {
         Context { group, faults }
@@ -471,13 +467,13 @@ impl Context {
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Minimum {
     pub key: crate::Ticks,
     pub index: u32,
 }
 
-#[derive(CubeType, CubeTypeMut, Clone, Copy)]
+#[derive(KernelType, MutableValue, Clone, Copy)]
 #[expand(derive(Clone, Copy))]
 pub struct Choice {
     score: crate::Ticks,
@@ -485,7 +481,7 @@ pub struct Choice {
     value: u32,
 }
 
-#[cube]
+#[device_fn]
 impl Choice {
     pub fn empty() -> Self {
         Choice {
@@ -532,7 +528,7 @@ impl Choice {
 
 pub use query_with_measure as measure;
 
-#[cube]
+#[device_fn]
 pub fn query_with_measure(
     values: &crate::parallel::reduction::Folded,
     context: Context,
@@ -558,7 +554,7 @@ struct Caller {
     faults: crate::fault::FaultsExpand,
     targets: Vec<std::any::TypeId>,
     nested: Vec<Forward>,
-    group: <Group as CubeType>::ExpandType,
+    group: <Group as KernelType>::ExpandType,
 }
 
 thread_local! {
@@ -567,7 +563,7 @@ thread_local! {
 
 struct Forward {
     target: std::any::TypeId,
-    group: <Group as CubeType>::ExpandType,
+    group: <Group as KernelType>::ExpandType,
 }
 
 #[doc(hidden)]
@@ -580,7 +576,7 @@ pub mod enter {
     use super::*;
     pub fn expand(
         _scope: &Scope,
-        group: <Group as CubeType>::ExpandType,
+        group: <Group as KernelType>::ExpandType,
         target: std::any::TypeId,
     ) {
         CALLER.with_borrow_mut(|state| {
@@ -672,22 +668,22 @@ pub mod context {
     }
 }
 
-#[cube]
+#[device_fn]
 pub fn length(left: u32, right: u32, faults: &mut Faults) -> u32 {
     let count = left + right;
     faults.raise(comptime!(FaultId::of::<ArithmeticOverflow>()), count < left);
     count
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Collection<T: Numeric> {
     data: Array<T>,
     used: u32,
-    #[cube(comptime)]
+    #[fixed]
     capacity: usize,
 }
 
-#[cube]
+#[device_fn]
 impl<T: Numeric> Collection<T> {
     pub fn new(#[comptime] capacity: usize) -> Self {
         Collection::<T> {
@@ -719,19 +715,19 @@ pub const fn window_slots(groups: usize, width: usize) -> usize {
     capacity(capacity(groups) * capacity(width))
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Windows {
     heads: Array<u32>,
     lengths: Array<u32>,
     totals: Array<u64>,
     values: Array<u64>,
-    #[cube(comptime)]
+    #[fixed]
     width: usize,
-    #[cube(comptime)]
+    #[fixed]
     groups: usize,
 }
 
-#[cube]
+#[device_fn]
 impl Windows {
     pub fn new(#[comptime] groups: usize, #[comptime] width: usize) -> Windows {
         Windows {

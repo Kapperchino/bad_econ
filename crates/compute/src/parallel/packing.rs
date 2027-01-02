@@ -7,7 +7,7 @@ use crate::{
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
 use anyhow::{Context, Result};
-use cubecl::prelude::*;
+use bad_econ_compute::kernel::prelude::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RecordLayout {
@@ -98,14 +98,14 @@ impl Packing<'_> {
     }
 }
 
-#[derive(CubeType, CubeLaunch, crate::system::shader::ShaderInput)]
+#[derive(KernelType, KernelArgs, crate::system::shader::ShaderInput)]
 struct Records {
     dense: Words,
     offsets: Words,
     columns: Words,
     rows: u32,
     stride: u32,
-    #[cube(comptime)]
+    #[fixed]
     layout: RecordLayout,
 }
 
@@ -168,7 +168,8 @@ mod tests {
     use crate::testing::{compare_shaders, device};
 
     #[test]
-    fn naga_record_compaction_matches_cubecl_for_partial_and_empty_rows_on_gpu() -> Result<()> {
+    fn naga_record_compaction_matches_general_shader_for_partial_and_empty_rows_on_gpu()
+    -> Result<()> {
         let device = device(64)?;
         for layout in [
             RecordLayout {

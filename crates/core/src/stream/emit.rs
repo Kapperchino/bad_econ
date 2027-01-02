@@ -1,10 +1,10 @@
 use super::{Record, Words};
 use crate::system::{StandIn, StandIns, SystemParam, Unit};
+use bad_econ_compute::kernel::prelude::*;
 use bad_econ_compute::system::FrameArg;
-use cubecl::prelude::*;
 use std::{cell::Ref, marker::PhantomData};
 
-#[derive(CubeType, CubeLaunch, FrameArg, Clone)]
+#[derive(KernelType, KernelArgs, FrameArg, Clone)]
 #[expand(derive(Clone))]
 pub struct StreamInput {
     pub words: Words,
@@ -46,17 +46,17 @@ impl StreamInputExpand {
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Emit<R: 'static> {
     words: Words,
     capacity: u32,
     flags: u32,
     slot: u32,
-    #[cube(comptime)]
+    #[fixed]
     record: PhantomData<R>,
 }
 
-#[cube]
+#[device_fn]
 impl<R: Record> Emit<R> {
     pub fn over(stream: &StreamInput, slot: u32) -> Emit<R> {
         Emit::<R> {

@@ -1,16 +1,16 @@
 use super::{Column, ColumnLoad, Domain, TableName};
+use bad_econ_compute::kernel::prelude::*;
 use bad_econ_compute::storage::{codes::Code, tiles::Words};
 use bad_econ_words::codes::WordCode;
-use cubecl::prelude::*;
 use std::marker::PhantomData;
 
 const CELL_AXIS_BITS: u32 = 16;
 const CELL_AXIS_MASK: u32 = (1 << CELL_AXIS_BITS) - 1;
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Ref<T: 'static> {
     row: u32,
-    #[cube(comptime)]
+    #[fixed]
     table: PhantomData<T>,
 }
 
@@ -22,7 +22,7 @@ impl<T: 'static> Assign for RefExpand<T> {
     }
 }
 
-#[cube]
+#[device_fn]
 impl<T: 'static> Ref<T> {
     pub fn new(row: u32) -> Ref<T> {
         Ref::<T> {
@@ -44,10 +44,10 @@ impl<T: 'static> Ref<T> {
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Link<T: 'static> {
     stored: u32,
-    #[cube(comptime)]
+    #[fixed]
     table: PhantomData<T>,
 }
 
@@ -59,7 +59,7 @@ impl<T: 'static> Assign for LinkExpand<T> {
     }
 }
 
-#[cube]
+#[device_fn]
 impl<T: 'static> Link<T> {
     pub fn stored(stored: u32) -> Link<T> {
         Link::<T> {
@@ -85,10 +85,10 @@ impl<T: 'static> Link<T> {
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Unique<T: 'static> {
     row: u32,
-    #[cube(comptime)]
+    #[fixed]
     table: PhantomData<T>,
 }
 
@@ -100,7 +100,7 @@ impl<T: 'static> Assign for UniqueExpand<T> {
     }
 }
 
-#[cube]
+#[device_fn]
 impl<T: 'static> Unique<T> {
     pub(crate) fn assume(target: Ref<T>) -> Unique<T> {
         Unique::<T> {
@@ -142,13 +142,13 @@ impl<T: 'static> LinksTo for Unique<T> {
     type Target = T;
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[derive(KernelType, Clone, Copy)]
 #[expand(derive(Clone, Copy))]
 pub struct Cell {
     packed: u32,
 }
 
-#[cube]
+#[device_fn]
 impl Cell {
     pub fn new(x: u32, y: u32) -> Cell {
         Cell {
@@ -169,7 +169,7 @@ impl Cell {
     }
 }
 
-#[cube]
+#[device_fn]
 impl<T: 'static> ColumnLoad for Ref<T> {
     fn load(words: &Words, at: u32) -> Ref<T> {
         Ref::<T>::new(words.get(at))
@@ -184,7 +184,7 @@ impl<T: 'static> ColumnLoad for Ref<T> {
     }
 }
 
-#[cube]
+#[device_fn]
 impl<T: 'static> ColumnLoad for Link<T> {
     fn load(words: &Words, at: u32) -> Link<T> {
         Link::<T>::stored(words.get(at))
@@ -199,7 +199,7 @@ impl<T: 'static> ColumnLoad for Link<T> {
     }
 }
 
-#[cube]
+#[device_fn]
 impl<T: 'static> ColumnLoad for Unique<T> {
     fn load(words: &Words, at: u32) -> Unique<T> {
         Unique::<T>::assume(Link::<T>::stored(words.get(at)).target())
@@ -214,7 +214,7 @@ impl<T: 'static> ColumnLoad for Unique<T> {
     }
 }
 
-#[cube]
+#[device_fn]
 impl ColumnLoad for Cell {
     fn load(words: &Words, at: u32) -> Cell {
         Cell::packed(words.get(at))
@@ -229,7 +229,7 @@ impl ColumnLoad for Cell {
     }
 }
 
-#[cube]
+#[device_fn]
 impl<E: WordCode> ColumnLoad for Code<E> {
     fn load(words: &Words, at: u32) -> Code<E> {
         Code::<E>::load(words.get(at))

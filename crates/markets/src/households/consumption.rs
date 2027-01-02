@@ -189,7 +189,7 @@ pub fn savings_goal(
 }
 
 #[value]
-pub(crate) struct HouseholdPurchase<'a, 'b> {
+pub(crate) struct HouseholdPurchase<'a, 'b: 'a> {
     market: &'a Marketplace<'b>,
     shops: &'a Shops<'b>,
     parameters: &'a EconomyParameters,

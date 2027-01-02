@@ -1,6 +1,5 @@
 [workspace]
 members = ["crates/*"]
-exclude = ["vendor"]
 resolver = "3"
 
 [workspace.package]
@@ -41,13 +40,11 @@ bitflags = "2.13.2"
 bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
 clap = { version = "4", features = ["derive"] }
 crossbeam-channel = "0.5.17"
-cubecl = { version = "=0.12.0-pre.4", default-features = false, features = ["std", "wgpu", "tile"] }
-cubecl-common = { version = "=0.12.0-pre.4", default-features = false, features = ["std"] }
-cubecl-runtime = { version = "=0.12.0-pre.4", default-features = false, features = ["std"] }
 dark-light = "3"
 enumflags2 = { version = "0.7.12", features = ["std"] }
 rayon = "1.12"
 mimalloc = "0.1.52"
+naga = "=30.0.1"
 objc2 = "0.6"
 objc2-metal = { version = "=0.3.2", default-features = false, features = ["std", "MTLDevice"] }
 pollster = "1.0.1"
@@ -108,13 +105,6 @@ sha2.workspace = true
 name = "integration"
 path = "tests/integration.rs"
 
-[patch.crates-io]
-cubecl-common = { path = "vendor/cubecl-common" }
-cubecl-cpp = { path = "vendor/cubecl-cpp" }
-cubecl-opt = { path = "vendor/cubecl-opt" }
-cubecl-metal = { path = "vendor/cubecl-metal" }
-cubecl-wgpu = { path = "vendor/cubecl-wgpu" }
-
 [profile.gpu]
 inherits = "release"
 opt-level = 0
@@ -133,10 +123,6 @@ opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 2
-
-[profile.dev.package.cubecl-ir]
-opt-level = 2
-overflow-checks = false
 
 [profile.dev.package.icu_normalizer_data]
 opt-level = 0

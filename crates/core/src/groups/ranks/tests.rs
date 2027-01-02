@@ -77,9 +77,7 @@ struct Input {
 impl Portions for Input {
     type Item = Lot;
 
-    fn count() -> u32 {
-        3u32
-    }
+    const COUNT: u32 = 3;
 
     fn part(&self, index: u32) -> Lot {
         let id = self.rank * 3 + index;

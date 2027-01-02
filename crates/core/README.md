@@ -464,7 +464,7 @@ The optional attribute `#[draws_with(Standing, find_crowds)]` preserves a previo
 
 Inspect `world.execution_plan()?` immediately after opening the world to see the selected lane mode and the thresholds for size-dependent decisions. Growth, removals and restore can change the selection before the next dispatch. The engine uses the current shape and device capabilities. It needs no timing trials, sampling turns or saved performance measurements. `bad_econ_core::world::Profile::of(&mut world, days)?` remains available for explicit diagnostics. The [GPU scenario](src/model/tests/engine.rs) follows the same query from 65,536 members to 512 to 8 and back after a restore.
 
-The engine compiles each selected GPU kernel on first use. On native Metal, [the Naga backend](../shader/README.md) generates shaders for selected engine operations, model functions and model methods. Eligible model rules share a [typed program](../ir/src/row.rs) between scheduling and shader generation. The engine can fuse writes to the same rows, including keyed updates, and read a related table through a direct reference. CubeCL handles other kernels and submits work to the device. A change in table length can select a different query strategy, but filling the last workgroup exactly requires no separate kernel. See [GPU specialization](engine.md#just-in-time-gpu-specialization) for cache behavior and safety checks.
+The engine compiles each selected GPU kernel on first use. On native Metal, [the Naga backend](../shader/README.md) generates shaders for selected engine operations, model functions and model methods. Eligible model rules share a [typed program](../ir/src/row.rs) between scheduling and shader generation. The engine can fuse writes to the same rows, including keyed updates, and read a related table through a direct reference. The [general kernel compiler](../macros/src/kernel) lowers other systems to WGSL for Naga. The [runtime](../compute/src/runtime) submits the resulting programs through Metal or wgpu. A change in table length can select a different query strategy, but filling the last workgroup exactly requires no separate kernel. See [GPU specialization](engine.md#just-in-time-gpu-specialization) for cache behavior and safety checks.
 
 ### Incremental execution for named rules
 
@@ -692,7 +692,7 @@ For larger routing queries from game code use `Network::<road::from, road::to, r
 
 ## A separate Cargo project
 
-The model API needs a single direct dependency. For a project beside a checkout named `bad_econ`, copy the complete turn above to `src/main.rs` and use the manifest below. Cargo reads patches from the consumer's workspace root. Keep the five patched dependencies in sync with the [engine's manifest](../../Cargo.toml) and use the [repository's Rust toolchain](../../rust-toolchain.toml).
+The model API needs a single direct dependency. For a project beside a checkout named `bad_econ`, copy the complete turn above to `src/main.rs` and use the manifest below. Use the [repository's Rust toolchain](../../rust-toolchain.toml).
 
 ```toml
 [package]
@@ -702,13 +702,6 @@ edition = "2024"
 
 [dependencies]
 bad_econ_core = { path = "../bad_econ/crates/core" }
-
-[patch.crates-io]
-cubecl-common = { path = "../bad_econ/vendor/cubecl-common" }
-cubecl-cpp = { path = "../bad_econ/vendor/cubecl-cpp" }
-cubecl-opt = { path = "../bad_econ/vendor/cubecl-opt" }
-cubecl-metal = { path = "../bad_econ/vendor/cubecl-metal" }
-cubecl-wgpu = { path = "../bad_econ/vendor/cubecl-wgpu" }
 ```
 
 Run `cargo run --release`. Inside this workspace, use `bad_econ_core.workspace = true` in the new crate's dependencies.

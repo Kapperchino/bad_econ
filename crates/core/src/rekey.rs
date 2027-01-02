@@ -179,7 +179,7 @@ impl SeatList {
 }
 
 #[calculation]
-trait Seats: CubeType {
+trait Seats: KernelType {
     fn seat(&self, index: u32) -> Seat;
 }
 

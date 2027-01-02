@@ -295,18 +295,18 @@ fn row_view(
     let setters = declared.setters(&module, table);
     let raw = declared.raw_access();
     quote! {
-        #[derive(cubecl::prelude::CubeType)]
+        #[derive(bad_econ_compute::kernel::prelude::KernelType)]
         #visibility struct #row<A: 'static = ::bad_econ_core::table::Traced> {
             cells: ::bad_econ_core::table::Cells,
-            #[cube(comptime)]
+            #[fixed]
             access: ::std::marker::PhantomData<A>,
         }
 
         const _: () = {
             #[allow(unused_imports)]
-            use cubecl::prelude::{AddExpand, CloneExpand, SubExpand, comptime};
+            use bad_econ_compute::kernel::prelude::*;
 
-            #[cubecl::prelude::cube]
+            #[bad_econ_compute::kernel::prelude::device_fn]
             #[allow(dead_code)]
             impl<A: 'static> #row<A> {
                 pub fn of(cells: ::bad_econ_core::table::Cells) -> #row<A> {
@@ -481,18 +481,18 @@ fn views(
     quote! {
         #row_view
 
-        #[derive(cubecl::prelude::CubeType)]
+        #[derive(bad_econ_compute::kernel::prelude::KernelType)]
         #visibility struct #view<A: 'static = ::bad_econ_core::table::Traced> {
             cells: ::bad_econ_core::table::Cells,
-            #[cube(comptime)]
+            #[fixed]
             access: ::std::marker::PhantomData<A>,
         }
 
         const _: () = {
             #[allow(unused_imports)]
-            use cubecl::prelude::{AddExpand, CloneExpand, SubExpand, comptime};
+            use bad_econ_compute::kernel::prelude::*;
 
-            #[cubecl::prelude::cube]
+            #[bad_econ_compute::kernel::prelude::device_fn]
             #[allow(dead_code)]
             impl<A: 'static> #view<A> {
                 pub fn of(cells: ::bad_econ_core::table::Cells) -> #view<A> {
@@ -509,21 +509,21 @@ fn views(
             }
         };
 
-        #[derive(cubecl::prelude::CubeType, Clone)]
+        #[derive(bad_econ_compute::kernel::prelude::KernelType, Clone)]
         #[expand(derive(Clone))]
         #visibility struct #rows<A: 'static = ::bad_econ_core::table::Traced> {
             cells: ::bad_econ_core::table::Cells,
             count: u32,
             lattice: ::bad_econ_core::table::Lattice,
-            #[cube(comptime)]
+            #[fixed]
             access: ::std::marker::PhantomData<A>,
         }
 
         const _: () = {
             #[allow(unused_imports)]
-            use cubecl::prelude::{AddExpand, CloneExpand, SubExpand, comptime};
+            use bad_econ_compute::kernel::prelude::*;
 
-            #[cubecl::prelude::cube]
+            #[bad_econ_compute::kernel::prelude::device_fn]
             #[allow(dead_code)]
             impl<A: 'static> #rows<A> {
                 pub fn held(

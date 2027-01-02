@@ -1,6 +1,6 @@
 use super::{ColumnId, ColumnSchema, KeyCount, Unlisted, Width};
+use bad_econ_compute::kernel::prelude::*;
 use bad_econ_compute::system::{StandIns, SystemParam, Unit};
-use cubecl::prelude::*;
 use std::{collections::BTreeSet, marker::PhantomData, sync::Arc};
 
 pub trait Key: 'static {
@@ -63,12 +63,12 @@ pub trait Subset<K: Key>: 'static {
     const KEYS: KeySet;
 }
 
-#[cube]
+#[device_fn]
 fn below(#[comptime] mask: u32, key: u32) -> u32 {
     (comptime!(mask).runtime() & ((1u32 << key) - 1u32)).count_ones()
 }
 
-#[cube]
+#[device_fn]
 pub(super) fn holds_key(#[comptime] keys: KeySet, key: u32) -> bool {
     match comptime!(keys) {
         KeySet::Every => true.runtime(),
@@ -77,7 +77,7 @@ pub(super) fn holds_key(#[comptime] keys: KeySet, key: u32) -> bool {
     }
 }
 
-#[cube]
+#[device_fn]
 pub(super) fn key_slot(#[comptime] keys: KeySet, key: u32) -> u32 {
     match comptime!(keys) {
         KeySet::Every => key,
@@ -155,16 +155,16 @@ impl Extents {
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct At<K: 'static> {
     index: u32,
-    #[cube(comptime)]
+    #[fixed]
     key: PhantomData<K>,
 }
 
 super::phantom_copy!(At, AtExpand);
 
-#[cube]
+#[device_fn]
 impl<K: 'static> At<K> {
     pub fn new(index: u32) -> At<K> {
         At::<K> {
@@ -185,5 +185,15 @@ impl<K: 'static> SystemParam for At<K> {
 
     fn fetch(unit: &Unit<'_>) -> AtExpand<K> {
         At::<K>::__expand_new(unit.scope, unit.place().key)
+    }
+}
+
+impl bad_econ_compute::kernel::Symbol for KeySet {
+    fn capture(
+        &self,
+        _: &bad_econ_compute::kernel::Scope,
+        _: bad_econ_compute::kernel::Capture,
+    ) -> Self {
+        *self
     }
 }

@@ -21,7 +21,7 @@ use crate::{system::System, table::TableName};
 use std::marker::PhantomData;
 
 #[doc(hidden)]
-pub trait Port: cubecl::prelude::CubeType {
+pub trait Port: bad_econ_compute::kernel::prelude::KernelType {
     type Binding: crate::system::SystemParam<ExpandType = Self::ExpandType>;
 }
 

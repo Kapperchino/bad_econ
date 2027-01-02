@@ -35,7 +35,7 @@ pub struct Metal {
 }
 
 impl Metal {
-    pub(super) fn compile(module: Module, buffers: usize) -> Result<Self> {
+    pub fn compile(module: Module, buffers: usize) -> Result<Self> {
         let info = Validator::new(ValidationFlags::all(), msl::supported_capabilities())
             .validate(&module)?;
         let usage = info.get_entry_point(0);
@@ -84,7 +84,10 @@ impl Metal {
                 variable.space == AddressSpace::WorkGroup && !usage[*id].is_empty()
             })
             .count();
-        let source = interface(&source, &entry, buffers, shared)?;
+        let source = interface(&source, &entry, buffers, shared)?.replace(
+            "metal::select(rhs, 1u, rhs == 0u)",
+            "metal::select(rhs, decltype(rhs)(1), rhs == 0u)",
+        );
         Ok(Self {
             entry,
             source,
@@ -103,7 +106,11 @@ fn interface(source: &str, entry: &str, buffers: usize, shared: usize) -> Result
     let mut locals = Vec::new();
     let mut scalars = None;
     let mut sizes = None;
-    for parameter in arguments.split(',').map(str::trim) {
+    for parameter in arguments
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         match parameter {
             value if value.starts_with("threadgroup ") => {
                 let (ty, name) = value
@@ -131,7 +138,14 @@ fn interface(source: &str, entry: &str, buffers: usize, shared: usize) -> Result
     (locals.len() == shared)
         .then_some(())
         .context("unexpected Metal workgroup layout")?;
-    let sizes = sizes.context("missing Metal buffer sizes")?;
+    let sizes = match sizes {
+        Some(name) => {
+            locals.push(format!("    constant auto& {name} = arguments.sizes;"));
+            "_mslBufferSizes sizes;".to_owned()
+        }
+        None if buffers > 0 => format!("uint sizes[{buffers}];"),
+        None => String::new(),
+    };
     let fields = match scalars {
         Some((ty, name)) => {
             locals.push(format!("    constant auto& {name} = arguments.words;"));
@@ -139,7 +153,6 @@ fn interface(source: &str, entry: &str, buffers: usize, shared: usize) -> Result
         }
         None => String::new(),
     };
-    locals.push(format!("    constant auto& {sizes} = arguments.sizes;"));
     parameters.push(format!(
         "constant EngineArguments& arguments{scalar_binding}"
     ));
@@ -148,7 +161,7 @@ fn interface(source: &str, entry: &str, buffers: usize, shared: usize) -> Result
     Ok(format!(
         "{header}
 using namespace metal;
-struct EngineArguments {{ _mslBufferSizes sizes; {fields} }};
+struct EngineArguments {{ {sizes} {fields} }};
 {attributes}[[kernel]] void {entry}({parameters}) {{
 {locals}{body}"
     ))

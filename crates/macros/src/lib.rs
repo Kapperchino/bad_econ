@@ -123,12 +123,12 @@ pub fn shader_record(item: TokenStream) -> TokenStream {
     expanded(shader::record(item.into()))
 }
 
-#[proc_macro_derive(ShaderInput, attributes(cube))]
+#[proc_macro_derive(ShaderInput, attributes(fixed))]
 pub fn shader_input(item: TokenStream) -> TokenStream {
     expanded(shader::input(item.into()))
 }
 
-#[proc_macro_derive(FrameArg, attributes(cube))]
+#[proc_macro_derive(FrameArg, attributes(fixed))]
 pub fn frame_arg(item: TokenStream) -> TokenStream {
     expanded(frame::expand(item.into()))
 }
@@ -136,4 +136,26 @@ pub fn frame_arg(item: TokenStream) -> TokenStream {
 #[proc_macro]
 pub fn projection(input: TokenStream) -> TokenStream {
     expanded(projection::expand(input.into()))
+}
+
+mod kernel;
+
+#[proc_macro_derive(KernelType, attributes(fixed, expand))]
+pub fn kernel_type(item: TokenStream) -> TokenStream {
+    expanded(kernel::structure(item.into()))
+}
+
+#[proc_macro_derive(KernelArgs, attributes(fixed))]
+pub fn kernel_args(item: TokenStream) -> TokenStream {
+    expanded(kernel::arguments(item.into()))
+}
+
+#[proc_macro_derive(MutableValue)]
+pub fn mutable_value(item: TokenStream) -> TokenStream {
+    expanded(kernel::mutable(item.into()))
+}
+
+#[proc_macro_attribute]
+pub fn device_fn(_: TokenStream, item: TokenStream) -> TokenStream {
+    expanded(kernel::function(item.into()))
 }

@@ -41,12 +41,12 @@ impl<K: Key> SystemParam for Ranks<K> {
 }
 
 #[calculation]
-pub trait Exchangeable: CubeType + Sized {
+pub trait Exchangeable: KernelType + Sized {
     fn exchange(value: &Self, group: &Group, lane: u32) -> Self;
 }
 
 #[calculation]
-pub trait RankedItem: Exchangeable + Copy + CubeType<ExpandType: Assign + Copy> {
+pub trait RankedItem: Exchangeable + Copy + KernelType<ExpandType: Assign + Copy> {
     type Measure: Exchangeable;
 
     fn empty() -> Self;
@@ -59,9 +59,9 @@ pub trait RankedItem: Exchangeable + Copy + CubeType<ExpandType: Assign + Copy> 
 }
 
 #[calculation]
-pub trait Portions: CubeType {
+pub trait Portions: KernelType {
     type Item: RankedItem;
-    fn count() -> u32;
+    const COUNT: u32;
     fn part(&self, index: u32) -> Self::Item;
 }
 
@@ -100,7 +100,7 @@ impl<K: Key> Ranks<K> {
 
     fn flags<P: Portions>(&self, parts: &P) -> u32 {
         let mut flags = 0u32;
-        for index in const { 0u32..const { P::count() } } {
+        for index in const { 0u32..const { P::COUNT } } {
             let entry = parts.part(index);
             flags |= (entry.present() as u32) << index;
         }
@@ -108,14 +108,14 @@ impl<K: Key> Ranks<K> {
     }
 
     fn piece<P: Portions>(&self, parts: &P, index: u32) -> P::Item {
-        let width = const { P::count() };
+        let width = const { P::COUNT };
         let value = parts.part(index % width);
         P::Item::exchange(&value, &self.group, index / width)
     }
 
     pub fn compact<P: Portions>(&self, parts: &P) -> RankedRecord<P::Item> {
         let mut sorted = Sorted::<P::Item>::empty(const { Ranks::<K>::COUNT });
-        let width = const { P::count() };
+        let width = const { P::COUNT };
         if const { width <= u32::BITS } {
             let span = const { u32::BITS / width.max(1) };
             let offset = (self.position() % span) * width;

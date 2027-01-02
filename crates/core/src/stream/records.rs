@@ -1,17 +1,17 @@
 use super::{Record, StreamInput, Words};
 use crate::system::{StandIns, SystemParam, Unit};
-use cubecl::prelude::*;
+use bad_econ_compute::kernel::prelude::*;
 use std::marker::PhantomData;
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Records<R: 'static> {
     words: Words,
     capacity: u32,
-    #[cube(comptime)]
+    #[fixed]
     record: PhantomData<R>,
 }
 
-#[cube]
+#[device_fn]
 impl<R: Record> Records<R> {
     pub fn over(stream: &StreamInput) -> Records<R> {
         Records::<R> {

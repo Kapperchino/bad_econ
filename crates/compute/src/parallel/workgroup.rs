@@ -6,33 +6,33 @@ use crate::{
         words::{Ticks, plus},
     },
 };
+use bad_econ_compute::kernel::prelude::*;
 use bad_econ_words::codes::word_codes;
-use cubecl::prelude::*;
 
-#[cube]
-pub trait TreeStorage: CubeType {
+#[device_fn]
+pub trait TreeStorage: KernelType {
     fn merge(&mut self, destination: usize, source: usize);
 }
 
 pub struct WorkgroupTree;
 
-#[cube]
+#[device_fn]
 impl WorkgroupTree {
-    pub fn planes<T: CubePrimitive>() -> Shared<[T]> {
+    pub fn planes<T: ShaderPrimitive>() -> Shared<[T]> {
         let hardware = comptime::hardware_properties().comptime();
         Shared::<[T]>::new_slice(comptime!(
             MAX_WORKGROUP_SIZE.div_ceil(hardware.plane_size_min.max(1)) as usize
         ))
     }
 
-    pub fn lanes<T: CubePrimitive>(value: T, members: &Members) -> Shared<[T]> {
+    pub fn lanes<T: ShaderPrimitive>(value: T, members: &Members) -> Shared<[T]> {
         let mut lanes = Shared::<[T]>::new_slice(MAX_WORKGROUP_SIZE as usize);
         lanes[members.unit as usize] = value;
         lanes
     }
 
     pub fn reduce<S: TreeStorage>(storage: &mut S, members: &Members) {
-        sync_cube();
+        sync_group();
         let lane = members.unit as usize;
         #[unroll]
         for level in 0..comptime!(MAX_WORKGROUP_SIZE.ilog2()) {
@@ -41,20 +41,20 @@ impl WorkgroupTree {
                 storage.merge(lane, lane + stride as usize);
             }
             if stride > 0 {
-                sync_cube();
+                sync_group();
             }
         }
     }
 
     pub fn inclusive_scan<S: TreeStorage>(storage: &mut S, members: &Members) {
-        sync_cube();
+        sync_group();
         let mut stride = 1u32;
         while stride < members.width {
             let end = (members.unit + 1) * stride * 2 - 1;
             if end < members.width {
                 storage.merge(end as usize, (end - stride) as usize);
             }
-            sync_cube();
+            sync_group();
             stride *= 2;
         }
         stride = members.width / 4;
@@ -63,7 +63,7 @@ impl WorkgroupTree {
             if end + stride < members.width {
                 storage.merge((end + stride) as usize, end as usize);
             }
-            sync_cube();
+            sync_group();
             stride /= 2;
         }
     }
@@ -78,7 +78,7 @@ word_codes! {
     }
 }
 
-#[cube]
+#[device_fn]
 pub(crate) fn combine<T: Numeric>(a: T, b: T, #[comptime] operation: Reduction) -> T {
     match operation {
         Reduction::Sum => a + b,
@@ -87,14 +87,14 @@ pub(crate) fn combine<T: Numeric>(a: T, b: T, #[comptime] operation: Reduction) 
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 struct WorkgroupValues<T: Numeric> {
     lanes: Shared<[T]>,
-    #[cube(comptime)]
+    #[fixed]
     operation: Reduction,
 }
 
-#[cube]
+#[device_fn]
 impl<T: Numeric> WorkgroupValues<T> {
     fn new(value: T, #[comptime] operation: Reduction, members: &Members) -> Self {
         WorkgroupValues::<T> {
@@ -104,7 +104,7 @@ impl<T: Numeric> WorkgroupValues<T> {
     }
 }
 
-#[cube]
+#[device_fn]
 impl<T: Numeric> TreeStorage for WorkgroupValues<T> {
     fn merge(&mut self, destination: usize, source: usize) {
         self.lanes[destination] = combine::<T>(
@@ -115,22 +115,22 @@ impl<T: Numeric> TreeStorage for WorkgroupValues<T> {
     }
 }
 
-#[cube]
+#[device_fn]
 pub fn reduce<T: Numeric>(value: T, #[comptime] operation: Reduction, members: &Members) -> T {
     let mut values = WorkgroupValues::new(value, operation, members);
     WorkgroupTree::reduce::<WorkgroupValues<T>>(&mut values, members);
     let result = values.lanes[0];
-    sync_cube();
+    sync_group();
     result
 }
 
-#[derive(CubeType)]
-pub struct PrefixSum<T: CubePrimitive = u32> {
+#[derive(KernelType)]
+pub struct PrefixSum<T: ShaderPrimitive = u32> {
     pub inclusive: T,
     pub total: T,
 }
 
-#[cube]
+#[device_fn]
 pub fn prefix_sum<T: Numeric>(value: T, members: &Members) -> PrefixSum<T> {
     let mut values = WorkgroupValues::new(value, comptime!(Reduction::Sum), members);
     WorkgroupTree::inclusive_scan::<WorkgroupValues<T>>(&mut values, members);
@@ -138,17 +138,17 @@ pub fn prefix_sum<T: Numeric>(value: T, members: &Members) -> PrefixSum<T> {
         inclusive: values.lanes[members.unit as usize],
         total: values.lanes[members.width as usize - 1],
     };
-    sync_cube();
+    sync_group();
     result
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct TickTree {
     pub values: Shared<[Ticks]>,
     pub faults: KernelFaults,
 }
 
-#[cube]
+#[device_fn]
 impl TreeStorage for TickTree {
     fn merge(&mut self, destination: usize, source: usize) {
         let sum = plus(self.values[destination], self.values[source]);
@@ -157,7 +157,7 @@ impl TreeStorage for TickTree {
     }
 }
 
-#[cube]
+#[device_fn]
 impl TickTree {
     pub fn new(value: Ticks, members: &Members) -> Self {
         TickTree {

@@ -2315,7 +2315,7 @@ impl Sheet for Crowd {}
 #[system(over = Firm, lanes = Workgroup)]
 #[access(writes(stock, price), reads(Household::cash))]
 fn pool_savings(mut firm: FirmRow, households: Households, group: Group, mut crowd: Fill<Crowd>) {
-    let mut saved = u64::new(0);
+    let mut saved = 0u64;
     let mut held = zero();
     for row in group.split(firm.id().row(), households.count()) {
         let cash = households.at(Ref::<Household>::new(row)).cash();
@@ -2339,7 +2339,7 @@ pub struct Purse {
 
 #[system(over = Purse, lanes = Workgroup)]
 fn collect_savings(mut purse: PurseRow, households: Households, group: Group) {
-    let mut saved = u64::new(0);
+    let mut saved = 0u64;
     for row in group.split(0u32, households.count()) {
         saved += native(households.at(Ref::<Household>::new(row)).cash());
     }
@@ -2563,7 +2563,10 @@ impl SystemParam for Shelves {
 
     fn fetch(unit: &Unit<'_>) -> ShelvesExpand {
         ShelvesExpand {
-            words: unit.arguments.read::<Words>(Firm::NAME).clone_unchecked(),
+            words: unit
+                .arguments
+                .read::<Words>(Firm::NAME)
+                .capture(unit.scope, Capture::Alias),
         }
     }
 }

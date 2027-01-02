@@ -12,6 +12,7 @@ use crate::fault::{
     Faults, column_mark,
 };
 use crate::filter::Observers;
+use bad_econ_compute::kernel::prelude::*;
 use bad_econ_compute::{
     parallel::search::{SortedProbe, SortedProbeExpand, partition_point},
     storage::{
@@ -23,7 +24,6 @@ use bad_econ_compute::{
         Unit, address, glimpse,
     },
 };
-use cubecl::prelude::*;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -39,24 +39,24 @@ pub enum Marking {
     OnWrite,
 }
 
-#[derive(CubeType, CubeLaunch, Clone)]
+#[derive(KernelType, KernelArgs, Clone)]
 #[expand(derive(Clone))]
 pub struct TableInput {
     pub base: u32,
     pub mark_base: u32,
-    #[cube(comptime)]
+    #[fixed]
     pub marks: TableLayout,
-    #[cube(comptime)]
+    #[fixed]
     pub marking: Marking,
     pub stride: u32,
     pub rows: u32,
     pub width: u32,
     pub origin: u32,
-    #[cube(comptime)]
+    #[fixed]
     pub storage: Storage,
-    #[cube(comptime)]
+    #[fixed]
     pub layout: TableLayout,
-    #[cube(comptime)]
+    #[fixed]
     pub parts: Arc<[PartSchema]>,
 }
 
@@ -85,16 +85,16 @@ impl TableInput {
     }
 }
 
-#[derive(CubeType, CubeLaunch, Clone)]
+#[derive(KernelType, KernelArgs, Clone)]
 #[expand(derive(Clone))]
 pub struct PastInput {
     pub words: Words,
     pub stride: u32,
-    #[cube(comptime)]
+    #[fixed]
     pub layout: TableLayout,
 }
 
-#[cube]
+#[device_fn]
 fn echo_row(live: &Words, table: &TableInput, next: &PastInput, row: u32) {
     let mut words = next.words.clone();
     #[unroll]
@@ -311,7 +311,7 @@ impl Holding {
     }
 }
 
-#[derive(CubeType, Clone)]
+#[derive(KernelType, Clone)]
 #[expand(derive(Clone))]
 struct Ground {
     words: Words,
@@ -319,16 +319,16 @@ struct Ground {
     past: PastInput,
     claims: ComptimeOption<Claims>,
     mark_base: u32,
-    #[cube(comptime)]
+    #[fixed]
     marks: TableLayout,
-    #[cube(comptime)]
+    #[fixed]
     marking: Marking,
     base: u32,
     stride: u32,
     rows: u32,
-    #[cube(comptime)]
+    #[fixed]
     storage: Storage,
-    #[cube(comptime)]
+    #[fixed]
     layout: TableLayout,
 }
 
@@ -353,33 +353,33 @@ impl GroundExpand {
     }
 }
 
-#[derive(CubeType, Clone)]
+#[derive(KernelType, Clone)]
 #[expand(derive(Clone))]
 pub struct PartCells {
     ground: Ground,
     seating: SeatingInput,
 }
 
-#[derive(CubeType, Clone)]
+#[derive(KernelType, Clone)]
 #[expand(derive(Clone))]
 pub struct Cells {
-    #[cube(comptime)]
+    #[fixed]
     edit: Option<RowEdit>,
     admitted: bool,
     ground: Ground,
     faults: Faults,
-    parts: Sequence<PartCells>,
+    parts: FixedSequence<PartCells>,
     origin: u32,
     row: u32,
-    #[cube(comptime)]
+    #[fixed]
     parted: Arc<[TableLayout]>,
-    #[cube(comptime)]
+    #[fixed]
     holding: Holding,
-    #[cube(comptime)]
+    #[fixed]
     reach: Reach,
 }
 
-#[cube]
+#[device_fn]
 fn loaded<C: Column>(words: &Words, at: u32, #[comptime] width: Width) -> C {
     match comptime!(width) {
         Width::Narrow => C::load_narrow(words, at),
@@ -387,7 +387,7 @@ fn loaded<C: Column>(words: &Words, at: u32, #[comptime] width: Width) -> C {
     }
 }
 
-#[cube]
+#[device_fn]
 fn stored<C: Column>(
     words: &mut Words,
     faults: &mut Faults,
@@ -405,7 +405,7 @@ fn stored<C: Column>(
     }
 }
 
-#[cube]
+#[device_fn]
 fn claim(claims: &ComptimeOption<Claims>, strip: u32, row: u32, faults: &mut Faults) -> bool {
     #[comptime]
     match claims {
@@ -420,7 +420,7 @@ fn claim(claims: &ComptimeOption<Claims>, strip: u32, row: u32, faults: &mut Fau
     }
 }
 
-#[cube]
+#[device_fn]
 impl Cells {
     pub fn row(&self) -> u32 {
         self.row
@@ -451,7 +451,7 @@ impl Cells {
             admitted: false,
             ground: part.ground.clone(),
             faults: self.faults.clone(),
-            parts: Sequence::<PartCells>::new(),
+            parts: FixedSequence::<PartCells>::new(),
             origin: 0u32,
             row: seat,
             parted: comptime!(Arc::<[TableLayout]>::default()),
@@ -897,7 +897,7 @@ impl Cells {
         let ground = &cells.ground;
         let span = comptime!(ground.layout.span(column));
         let slot = key_slot(comptime!(span.kept), key);
-        let mut spots = Sequence::<Spot>::new();
+        let mut spots = FixedSequence::<Spot>::new();
         spots.push(Spot {
             words: ground.words.clone(),
             claims: ground.claims.clone(),
@@ -966,7 +966,7 @@ impl Cells {
     }
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[derive(KernelType, Clone, Copy)]
 #[expand(derive(Clone, Copy))]
 struct Lie {
     first: u32,
@@ -974,7 +974,7 @@ struct Lie {
     count: u32,
 }
 
-#[cube]
+#[device_fn]
 impl Ground {
     fn lie(&self, strip: u32, #[comptime] holding: Holding) -> Lie {
         let strips = comptime!(holding.live_strips(&self.layout, &self.past.layout));
@@ -996,14 +996,14 @@ impl Ground {
     }
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Strand {
     cells: Cells,
     home: u32,
     lie: Lie,
 }
 
-#[cube]
+#[device_fn]
 impl Strand {
     pub fn count(&self) -> u32 {
         self.lie.count
@@ -1121,7 +1121,7 @@ impl Chosen {
     }
 }
 
-#[derive(CubeType, Clone)]
+#[derive(KernelType, Clone)]
 #[expand(derive(Clone))]
 struct Spot {
     words: Words,
@@ -1136,7 +1136,7 @@ struct Spot {
     mark: u32,
 }
 
-#[cube]
+#[device_fn]
 impl Spot {
     fn or(&self, chosen: bool, other: &Spot) -> Spot {
         Spot {
@@ -1197,20 +1197,20 @@ impl Spot {
     }
 }
 
-#[derive(CubeType, Clone)]
+#[derive(KernelType, Clone)]
 #[expand(derive(Clone))]
 pub struct Pick {
     faults: Faults,
-    spots: Sequence<Spot>,
+    spots: FixedSequence<Spot>,
     spot: u32,
-    #[cube(comptime)]
+    #[fixed]
     chosen: Vec<Chosen>,
 }
 
-#[cube]
+#[device_fn]
 impl Pick {
     pub fn or(&self, chosen: bool, other: &Pick) -> Pick {
-        let mut spots = Sequence::<Spot>::new();
+        let mut spots = FixedSequence::<Spot>::new();
         #[unroll]
         for at in 0..comptime!(Chosen::owners(&self.chosen).len()) {
             let own = self.spots.index(at);
@@ -1239,7 +1239,7 @@ impl Pick {
         }
     }
 
-    pub fn get<C: Column + CubePrimitive>(&self) -> C {
+    pub fn get<C: Column + ShaderPrimitive>(&self) -> C {
         comptime!(self.chosen.iter().for_each(Chosen::reads));
         let mut value = self.spots.index(0usize).get::<C>(comptime!(Picked::of(
             &Chosen::lying_at(&self.chosen, 0),
@@ -1257,7 +1257,7 @@ impl Pick {
         value
     }
 
-    pub fn set<C: Column + CubePrimitive>(&mut self, value: C) {
+    pub fn set<C: Column + ShaderPrimitive>(&mut self, value: C) {
         comptime!(self.chosen.iter().for_each(Chosen::writes));
         #[unroll]
         for at in 0..comptime!(Chosen::owners(&self.chosen).len()) {
@@ -1321,7 +1321,7 @@ impl StripMove {
     }
 }
 
-#[cube]
+#[device_fn]
 fn moved_index(#[comptime] moves: Vec<StripMove>, index: u32) -> u32 {
     let mut moved = index;
     #[unroll]
@@ -1336,15 +1336,15 @@ fn moved_index(#[comptime] moves: Vec<StripMove>, index: u32) -> u32 {
     moved
 }
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 struct EarlierRow {
     cells: Cells,
     identity: Ticks,
-    #[cube(comptime)]
+    #[fixed]
     column: ColumnId,
 }
 
-#[cube]
+#[device_fn]
 impl SortedProbe for EarlierRow {
     fn precedes(&self, index: u32) -> bool {
         lt(
@@ -1354,18 +1354,6 @@ impl SortedProbe for EarlierRow {
             self.identity,
         )
     }
-}
-
-impl Cells {
-    pub fn edited<T: TableName>(&self, row: u32) -> Self {
-        self.claim_row(row)
-    }
-
-    fn note_reference(&self, _column: ColumnId, _to: u32) {}
-
-    fn note_access(&self, _access: Access, _column: ColumnId) {}
-
-    fn note_edit(&self, _column: ColumnId, _key: u32) {}
 }
 
 impl CellsExpand {
@@ -1414,7 +1402,7 @@ impl CellsExpand {
             part.layout.clone()
         });
         let parts = table.parts.iter().fold(
-            Sequence::<PartCells>::__expand_new(unit.scope),
+            FixedSequence::<PartCells>::__expand_new(unit.scope),
             |mut parts, part| {
                 let part = PartCellsExpand {
                     ground: ground(part.name),
@@ -1470,9 +1458,9 @@ mod tests {
         world::{TableStore, World},
     };
     use anyhow::Result;
+    use bad_econ_compute::kernel::prelude::*;
     use bad_econ_compute::{Device, storage::codes::Code, testing::device};
     use bad_econ_words::word_codes;
-    use cubecl::prelude::*;
 
     const PARCELS: usize = 5;
     const SPARE_WORDS: usize = 16;
@@ -1623,5 +1611,15 @@ mod tests {
             assert_eq!(passed.place(row), held.place(row));
         });
         Ok(())
+    }
+}
+
+impl bad_econ_compute::kernel::Symbol for Holding {
+    fn capture(
+        &self,
+        _: &bad_econ_compute::kernel::Scope,
+        _: bad_econ_compute::kernel::Capture,
+    ) -> Self {
+        *self
     }
 }

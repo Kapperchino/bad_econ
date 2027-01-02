@@ -4,9 +4,9 @@ use crate::{
     system::{StandIns, SystemParam, Unit},
     table::Column,
 };
-use cubecl::prelude::*;
+use bad_econ_compute::kernel::prelude::*;
 
-#[derive(CubeType)]
+#[derive(KernelType)]
 pub struct Granted<R: Record> {
     pub request: R,
     pub granted: Ticks,
@@ -25,7 +25,7 @@ impl<R: Record> Granted<R> {
     };
 }
 
-#[cube]
+#[device_fn]
 impl<R: Record> RecordLoad for Granted<R> {
     fn load(words: &Words, capacity: u32, row: u32) -> Granted<R> {
         Granted::<R> {

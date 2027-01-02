@@ -1,37 +1,37 @@
 use super::layout::NO_ACTOR;
+use bad_econ_compute::kernel::prelude::*;
 use bad_econ_words::codes::WordCode;
-use cubecl::prelude::*;
 use std::marker::PhantomData;
 
-#[cube]
+#[device_fn]
 pub fn code_word<E: WordCode>(#[comptime] code: E) -> u32 {
     comptime!(code.word())
 }
 
-#[cube]
+#[device_fn]
 pub fn no_actor() -> u32 {
     u32::new(comptime!(i64::from(NO_ACTOR)))
 }
 
-#[cube]
+#[device_fn]
 pub fn max_word() -> u32 {
     u32::new(comptime!(i64::from(u32::MAX)))
 }
 
-#[cube]
+#[device_fn]
 pub fn assigned_row(assignment: u32) -> u32 {
     max(assignment, 1) - 1
 }
 
-#[derive(CubeType, Clone, Copy)]
+#[derive(KernelType, Clone, Copy)]
 #[expand(derive(Clone, Copy))]
 pub struct Code<E: WordCode> {
     bits: u32,
-    #[cube(comptime)]
+    #[fixed]
     code: PhantomData<E>,
 }
 
-#[cube]
+#[device_fn]
 impl<E: WordCode> Code<E> {
     pub fn load(bits: u32) -> Code<E> {
         Code::<E> {

@@ -15,10 +15,7 @@ use bad_econ_compute::{
     storage::tiles::Words,
     system::{AsBufferArg, BoundArgument, Config, Members, Survey, SurveyKind, Tiling, dispatch},
 };
-use cubecl::{
-    frontend::branch::{for_expand, if_expand},
-    unexpanded,
-};
+
 use std::marker::PhantomData;
 
 const LEAST_BUCKETS: usize = 64;
@@ -455,7 +452,7 @@ fn each(
     body: impl FnMut(&Scope, NativeExpand<i32>),
 ) {
     let end = past_last::expand(scope, last);
-    for_expand(scope, RangeExpand::new(first, end), false, body);
+    for_expand(scope, RangeExpand::new(first, end), body);
 }
 
 impl<C: ColumnMarker> Iterable for AroundExpand<C>
@@ -473,9 +470,9 @@ where
                     let tile = TileExpand { x, y, z };
                     let lot = self.__expand_lot_method(scope, tile);
                     let places = RangeExpand::new(lot.start, lot.end);
-                    for_expand(scope, places, false, |scope, at| {
+                    for_expand(scope, places, |scope, at| {
                         let candidate = self.__expand_candidate_method(scope, tile, at);
-                        if_expand(scope, candidate.present, false, |scope| {
+                        if_expand(scope, candidate.present, |scope| {
                             body(scope, candidate.neighbour);
                         });
                     });

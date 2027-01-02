@@ -5,12 +5,12 @@ use crate::{
     world::{Revisions, World},
 };
 use anyhow::{Context, Result};
+use bad_econ_compute::runtime;
 use bad_econ_compute::{
     parallel::{ScanHierarchy, scan},
     storage::{layout::LOW_WORD, tiles::Words},
     system::{AsBufferArg, Config, Members, Tiling, dispatch},
 };
-use cubecl::storage::ManagedResource;
 use std::sync::Arc;
 
 #[derive(Clone)]
@@ -21,22 +21,15 @@ pub struct Frame {
 }
 
 impl Frame {
-    pub fn wgpu(&self) -> Result<ManagedResource<cubecl::wgpu::WgpuResource>> {
-        use cubecl::wgpu::{AutoCompiler, WgpuServer};
+    pub fn wgpu(&self) -> Result<runtime::View<'_, runtime::PortableBuffer>> {
         self.buffer.client.flush()?;
-        Ok(self
-            .buffer
-            .client
-            .get_resource::<WgpuServer<AutoCompiler>>(self.buffer.handle.clone())?)
+        self.buffer.handle.wgpu()
     }
 
     #[cfg(target_os = "macos")]
-    pub fn metal(&self) -> Result<ManagedResource<cubecl::metal::memory::MetalResource>> {
+    pub fn metal(&self) -> Result<runtime::View<'_, runtime::MetalBuffer>> {
         self.buffer.client.flush()?;
-        Ok(self
-            .buffer
-            .client
-            .get_resource::<cubecl::metal::compute::MetalServer>(self.buffer.handle.clone())?)
+        self.buffer.handle.metal()
     }
 }
 
@@ -211,7 +204,7 @@ impl Packed {
             }
             Selection::Changes(old) => {
                 if let Some(snapshot) = old
-                    && snapshot.words.handle.service == table.buffer.handle.service
+                    && snapshot.words.client.same_device(&table.buffer.client)
                 {
                     previous = snapshot.words.clone();
                     previous_rows = snapshot.rows;
