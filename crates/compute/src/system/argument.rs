@@ -328,9 +328,10 @@ impl BoundArgument {
     }
 
     pub(super) fn compiled(self) -> CompiledArgument {
-        let mut launcher = KernelLauncher::default();
-
-        self.register(&mut launcher)
+        let mut launcher = KernelLauncher::acquire();
+        let compiled = self.register(&mut launcher);
+        launcher.recycle();
+        compiled
     }
 
     pub fn stand_in(self) -> StandIn {

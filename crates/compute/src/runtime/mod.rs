@@ -3,7 +3,7 @@ use probes::Recording;
 #[cfg(target_os = "macos")]
 mod metal;
 mod portable;
-use crate::system::StageKey;
+use crate::{kernel::KernelLayout, system::StageKey};
 use anyhow::Result;
 use bad_econ_shader::Metal;
 use bad_econ_timing::{Clock, Detail, DeviceSpan, Log, Moment, Plan, QueueOperation, Ran, Tag};
@@ -211,8 +211,14 @@ struct State {
 }
 #[derive(Hash, Eq, PartialEq)]
 enum Key {
-    General(StageKey, u32, Recording),
-    Metal([u8; 32], Recording),
+    General(StageKey, KernelLayout, u32, Recording),
+    Metal {
+        id: [u8; 32],
+        width: u32,
+        buffers: usize,
+        words: usize,
+        recording: Recording,
+    },
 }
 #[derive(Clone)]
 pub struct Client(Arc<State>);
@@ -374,25 +380,28 @@ impl Client {
         grid: Grid,
         width: u32,
         key: StageKey,
+        layout: KernelLayout,
         buffers: &[Handle],
-        mut args: Vec<u32>,
-        source: impl FnOnce(&StageKey) -> Result<String, String>,
+        args: &mut [u32],
     ) {
-        let pipeline = self.pipeline(Key::General(key, width, Recording::current()), |key| {
-            let Key::General(stage, _, _) = key else {
+        let key = Key::General(key, layout, width, Recording::current());
+        let pipeline = self.pipeline(key, |key| {
+            let Key::General(stage, ..) = key else {
                 unreachable!()
             };
-            let expanded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| source(stage)))
-                .map_err(|failure| {
-                    anyhow::Error::msg(
-                        failure
-                            .downcast_ref::<String>()
-                            .map(String::as_str)
-                            .or_else(|| failure.downcast_ref::<&str>().copied())
-                            .unwrap_or("kernel expansion failed")
-                            .to_owned(),
-                    )
-                })?;
+            let expanded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                layout.source(stage, width, *self.properties())
+            }))
+            .map_err(|failure| {
+                anyhow::Error::msg(
+                    failure
+                        .downcast_ref::<String>()
+                        .map(String::as_str)
+                        .or_else(|| failure.downcast_ref::<&str>().copied())
+                        .unwrap_or("kernel expansion failed")
+                        .to_owned(),
+                )
+            })?;
             let text = expanded.map_err(anyhow::Error::msg)?;
             let mut module = naga::front::wgsl::parse_str(&text)
                 .map_err(|error| anyhow::Error::msg(error.emit_to_string(&text)))?;
@@ -401,10 +410,10 @@ impl Client {
             }
             naga::compact::compact(&mut module, naga::compact::KeepUnused::Yes);
             match &self.0.api {
-                Api::Portable(api) => Ok(Pipeline::Portable(api.compile(module, buffers.len()))),
+                Api::Portable(api) => Ok(Pipeline::Portable(api.compile(module, layout.buffers))),
                 #[cfg(target_os = "macos")]
                 Api::Metal(api) => api
-                    .general(module, buffers.len())
+                    .general(module, layout)
                     .map(Pipeline::Metal)
                     .map_err(|e| e.context(stage.label())),
             }
@@ -414,7 +423,7 @@ impl Client {
                 args[i * 2] = (b.range().start / 4) as u32;
             }
         }
-        self.run(&pipeline, grid, width, buffers, &args);
+        self.run(&pipeline, grid, width, buffers, args);
     }
     pub(crate) fn launch_metal(
         &self,
@@ -425,12 +434,17 @@ impl Client {
         buffers: &[Handle],
         args: &[u32],
     ) {
-        let pipeline = self.pipeline(Key::Metal(id, Recording::current()), |_| {
-            match &self.0.api {
-                #[cfg(target_os = "macos")]
-                Api::Metal(api) => Ok(Pipeline::Metal(api.compile(shader)?)),
-                _ => unreachable!("Metal shader requires Metal device"),
-            }
+        let key = Key::Metal {
+            id,
+            width,
+            buffers: buffers.len(),
+            words: args.len(),
+            recording: Recording::current(),
+        };
+        let pipeline = self.pipeline(key, |_| match &self.0.api {
+            #[cfg(target_os = "macos")]
+            Api::Metal(api) => Ok(Pipeline::Metal(api.compile(shader, args.len())?)),
+            _ => unreachable!("Metal shader requires Metal device"),
         });
         self.run(&pipeline, grid, width, buffers, args);
     }

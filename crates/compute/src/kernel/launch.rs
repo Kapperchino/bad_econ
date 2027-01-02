@@ -1,6 +1,6 @@
 use super::{Element, KernelType, NativeExpand, Scope, Slice};
 use crate::runtime::{Client, Grid, Handle, Properties};
-use std::{fmt::Debug, hash::Hash};
+use std::{cell::Cell, fmt::Debug, hash::Hash};
 
 pub trait LaunchArg: KernelType<ExpandType: 'static> + 'static {
     type RuntimeArg: Send + Sync + 'static;
@@ -24,12 +24,50 @@ impl BufferArg {
     }
 }
 
+thread_local! {
+    static LAUNCHER: Cell<KernelLauncher> = Cell::default();
+}
+
 #[derive(Default)]
 pub struct KernelLauncher {
-    buffers: Vec<BufferArg>,
+    buffers: Vec<Handle>,
+    args: Vec<u32>,
     words: Vec<u32>,
     decimals: Vec<f32>,
 }
+
+#[derive(Clone, Copy, Hash, Eq, PartialEq)]
+pub(crate) struct KernelLayout {
+    pub buffers: usize,
+    words: usize,
+    decimals: usize,
+}
+
+impl KernelLayout {
+    pub fn len(self) -> usize {
+        self.buffers * 2 + self.words + self.decimals
+    }
+
+    pub fn source(
+        self,
+        stage: &crate::system::StageKey,
+        width: u32,
+        properties: Properties,
+    ) -> Result<String, String> {
+        let mut builder = KernelBuilder::new(properties);
+        stage.expand(&mut builder, width);
+        assert_eq!(builder.buffers, self.buffers);
+        match builder.scope.refusal.take() {
+            Some(reason) => Err(reason),
+            None => Ok(builder
+                .scope
+                .finish(width, self.buffers, self.words)
+                .replace("ARGCOUNT", &self.len().max(1).to_string())
+                .replace("PARAMS", &(self.buffers * 2).to_string())),
+        }
+    }
+}
+
 pub trait ScalarArg: Sized {
     fn register(self, launcher: &mut KernelLauncher);
 }
@@ -44,47 +82,41 @@ impl ScalarArg for f32 {
     }
 }
 impl KernelLauncher {
+    pub(crate) fn acquire() -> Self {
+        LAUNCHER.take()
+    }
+
+    pub(crate) fn recycle(mut self) {
+        self.buffers.clear();
+        self.args.clear();
+        self.words.clear();
+        self.decimals.clear();
+        LAUNCHER.set(self);
+    }
+
     pub fn register_scalar<T: ScalarArg>(&mut self, value: T) {
         value.register(self)
     }
     pub fn register_buffer(&mut self, value: BufferArg) {
-        self.buffers.push(value)
+        self.buffers.push(value.handle);
+        self.args.extend([0, value.words as u32]);
     }
     pub(crate) fn launch(
-        self,
+        mut self,
         client: &Client,
         grid: Grid,
         width: u32,
         key: crate::system::StageKey,
     ) {
-        let count = self.buffers.len();
-        let words = self.words.len();
-        let mut args: Vec<_> = self
-            .buffers
-            .iter()
-            .flat_map(|b| [0, b.words as u32])
-            .collect();
-        args.extend(self.words);
-        args.extend(self.decimals.into_iter().map(f32::to_bits));
-        let arg_count = args.len().max(1);
-        let buffers = self
-            .buffers
-            .into_iter()
-            .map(|b| b.handle)
-            .collect::<Vec<_>>();
-        client.dispatch(grid, width, key, &buffers, args, |stage| {
-            let mut builder = KernelBuilder::new(*client.properties());
-            stage.expand(&mut builder, width);
-            assert_eq!(builder.buffers, count);
-            match builder.scope.refusal.take() {
-                Some(reason) => Err(reason),
-                None => Ok(builder
-                    .scope
-                    .finish(width, count, words)
-                    .replace("ARGCOUNT", &arg_count.to_string())
-                    .replace("PARAMS", &(count * 2).to_string())),
-            }
-        });
+        let layout = KernelLayout {
+            buffers: self.buffers.len(),
+            words: self.words.len(),
+            decimals: self.decimals.len(),
+        };
+        self.args.append(&mut self.words);
+        self.args.extend(self.decimals.drain(..).map(f32::to_bits));
+        client.dispatch(grid, width, key, layout, &self.buffers, &mut self.args);
+        self.recycle();
     }
 }
 

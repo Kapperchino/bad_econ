@@ -114,6 +114,44 @@ Across 80 days per build, the median fell from 958.643 to 935.626 ms/day (2.40%)
 
 Peak active device allocations held at 3.99 GiB. Peak reserved bytes rose by 6.13 MiB with staging included. For the full processes, the largest resident set reported by `/usr/bin/time -l` rose from 16.10 to 17.94 GiB. The same tool's peak memory footprint rose from 14.42 to 14.54 GiB.
 
+## Reusing Metal launch bindings
+
+The [kernel launcher](../crates/compute/src/kernel/launch.rs) reuses vector capacity on each submitting thread. It drops the buffer handles after each launch. Each compiled Metal pipeline owns a [binding plan](../crates/compute/src/runtime/metal/bindings.rs) with space for argument words and one access slot per used buffer. The runtime patches the physical buffer addresses, byte ranges, sizes and parameters on every dispatch. Indirect grids add a read of the current count range. The scheduler still checks overlaps on every dispatch.
+
+The billion-person replay never entered `Repetition::Recorded`. Caching the bindings on the pipeline covered the replay and preserved the existing choice between recorded and dynamic steps.
+
+### Replay timings
+
+The control was `0459ac87`. The candidate used the same sources with only the launch changes applied. Both used separate release builds and the replay command above on the Apple M5 Pro with daily reporting. Each process ran one prime and two measured trials of days 5–24. The table shows execution order. Each comparison pairs the same trial and day.
+
+| Build | Mean ms/day | Median ms/day | Candidate wins |
+| --- | ---: | ---: | ---: |
+| Control 1 | 877.889 | 910.555 | |
+| Candidate 1 | 876.619 | 908.994 | 34/40 |
+| Candidate 2 | 876.570 | 908.784 | 24/40 |
+| Control 2 | 877.683 | 910.612 | |
+| Control combined | 877.786 | 910.555 | |
+| Candidate combined | 876.595 | 908.784 | 58/80 |
+
+The mean fell 0.14% and the median fell 0.19%. Both run orders favored the candidate by just over 1 ms/day on average. The change is small enough that more runs would be needed to establish a reliable throughput gain. All eight measured trials matched on starting state, audit modes, phase order, events, frontier depths and the day-24 hash above.
+
+Peak active and reserved device allocations were identical at 3.99 and 6.78 GiB respectively. Peak resident set size rose from 17.957 to 17.959 GiB. Peak process memory footprint fell from 14.556 to 14.552 GiB.
+
+### Host allocations
+
+Separate diagnostic builds counted Rust allocation and reallocation requests during two warmed 20-day trials. They also checked the new argument bytes and access lists against the previous implementation on all 229,650 Metal dispatches, including 32,340 indirect dispatches. All matched.
+
+| Host operation | Control allocations | Final allocations |
+| --- | ---: | ---: |
+| Register stage arguments | 1,942,598 | 935,964 |
+| Collect argument metadata | 451,682 | 136,288 |
+| Pack general kernel arguments | 547,464 | 0 |
+| Prepare Metal bindings | 23,678 | 0 |
+
+Across these operations, allocation requests fell 63.8% and requested bytes fell 60.8% (837,740,328 to 328,788,944). The 637 cached binding plans occupied 570,844 bytes for the Rust structures and their arrays, excluding allocator and OS overhead. The largest per-thread launcher retained 4,864 bytes of vector capacity.
+
+The first version reused storage only for launches. Its mean fell 0.29% across 80 timed days, with a 0.045 ms/day regression when it ran first. It also increased metadata allocations to 594,690 across 40 diagnostic days. The final version reuses storage for metadata collection as well.
+
 ## Inspect submissions and kernel execution
 
 ```sh

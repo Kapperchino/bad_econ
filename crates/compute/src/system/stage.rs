@@ -105,7 +105,7 @@ impl Stage {
             seating: Some(seating),
             ..self
         };
-        let mut launcher = KernelLauncher::default();
+        let mut launcher = KernelLauncher::acquire();
         let plan = StageInput::register(stage, &mut launcher);
         match plan.buffers() <= client.properties().hardware.max_bindings as usize {
             true => {
@@ -123,7 +123,10 @@ impl Stage {
                 });
                 Fit::Launched
             }
-            false => Fit::Crowded,
+            false => {
+                launcher.recycle();
+                Fit::Crowded
+            }
         }
     }
 
@@ -138,7 +141,7 @@ impl Stage {
     ) {
         let notice = device.meter.notice(|| label(&self.systems));
         device.meter.measure(device, notice, workload, || {
-            let mut launcher = KernelLauncher::default();
+            let mut launcher = KernelLauncher::acquire();
             let plan = StageInput::register(self, &mut launcher);
             let roster = Roster::register(roster, &mut launcher);
             launcher.launch(
@@ -160,7 +163,7 @@ impl Stage {
         let stay = tiling.stay();
         let width = tiling.width();
         let launch = || {
-            let mut launcher = KernelLauncher::default();
+            let mut launcher = KernelLauncher::acquire();
             let plan = StageInput::register(self, &mut launcher);
             let invited = Invited::register(tiling.invited(), &mut launcher);
             launcher.launch(

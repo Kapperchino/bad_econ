@@ -1,7 +1,6 @@
 use super::staging::{Pool, Staging};
 use super::{Command, Gpu, Grid, Handle, MetalBuffer, Pipeline};
-use bad_econ_schedule::{Levels, Span, Touch};
-use bad_econ_shader::Access;
+use bad_econ_schedule::{Levels, Touch};
 use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_metal::*;
 use std::ptr::NonNull;
@@ -69,34 +68,7 @@ pub(super) struct Dispatch<'a> {
     pub counters: Option<&'a MetalBuffer>,
 }
 
-fn span(handle: &Handle) -> Span {
-    let view = handle.metal().unwrap();
-    Span {
-        buffer: Retained::as_ptr(view.buffer) as usize,
-        start: view.range.start as usize,
-        end: view.range.end as usize,
-    }
-}
-
 impl Dispatch<'_> {
-    fn prepare(&self, words: &mut Vec<u32>, touches: &mut Vec<Touch>) {
-        words.clear();
-        touches.clear();
-        for (id, handle) in self.buffers.iter().enumerate() {
-            let range = span(handle);
-            words.push((range.end - range.start) as u32);
-            match self.pipeline.access.get(id) {
-                Some(Access::Unused) => (),
-                Some(Access::Read) => touches.push(Touch::read(range)),
-                _ => touches.push(Touch::write(range)),
-            }
-        }
-        if let Grid::Dynamic(counts) = self.grid {
-            touches.push(Touch::read(span(counts)));
-        }
-        words.extend_from_slice(self.args);
-    }
-
     fn launch(&self, encoder: &Compute) {
         let size = MTLSize {
             width: self.width as usize,
@@ -142,8 +114,6 @@ pub(super) struct Batch {
     pub command: Command,
     pass: Pass,
     staging: Staging,
-    words: Vec<u32>,
-    touches: Vec<Touch>,
     operations: usize,
     transferred: usize,
 }
@@ -154,8 +124,6 @@ impl Batch {
             command,
             pass: Pass::Idle,
             staging: Staging::default(),
-            words: Vec::new(),
-            touches: Vec::new(),
             operations: 0,
             transferred: 0,
         }
@@ -207,8 +175,9 @@ impl Batch {
     }
 
     pub fn dispatch(&mut self, gpu: &Gpu, pool: &mut Pool, dispatch: Dispatch<'_>) {
-        dispatch.prepare(&mut self.words, &mut self.touches);
-        let encoder = self.pass.compute(&self.command, &self.touches);
+        let mut bindings = dispatch.pipeline.bindings.lock().unwrap();
+        let touches = bindings.patch(dispatch.buffers, dispatch.args, dispatch.grid);
+        let encoder = self.pass.compute(&self.command, touches);
         encoder.setComputePipelineState(&dispatch.pipeline.state);
         for (id, handle) in dispatch.buffers.iter().enumerate() {
             let view = handle.metal().unwrap();
@@ -217,7 +186,7 @@ impl Batch {
             }
         }
         let args = dispatch.buffers.len();
-        let bytes = bytemuck::cast_slice::<_, u8>(&self.words);
+        let bytes = bindings.bytes();
         match bytes.len() {
             0..=4095 => unsafe {
                 encoder.setBytes_length_atIndex(NonNull::from(bytes).cast(), bytes.len(), args);

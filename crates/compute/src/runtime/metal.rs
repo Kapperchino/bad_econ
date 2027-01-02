@@ -1,13 +1,15 @@
 mod batch;
+mod bindings;
 mod staging;
 mod stream;
 
 use super::probes::{Probes, Recording};
 use super::{Grid, Handle, Hardware, Memory, Properties};
 use anyhow::{Context, Result};
-use bad_econ_shader::{Access, Metal};
+use bad_econ_shader::Metal;
 use bad_econ_timing::{DeviceSpan, Log};
 use batch::Dispatch;
+use bindings::Bindings;
 use objc2::{
     rc::{Retained, autoreleasepool},
     runtime::ProtocolObject,
@@ -60,7 +62,7 @@ impl Download {
 
 pub(super) struct Pipeline {
     state: Retained<ProtocolObject<dyn MTLComputePipelineState>>,
-    access: Vec<Access>,
+    bindings: Mutex<Bindings>,
     probes: Option<Probes>,
 }
 
@@ -185,7 +187,7 @@ impl Queue {
         })
     }
 
-    pub fn compile(&self, shader: &Metal) -> Result<Pipeline> {
+    pub fn compile(&self, shader: &Metal, parameters: usize) -> Result<Pipeline> {
         autoreleasepool(|_| {
             let measured = match Recording::current() {
                 Recording::Off => None,
@@ -218,13 +220,13 @@ impl Queue {
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
             Ok(Pipeline {
                 state,
-                access: shader.access.clone(),
+                bindings: Mutex::new(Bindings::new(&shader.access, parameters)),
                 probes: measured.map(|(probes, _)| probes),
             })
         })
     }
-    pub fn general(&self, module: naga::Module, buffers: usize) -> Result<Pipeline> {
-        self.compile(&Metal::compile(module, buffers)?)
+    pub fn general(&self, module: naga::Module, layout: super::KernelLayout) -> Result<Pipeline> {
+        self.compile(&Metal::compile(module, layout.buffers)?, layout.len())
     }
 
     pub fn run(
