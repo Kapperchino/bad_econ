@@ -1,5 +1,4 @@
 mod infer;
-pub(crate) use infer::row;
 mod lower;
 use crate::{
     columns::{argument, type_name},

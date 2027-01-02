@@ -16,7 +16,7 @@ use cubecl_runtime::{
     kernel::{BufferIOAttr, CubeKernel, KernelDefinition, KernelMetadata, PrecompiledSource},
     server::{KernelArguments, MetadataBindingInfo},
 };
-pub use rows::{RowProgram, RowShader};
+pub use rows::{RelatedTable, RowProgram, RowTable};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 

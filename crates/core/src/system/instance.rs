@@ -151,7 +151,6 @@ impl<S: System> SystemBody for Scheduled<S> {
 
 #[derive(Clone, Debug)]
 pub struct SystemInstance {
-    pub(crate) shader: Option<bad_econ_compute::system::shader::RowShader>,
     pub(crate) work: &'static [bad_econ_compute::system::QueryWork],
     pub key: SpecKey,
     pub standings: Standings,
@@ -201,7 +200,6 @@ impl SystemInstance {
             streams: streams.clone(),
         });
         Self {
-            shader: S::ROW_SHADER,
             work: S::QUERY_WORK,
             key: SpecKey::of::<S>(&standings),
             standings,

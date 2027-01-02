@@ -71,6 +71,10 @@ impl Spare {
 }
 
 pub trait SystemParam: CubeType {
+    fn row_source() -> Option<super::row::Source> {
+        None
+    }
+
     const VIEW: View = View::Typed;
 
     fn tables() -> Vec<&'static str> {

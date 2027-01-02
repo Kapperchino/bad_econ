@@ -85,15 +85,14 @@ impl Domain {
     }
 
     fn compile(mut self, mut item: ItemFn) -> Result<TokenStream> {
-        let shader = match (&self.group, &self.key, &self.partition) {
-            (None, None, None) => self
-                .entities
-                .first()
-                .and_then(|owner| crate::shader::row(&item, owner)),
-            _ => None,
-        };
         let analysis = super::ir::flow::summary(&item.sig, &item.block, None, &Default::default())?;
         super::optimizer::named(&self.entities, &item.sig, &mut item.block);
+        let program = match (&self.group, self.entities.first(), &self.source) {
+            (None, Some(owner), Some(table)) if self.entities.len() == 1 => {
+                super::ir::row::compile(&item, owner, table)
+            }
+            _ => None,
+        };
         let table = self
             .source
             .as_ref()
@@ -210,10 +209,13 @@ impl Domain {
         }
         item.attrs.push(parse_quote!(#[model_analysis(#analysis)]));
         item.attrs.push(parse_quote!(#[model_context(named)]));
+        if let Some(steps) = program {
+            item.attrs.push(parse_quote!(#[model_program(#steps)]));
+        }
         let rule = system::expand(
             quote!(over = #source #per #group #filter),
             quote!(#item),
-            system::Source::Model(shader),
+            system::Source::Device,
         )?;
         Ok(quote!(#checks #helpers #rule))
     }

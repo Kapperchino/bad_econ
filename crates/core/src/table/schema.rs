@@ -8,7 +8,7 @@ use crate::{
 };
 use bad_econ_compute::{
     storage::layout::TICK_WORDS,
-    system::{Reach, Touch},
+    system::{Reach, Touch, row},
 };
 use std::collections::BTreeSet;
 
@@ -274,6 +274,28 @@ pub struct TableSchema {
 }
 
 impl TableSchema {
+    pub fn row_kind(&self, cell: row::Cell) -> Option<row::Kind> {
+        use std::any::TypeId;
+        let column = self.column(ColumnId {
+            table: self.name,
+            name: cell.name,
+        })?;
+        (column.share.is_none() && column.keys == KeySet::Every).then_some(())?;
+        match (cell.index, column.link) {
+            (row::Index::Reference(target), Some(link))
+                if link.target == target && link.bias == 0 =>
+            {
+                Some(row::Kind::Word)
+            }
+            (row::Index::Reference(_), _) | (_, Some(_)) => None,
+            (_, None) => match column.value_type {
+                ty if ty == TypeId::of::<u32>() => Some(row::Kind::Word),
+                ty if ty == TypeId::of::<u64>() => Some(row::Kind::Wide),
+                _ => None,
+            },
+        }
+    }
+
     fn empty(name: &'static str) -> Self {
         Self {
             name,

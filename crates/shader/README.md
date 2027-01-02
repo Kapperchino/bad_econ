@@ -1,6 +1,6 @@
 # Naga shader generation
 
-The engine lowers Rust systems and selected model rules to [Naga instructions](https://docs.rs/naga/30.0.1/naga/ir/enum.Statement.html), validates the module and emits Metal 3 source. CubeCL handles allocation, submission, pipeline caching and readback. Its expansion also supplies the scheduler's access information and the fallback implementation.
+The engine lowers Rust systems and selected model rules to [Naga instructions](https://docs.rs/naga/30.0.1/naga/ir/enum.Statement.html), validates the module and emits Metal 3 source. CubeCL handles allocation, submission, pipeline caching and readback. The scheduler and the Naga backend share a typed program for supported model rules. CubeCL expansion supplies the remaining access information and fallback implementations.
 
 ## Standalone systems
 
@@ -21,7 +21,9 @@ For more complex kernels, mark the function with `#[shader]`, derive `ShaderInpu
 
 ## Model rules and fusion
 
-A standalone `#[model]` function taking one mutable entity can use the same compiler without any shader or hardware annotations. For example, the [GPU test](../core/src/world/launch.rs) schedules two rules over a table of firms.
+Both standalone `#[model]` functions and update methods inside `#[model]` modules can use this path without shader or hardware annotations. The [model compiler](../macros/src/model/ir/row.rs) lowers the model's existing instructions and expressions to a [typed row program](../ir/src/row.rs). The table schema supplies the column types. Each expression refers to previously defined values, so a binding such as `previous` keeps its original value across a later write.
+
+The [GPU test](../core/src/world/launch.rs) schedules two rules over a table of firms.
 
 ```rust
 #[model]
@@ -39,9 +41,23 @@ fn settle_award(firm: &mut Firm) {
 }
 ```
 
-The [launch plan](../core/src/world/launch/rows.rs) checks every rule in an existing stage before submission. The rules must visit the same table in order and touch only their own row. Each referenced column must be a plain, unpartitioned, single-key `u32` with a full-width layout. Filters, additional inputs, claims, past values, write observers and recording use the regular stage path.
+The [scheduler](../compute/src/system/trace.rs) uses the program's reads, writes, conditional stores and reference paths directly. It retains the same checks for independent outputs, derived rules and sparse refresh. An update that reads its own output cannot be skipped on the assumption that its other inputs have stayed the same. When source diagnostics require CubeCL instruction locations, the engine takes the original trace path.
 
-The [row compiler](../compute/src/system/shader/rows.rs) loads each referenced column once per row, runs the rules in order against shared local values and stores each written column once. A conditional update starts from the original cell value. In the example, the second rule sees both updates by the first. A single unsupported rule or column sends the entire stage to CubeCL before any GPU write. The world's normal tracking and invalidation still surround the launch.
+For an existing stage, the [launch plan](../core/src/world/launch/rows.rs) requires every rule to operate on the same rows and key domain. Fusion forwards the most recent value of each cell to later rules. The compiler shares identical expressions, simplifies arithmetic identities and emits only nodes needed for the final stores. In the example, `settle_award` sees both updates from `award`. The combined shader writes each output cell once.
+
+### Supported model operations
+
+| Input or operation | Behavior |
+| --- | --- |
+| Full-width `u32` and `u64` | Arithmetic, comparisons, bitwise operations and casts. The [Naga backend](src/rows.rs) loads wide values from the two-word table layout and splits them on write. |
+| Mutable locals and branches | Pure expressions can use conditional selection. An omitted branch preserves the prior value. Division and remainder require a known nonzero word divisor. |
+| Indexed columns | A `#[partitioned(row, key)]` rule can write the current key and use `key.index()`. A single-row rule can access fixed keys through `At::new`. |
+| Fixed reductions | Half-open literal ranges with up to 64 total iterations can accumulate a row's indexed values in locals. The compiler expands the loop before generating the shader. |
+| Relationships | A standalone rule can read from a second table through a direct `Ref<T>` with `targets.at(row.target).field()`. The shader checks the target row count, including when the buffer has spare capacity. Out-of-range reads yield zero. |
+
+A single unsupported rule or layout sends the entire stage to CubeCL before any GPU write. Examples include signed inputs, checked wide compound updates, narrow storage, shared column storage, multiple related tables, general queries, filters, claims, past values, write observers and recording. A stage that mixes fixed-key and current-key rules also uses CubeCL because both can name the same cell in a one-key table.
+
+The world's tracking and invalidation still surround the launch. The [runtime adapter](../compute/src/system/shader/rows.rs) binds table offsets and counts at launch so a resized table can reuse the program.
 
 ## Prefix scans
 
@@ -64,19 +80,22 @@ cargo gpu-test -p bad_econ_compute -p bad_econ_core -p bad_econ_world --lib -- o
 cargo check --locked --workspace --all-targets
 ```
 
-The comparison tests check the selected compiler on Metal and compare a direct dispatch with the same operation using one explicit partition to select CubeCL. The scan tests cover 32, 64, 128 and 256 threads, partial groups, overflow and the shared-memory fallback. The row tests check fusion across a partial workgroup and whole-stage fallback for a signed input. A fresh Metal cache from 23 focused tests on the Apple M5 Pro contained 69 generated variants across the 19 standalone operations above and the fused example.
+The comparison tests check the selected compiler on Metal and compare a direct dispatch with the same operation using one explicit partition to select CubeCL. The scan tests cover 32, 64, 128 and 256 threads, partial groups, overflow and the shared-memory fallback. The model tests cover module methods, row fusion, current-key writes, fixed-key reductions, wide values crossing the low-word boundary, dependency paths, invalid references and whole-stage fallback for signed inputs or overlapping key modes. The indexed and relationship tests restore the same opening data before forcing the reference launch.
+
+A fresh cache from 32 focused GPU tests on the Apple M5 Pro contained 77 Metal variants across 27 entry names. Of these, 19 names came from standalone systems and eight came from model stages. The fused `subtotal` and `reconcile` test emitted three indexed word loads, a wide addition and multiplication, and a cast of the computed total for the next rule. The shader stored the two words of the total once, after both rules had run.
 
 ## Replay on Apple M5 Pro
 
-Both release builds used distributed wallets, one billion people in one million groups, a workgroup width of 64, four warmup days, one priming window and two measured 20-day trials. The [replay commands](../../examples/distributed-wallets.md#reproduction) reproduce the workload. Each build ran separately on the same device.
+The release builds used distributed wallets, one billion people in one million groups, a workgroup width of 64, four warmup days, one priming window and two measured 20-day trials. The [replay commands](../../examples/distributed-wallets.md#reproduction) reproduce the workload. Each build ran separately on the same device.
 
 | Build | Mean ms/day | Median ms/day | Peak in use GB | Peak reserved GB |
 | --- | ---: | ---: | ---: | ---: |
 | Four operations at `6ae6b36e`, fresh run | 700.609 | 717.485 | 7.779 | 8.762 |
-| Expanded Naga compiler | 704.999 | 722.994 | 7.759 | 8.678 |
+| Expanded Naga compiler at `a0a38166` | 704.999 | 722.994 | 7.759 | 8.678 |
+| Shared row program | 699.147 | 716.197 | 7.759 | 8.678 |
 
-Mean latency increased by 4.390 ms/day (0.63%). The expanded compiler was faster on 20 of the 40 matched days. Its two trial means were 710.575 and 699.424 ms/day, compared with 701.076 and 700.143 for the baseline. This replay measures the whole workload. It does not isolate the cost of a particular shader.
+The shared row program build averaged 5.852 ms/day less than `a0a38166` (0.83%) and was faster on 30 of 40 matched days. Its trial means were 699.438 and 698.857 ms/day, compared with 710.575 and 699.424 for `a0a38166`. Most of the difference came from the first trial. This whole-workload comparison uses separate runs and cannot isolate a specific optimization.
 
 Both trials matched the baseline under `compare-replays`. Each read back 246,191,936 bytes and finished day 24 with state hash `f7d9260ea7118c373a13d3d0199747a6dce5aefc5d4909ff475c17eeea75a518`.
 
-The earlier comparison of CubeCL at `e616034c` with the first four Naga operations at `6ae6b36e` measured 697.155 and 700.720 ms/day respectively. The table uses a new run of `6ae6b36e` for the current comparison.
+The earlier comparison of CubeCL at `e616034c` with the first four Naga operations at `6ae6b36e` measured 697.155 and 700.720 ms/day respectively. The table uses a later run of `6ae6b36e` and the recorded `a0a38166` replay as the baseline for the shared program.

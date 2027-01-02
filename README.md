@@ -222,10 +222,10 @@ A crate depends only on crates listed above it.
 | Crate | What it holds |
 | --- | --- |
 | `words` | Number layouts and coded enums shared by the engine and the economy. |
-| `ir` | Unsigned arithmetic bounds and rewrite decisions shared by the model compiler and GPU backends. |
+| [`ir`](crates/ir/src/row.rs) | Typed row programs for scheduling and shader generation, unsigned arithmetic bounds and rewrite decisions. |
 | `macros` | The model compiler, table declarations and compile-time proofs. |
 | `schedule` | Finds GPU launches that can run side by side, for the patched CubeCL in `vendor/`. |
-| [`shader`](crates/shader/README.md) | Builds and validates Naga instructions and generates Metal for selected engine operations. |
+| [`shader`](crates/shader/README.md) | Builds and validates Naga instructions and generates Metal for selected engine operations and model rules. |
 | `diagnostics` | DuckDB runs, profiles, traces, benchmarks and grouping queries. |
 | `timing` | Notes when GPU work ran, for the profiler and the patched CubeCL in `vendor/`. |
 | `compute` | The GPU device, kernel launching and parallel building blocks. |

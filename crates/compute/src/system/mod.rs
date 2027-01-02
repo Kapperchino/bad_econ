@@ -26,6 +26,7 @@ pub use access::{
     TallyUse, TieKey, Touch, View,
 };
 pub use argument::{ArgumentKey, Arguments, BoundArgument, StandIn};
+pub use bad_econ_ir::row;
 pub use bad_econ_macros::FrameArg;
 pub use body::{SystemBody, SystemHandle};
 pub use config::{CONFIG_LABEL, Config, ConfigId};
@@ -393,7 +394,9 @@ impl Cast {
 
 pub trait System: Clone + Debug + Eq + Hash + Send + Sync + 'static {
     const FORM: Form;
-    const ROW_SHADER: Option<shader::RowShader> = None;
+    fn row_program() -> Option<row::Program> {
+        None
+    }
     const MEASURE_ROW_WORK: bool = false;
     const RULE_INPUT: Option<fn(&StandIn) -> bool> = None;
     const QUERY_WORK: &'static [QueryWork] = &[];

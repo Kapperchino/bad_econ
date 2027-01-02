@@ -1,108 +1,74 @@
-use super::{Builder, FrameContents, ShaderInput, Shaders, Tiling};
+use super::{FrameContents, ShaderInput, Shaders, Tiling};
 use crate::{Device, storage::tiles::Words};
-use bad_econ_shader::{
-    BinaryOperator::{Add, Less},
-    Buffer, Local, Parameter,
-};
+use bad_econ_ir::row::{Cell, Kind, Program};
+use bad_econ_shader::{Related, RowBindings};
 use cubecl::prelude::BufferArg;
-use std::collections::{BTreeMap, BTreeSet};
-
-#[derive(Clone, Copy, Debug)]
-pub struct RowShader {
-    pub name: &'static str,
-    pub columns: &'static [&'static str],
-    pub writes: &'static [&'static str],
-    pub build: fn(&Builder, &BTreeMap<&'static str, Local>),
-}
-
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct Fields {
-    words: Buffer,
-    rows: Parameter,
-    starts: BTreeMap<&'static str, Parameter>,
-}
 
 pub struct RowProgram {
-    rules: Vec<RowShader>,
-    columns: BTreeSet<&'static str>,
-    writes: BTreeSet<&'static str>,
-    shaders: Shaders<Fields>,
+    program: Program,
+    shaders: Shaders<RowBindings>,
+}
+
+pub struct RelatedTable {
+    pub buffer: BufferArg,
+    pub rows: usize,
+}
+
+pub struct RowTable {
+    pub related: Option<RelatedTable>,
+    pub buffer: BufferArg,
+    pub rows: usize,
+    pub stride: usize,
+    pub keys: u32,
 }
 
 impl RowProgram {
-    pub fn new(rules: Vec<RowShader>) -> Self {
-        let columns = rules
-            .iter()
-            .flat_map(|rule| rule.columns.iter().copied())
-            .collect();
-        let writes = rules
-            .iter()
-            .flat_map(|rule| rule.writes.iter().copied())
-            .collect();
+    pub fn new(program: Program) -> Self {
         Self {
-            rules,
-            columns,
-            writes,
+            program,
             shaders: Shaders::new(),
         }
-    }
-
-    fn build(&self, code: &Builder, fields: Fields) {
-        let row = code.members().item;
-        code.branch(
-            code.binary(Less, row, fields.rows),
-            || {
-                let addresses = fields
-                    .starts
-                    .iter()
-                    .map(|(&name, &start)| (name, code.binary(Add, start, row)))
-                    .collect::<BTreeMap<_, _>>();
-                let values = addresses
-                    .iter()
-                    .map(|(&name, &at)| (name, code.flow().word(fields.words.get(code, at))))
-                    .collect();
-                for rule in &self.rules {
-                    (rule.build)(code, &values);
-                }
-                for name in &self.writes {
-                    fields
-                        .words
-                        .set(code, addresses[name], values[name].load(code));
-                }
-            },
-            || {},
-        );
     }
 
     pub fn launch(
         &self,
         device: &Device,
         tiling: &Tiling,
-        mut buffer: BufferArg,
-        rows: usize,
-        start: impl Fn(&'static str) -> Option<u32>,
+        mut table: RowTable,
+        start: impl Fn(Cell, Kind) -> Option<u32>,
         label: impl FnOnce() -> String,
     ) -> Option<()> {
         let target = tiling.shader_target(device)?;
-        let entry = self.rules.first()?.name;
         let mut frame = FrameContents::default();
-        let words = Words::bind(&mut buffer, &mut frame)?;
-        let rows = u32::bind(&mut u32::try_from(rows).ok()?, &mut frame)?;
+        let words = Words::bind(&mut table.buffer, &mut frame)?;
+        let rows = u32::bind(&mut u32::try_from(table.rows).ok()?, &mut frame)?;
+        let stride = u32::bind(&mut u32::try_from(table.stride).ok()?, &mut frame)?;
         let starts = self
+            .program
             .columns
             .iter()
-            .map(|&name| Some((name, u32::bind(&mut start(name)?, &mut frame)?)))
+            .map(|(&cell, &kind)| Some((cell, u32::bind(&mut start(cell, kind)?, &mut frame)?)))
             .collect::<Option<_>>()?;
-        let fields = Fields {
+        let related = match table.related {
+            Some(mut source) => Some(Related {
+                words: Words::bind(&mut source.buffer, &mut frame)?,
+                rows: u32::bind(&mut u32::try_from(source.rows).ok()?, &mut frame)?,
+            }),
+            None => None,
+        };
+        let bindings = RowBindings {
             words,
             rows,
+            stride,
             starts,
+            keys: table.keys,
+            related,
         };
-        let shader = self
-            .shaders
-            .prepare(entry, target, frame, fields, |code, input| {
-                self.build(code, input.value)
-            })?;
+        let shader =
+            self.shaders
+                .prepare(self.program.name, target, frame, bindings, |code, input| {
+                    input.value.build(code, &self.program)
+                })?;
         shader.launch(device, tiling, label);
         Some(())
     }

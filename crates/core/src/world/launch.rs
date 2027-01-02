@@ -864,7 +864,7 @@ impl World {
         self.host_stage(&casts, tiling.writers(), replaced, |plan, standing| {
             let launch = || {
                 (own.is_empty() && configs.is_empty()).then_some(())?;
-                instances.first()?.shader?;
+                instances.first()?.spec.tracing.model()?;
                 plan.rows
                     .get_or_init(|| rows::Rows::of(plan, instances))
                     .as_ref()?
@@ -1081,6 +1081,250 @@ mod tests {
         Ok(())
     }
 
+    pub struct SingleKey;
+
+    impl Key for SingleKey {
+        const COUNT: KeyCount = KeyCount::Fixed(1);
+    }
+
+    #[table]
+    pub struct Register {
+        value: Indexed<SingleKey, u32>,
+        snapshot: u32,
+    }
+
+    #[crate::model]
+    #[partitioned(register, key)]
+    fn set_register(register: &mut Register, key: At<SingleKey>) {
+        register.value[key] = register.id().row() + 9;
+    }
+
+    #[crate::model]
+    fn snapshot_register(register: &mut Register) {
+        register.snapshot = register.value[At::<SingleKey>::new(0u32)];
+    }
+
+    #[test]
+    fn naga_falls_back_when_fixed_and_current_keys_alias_on_gpu() -> Result<()> {
+        let mut builder = WorldBuilder::default();
+        builder.populate::<Register>(97, |data, row| data.set_value(row, 0, 555));
+        let world = builder.build(device(64)?, 1)?;
+        let systems = [
+            world.instance(set_register),
+            world.instance(snapshot_register),
+        ];
+        assert!(systems.iter().all(|s| s.spec.tracing.model().is_some()));
+        let plan = world.admitted(&systems.each_ref().map(SystemInstance::cast));
+        world.launch(&systems);
+        world.check()?;
+        assert!(plan.rows.get().and_then(Option::as_ref).is_none());
+        let data = world.read::<Register>()?;
+        for row in 0..97 {
+            assert_eq!(data.snapshot(row), row as u32 + 9);
+        }
+        Ok(())
+    }
+
+    #[table]
+    pub struct Payee {
+        firm: Ref<Firm>,
+        amount: u32,
+    }
+
+    #[crate::model]
+    fn quote_wage(payee: &mut Payee, firms: Firms) {
+        payee.amount = firms.at(payee.firm).wage();
+    }
+
+    #[test]
+    fn naga_relationship_reads_preserve_paths_and_bounds_on_gpu() -> Result<()> {
+        let count = 133;
+        let mut builder = WorldBuilder::default();
+        builder
+            .populate::<Firm>(11, |firms, i| {
+                firms.set_wage(i, i as u32 + 41);
+                firms.set_score(i, 765);
+            })
+            .populate::<Payee>(count, |rows, i| {
+                rows.set_firm(i, if i == 132 { u32::MAX } else { i as u32 % 13 });
+            });
+        let mut world = builder.build(device(64)?, 7)?;
+        let opening = world.read::<Payee>()?;
+        let system = world.instance(quote_wage);
+        let plan = world.admitted(&[system.cast()]);
+        assert!(system.spec.tracing.model().is_some());
+        let trace = system.spec.tracing.rule().expect("relationship");
+        assert_eq!(trace.paths[&firm::wage::ID], [payee::firm::ID]);
+        let systems = [system];
+        world.launch(&systems);
+        world.check()?;
+        let actual = world.read::<Payee>()?;
+        let compiled = plan
+            .rows
+            .get()
+            .and_then(Option::as_ref)
+            .is_some_and(rows::Rows::compiled);
+        assert_eq!(
+            compiled,
+            world.device.capabilities.backend == bad_econ_compute::capabilities::Backend::Metal
+        );
+        world.upload::<Payee>(&opening.cells);
+        world.launch_with(
+            &systems,
+            &StreamSet::none(&world),
+            Tiling::items(count).parts(1),
+            Vec::new(),
+        );
+        world.check()?;
+        let reference = world.read::<Payee>()?;
+        for row in 0..count {
+            let firm = actual.firm(row);
+            assert_eq!(actual.amount(row), if firm < 11 { firm + 41 } else { 0 });
+            assert_eq!(actual.amount(row), reference.amount(row));
+        }
+        Ok(())
+    }
+
+    #[table]
+    pub struct Portfolio {
+        base: u32,
+        values: Indexed<Good, u32>,
+        #[wide]
+        total: u64,
+        check: u32,
+    }
+
+    #[crate::model]
+    #[partitioned(book, good)]
+    fn distribute(book: &mut Portfolio, good: At<Good>) {
+        book.values[good] = book.base + book.id().row() + good.index();
+    }
+
+    #[crate::model]
+    fn subtotal(book: &mut Portfolio) {
+        let mut sum = 0u32;
+        for slot in 0..3u32 {
+            sum += book.values[At::<Good>::new(slot)];
+        }
+        book.total = book.total + (sum as u64) * 4294967297u64;
+    }
+
+    #[crate::model]
+    fn reconcile(book: &mut Portfolio) {
+        let low = book.total as u32;
+        if book.id().row() % 2 == 0 {
+            book.check = low;
+        } else {
+            book.check = low + book.base;
+        }
+    }
+
+    #[test]
+    fn naga_row_ir_drives_indexed_writes_reductions_and_wide_fusion_on_gpu() -> Result<()> {
+        let count = 131;
+        let mut builder = WorldBuilder::default();
+        builder.populate::<Portfolio>(count, |books, row| {
+            books.set_base(row, row as u32 + 1);
+            books.set_total(row, (3u64 << 32) - 5);
+        });
+        let mut world = builder.build(device(64)?, 7)?;
+        let opening = world.read::<Portfolio>()?;
+        let groups = [
+            vec![world.instance(distribute)],
+            vec![world.instance(subtotal), world.instance(reconcile)],
+        ];
+        for systems in &groups {
+            for system in systems {
+                assert!(
+                    system.spec.tracing.model().is_some(),
+                    "missing model IR for {}",
+                    system.spec.name
+                );
+            }
+            let casts = systems.iter().map(SystemInstance::cast).collect::<Vec<_>>();
+            let plan = world.admitted(&casts);
+            world.launch(systems);
+            world.check()?;
+            let compiled = plan
+                .rows
+                .get()
+                .and_then(Option::as_ref)
+                .is_some_and(rows::Rows::compiled);
+            assert_eq!(
+                compiled,
+                world.device.capabilities.backend == bad_econ_compute::capabilities::Backend::Metal,
+                "{}",
+                systems[0].spec.name
+            );
+        }
+        let data = world.read::<Portfolio>()?;
+        world.upload::<Portfolio>(&opening.cells);
+        for systems in &groups {
+            let items = count * systems[0].keys as usize;
+            world.launch_with(
+                systems,
+                &StreamSet::none(&world),
+                Tiling::items(items).parts(1),
+                Vec::new(),
+            );
+        }
+        world.check()?;
+        assert_eq!(data, world.read::<Portfolio>()?);
+        for row in 0..count {
+            for key in 0..3 {
+                assert_eq!(data.values(row, key), (row * 2 + key + 1) as u32);
+            }
+            let expected = (3u64 << 32) - 5 + (row as u64 * 6 + 6) * 4294967297;
+            assert_eq!(data.total(row), expected);
+            assert_eq!(
+                data.check(row),
+                expected as u32 + if row % 2 == 0 { 0 } else { row as u32 + 1 }
+            );
+        }
+        Ok(())
+    }
+
+    #[crate::model]
+    mod meters {
+        pub struct Meter {
+            pub current: u32,
+            pub next: u32,
+        }
+        impl Meter {
+            fn tick(&mut self) {
+                let old = self.current;
+                self.current = self.next;
+                self.next = old + 1;
+            }
+        }
+    }
+
+    #[test]
+    fn naga_model_methods_use_the_same_row_program_on_gpu() -> Result<()> {
+        let mut builder = meters::builder();
+        builder.create(129, |i| meters::Meter {
+            current: i as u32,
+            next: 900,
+        });
+        let mut world = builder.open(1)?;
+        world.advance()?;
+        for (i, meter) in world.entities::<meters::Meter>()?.iter().enumerate() {
+            assert_eq!(meter.current, 900);
+            assert_eq!(meter.next, i as u32 + 1);
+        }
+        let compiled = world.plans.plans.values().iter().any(|plan| {
+            plan.rows
+                .get()
+                .and_then(Option::as_ref)
+                .is_some_and(rows::Rows::compiled)
+        });
+        assert_eq!(
+            compiled,
+            world.device.capabilities.backend == bad_econ_compute::capabilities::Backend::Metal
+        );
+        Ok(())
+    }
+
     #[table]
     pub struct Account {
         balance: i32,
@@ -1111,12 +1355,9 @@ mod tests {
         let plan = world.admitted(&systems.each_ref().map(SystemInstance::cast));
         world.launch(&systems);
         world.check()?;
-        let proposed = plan
-            .rows
-            .get()
-            .and_then(Option::as_ref)
-            .expect("word operations");
-        assert!(!proposed.compiled());
+        assert!(systems[0].spec.tracing.model().is_some());
+        assert!(systems[1].spec.tracing.model().is_none());
+        assert!(plan.rows.get().and_then(Option::as_ref).is_none());
         let accounts = world.read::<Account>()?;
         for row in 0..97 {
             assert_eq!(accounts.balance(row), row as i32 - 30);

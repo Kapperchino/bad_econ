@@ -81,6 +81,7 @@ impl Rule {
             body.handler = Some(field.clone());
         }
         timing.apply(model, &entity, &mut method.block)?;
+        let row_program = super::ir::row::method(&method);
         let delegate = match &method.sig.output {
             ReturnType::Default if method.attrs.is_empty() => {
                 model.imports.delegate(&mut method.block)
@@ -215,6 +216,7 @@ impl Rule {
                     #[::bad_econ_core::system(over = #owner #lanes)]
                     #[model_context]
                     #[model_analysis(#analysis)]
+                    #row_program
                     #changed
                     #delegation
                     #draws

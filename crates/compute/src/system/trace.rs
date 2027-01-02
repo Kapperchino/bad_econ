@@ -155,6 +155,7 @@ pub struct RuleTrace {
 pub enum Tracing {
     Listed,
     Traced {
+        model: Option<std::sync::Arc<super::row::Program>>,
         addresses: Vec<ColumnId>,
         rule: Option<RuleTrace>,
         source: Option<std::sync::Arc<super::RuleSource>>,
@@ -166,6 +167,13 @@ pub enum Tracing {
 }
 
 impl Tracing {
+    pub fn model(&self) -> Option<&super::row::Program> {
+        match self {
+            Self::Traced { model, .. } => model.as_deref(),
+            _ => None,
+        }
+    }
+
     pub fn source(&self) -> Option<&std::sync::Arc<super::RuleSource>> {
         match self {
             Self::Traced { source, .. } => source.as_ref(),
@@ -275,6 +283,7 @@ pub enum Delegation {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Trace {
+    model: Option<std::sync::Arc<super::row::Program>>,
     functions: Vec<super::FunctionInfo>,
     source: Option<std::sync::Arc<super::RuleSource>>,
     pub(super) edits: Vec<Edit>,
@@ -338,6 +347,60 @@ impl Trace {
         if !self.faults.contains(&fault) {
             self.faults.push(fault);
         }
+    }
+
+    fn model<S: System>(declared: &SystemSpec) -> Option<Self> {
+        let table = declared.rule_table()?;
+        (!super::RuleSource::enabled()
+            && declared.scope == AccessScope::Listed
+            && declared.writes.is_empty()
+            && declared.spare.tables.is_empty()
+            && declared.spare.configs.is_empty())
+        .then_some(())?;
+        let program = S::row_program()?;
+        let mut trace = Self::new();
+        for (access, cells) in [
+            (Access::Read, &program.reads),
+            (Access::Write, &program.writes),
+        ] {
+            for cell in cells {
+                let column = ColumnId {
+                    table: cell.table(table),
+                    name: cell.name,
+                };
+                let link = cell.reference();
+                let standpoint = match link {
+                    Some(_) => Standpoint::Viewed,
+                    None => Standpoint::Own,
+                };
+                trace.route(
+                    column,
+                    Some(
+                        link.into_iter()
+                            .map(|field| ColumnId {
+                                table,
+                                name: field.name,
+                            })
+                            .collect(),
+                    ),
+                );
+                trace.saw_row(Glimpse {
+                    access,
+                    column,
+                    standpoint,
+                });
+            }
+        }
+        trace
+            .dense
+            .extend(program.dense.iter().map(|cell| ColumnId {
+                table,
+                name: cell.name,
+            }));
+        trace.functions.clone_from(&declared.functions);
+        trace.row_ops = Some(program.nodes.len() + program.results.len());
+        trace.model = Some(std::sync::Arc::new(program));
+        Some(trace)
     }
 
     fn of<S: System>(system: &S, declared: &SystemSpec, stand_ins: &[StandIn]) -> Self {
@@ -617,6 +680,7 @@ impl Trace {
             past: self.contested(),
             faults: self.faults.clone(),
             tracing: Tracing::Traced {
+                model: self.model.clone(),
                 addresses: self.addresses.clone(),
                 source: self.source.clone(),
                 rule,
@@ -662,7 +726,8 @@ pub fn traced<S: System>(
         Resolution::Untraceable(tracing) => untraced(tracing),
         Resolution::Traceable(stand_ins) => {
             let trace = TRACES.get(SpecKey::traced::<S>(digest(&stand_ins)), || {
-                Trace::of(system, &declared, &stand_ins)
+                Trace::model::<S>(&declared)
+                    .unwrap_or_else(|| Trace::of(system, &declared, &stand_ins))
             });
             trace.completed::<S>(declared, &stand_ins)
         }

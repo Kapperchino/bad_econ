@@ -18,6 +18,7 @@ pub(super) use mutation::Mutation;
 mod query;
 pub(super) use query::{Query, Reads};
 mod block;
+pub(super) mod row;
 pub(super) use block::{Program, Target, references};
 mod aggregate;
 pub(super) use aggregate::{Aggregate, Relation, member};

@@ -1,5 +1,9 @@
 #![no_std]
 
+extern crate alloc;
+
+pub mod row;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Width {
     Word,

@@ -1,6 +1,8 @@
 mod flow;
 mod metal;
 pub use flow::{Flow, Local};
+mod rows;
+pub use rows::{Related, RowBindings};
 mod scan;
 mod subgroup;
 use scan::Array;

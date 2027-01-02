@@ -703,7 +703,6 @@ pub(crate) fn partition_row(item: &ItemFn) -> Result<Option<Ident>> {
 pub enum Source {
     Rule,
     Device,
-    Model(Option<TokenStream>),
 }
 
 pub fn expand(arguments: TokenStream, item: TokenStream, source: Source) -> Result<TokenStream> {
@@ -736,9 +735,33 @@ pub fn expand(arguments: TokenStream, item: TokenStream, source: Source) -> Resu
         }
         crate::model::calculation::Calculation.visit_block_mut(&mut item.block);
     }
-    let row_shader = match source {
-        Source::Model(shader) => shader,
-        Source::Device | Source::Rule => None,
+    let program = attribute::<Expr>(&item.attrs, "model_program")?;
+    item.attrs
+        .retain(|attr| !attr.path().is_ident("model_program"));
+    let row_program = match (context, program, &arguments.over) {
+        (true, Some(steps), Over::Table(table))
+            if arguments.lanes.is_none()
+                && arguments.filter.is_none()
+                && (item.sig.inputs.len() == 1
+                    || (matches!(source, Source::Device) && item.sig.inputs.len() == 2))
+                && item.attrs.iter().all(|attr| {
+                    matches!(
+                        attr.path().get_ident().map(Ident::to_string).as_deref(),
+                        Some("doc" | "model_context" | "partitioned")
+                    )
+                }) =>
+        {
+            let rule = &item.sig.ident;
+            quote! {
+                fn row_program() -> Option<bad_econ_compute::system::row::Program> {
+                    use bad_econ_compute::system::row as __ir;
+                    let __name=stringify!(#rule);
+                    let __schema = <#table as ::bad_econ_core::table::Table>::schema();
+                    #steps
+                }
+            }
+        }
+        _ => TokenStream::new(),
     };
     let targets = item
         .attrs
@@ -1038,6 +1061,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream, source: Source) -> Resu
         mod #body_name {
             use super::*;
             use cubecl::prelude::*;
+            use cubecl::frontend::Cast as __CubeCast;
 
             #[cubecl::prelude::cube(debug_symbols)]
             pub fn body #parameters_of (#parameter #(#patterns: #types),*) #bounds_of #block
@@ -1060,7 +1084,7 @@ pub fn expand(arguments: TokenStream, item: TokenStream, source: Source) -> Resu
             const MEASURE_ROW_WORK: bool = #measure;
             #inputs
             #work
-            #row_shader
+            #row_program
 
             fn spec_under(
                 &self,

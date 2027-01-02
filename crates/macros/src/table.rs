@@ -586,6 +586,13 @@ fn views(
         };
 
         impl<A: 'static> ::bad_econ_core::system::SystemParam for #rows<A> {
+            fn row_source()->Option<bad_econ_compute::system::row::Source> {
+                Some(bad_econ_compute::system::row::Source {
+                    table: <#name as ::bad_econ_core::table::TableName>::NAME,
+                    kind: |cell| <#name as ::bad_econ_core::table::Table>::schema().row_kind(cell),
+                })
+            }
+
             fn tables() -> Vec<&'static str> {
                 vec![<#name as ::bad_econ_core::table::TableName>::NAME]
             }

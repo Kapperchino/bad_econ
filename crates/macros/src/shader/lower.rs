@@ -46,21 +46,15 @@ impl<'ast> Visit<'ast> for Writes {
 }
 
 pub(super) struct Lower {
-    row: Option<Ident>,
     writes: Writes,
     locals: BTreeSet<Ident>,
 }
 
 impl Lower {
     pub(super) fn block(block: &mut syn::Block) {
-        Self::body(block, None);
-    }
-
-    pub(super) fn body(block: &mut syn::Block, row: Option<Ident>) {
         let mut writes = Writes::default();
         writes.visit_block(block);
         Self {
-            row,
             writes,
             locals: BTreeSet::new(),
         }
@@ -93,20 +87,9 @@ impl Lower {
         Ok(format_ident!("{name}"))
     }
 
-    fn column(&self, place: &Expr) -> Option<Expr> {
-        let row = self.row.as_ref()?;
-        let field = super::infer::field(place, row)?.to_string();
-        Some(parse_quote!(#row[#field]))
-    }
-
     fn store(&mut self, place: &Expr, op: Option<&BinOp>, right: &mut Expr) -> Result<Expr> {
-        let id = self
-            .column(place)
-            .or_else(|| {
-                name(place)
-                    .filter(|id| self.locals.contains(*id))
-                    .map(|_| place.clone())
-            })
+        let id = name(place)
+            .filter(|id| self.locals.contains(*id))
             .ok_or_else(|| Error::new_spanned(place, "expected a mutable word local"))?;
         self.visit_expr_mut(right);
         let value = match op {
@@ -165,12 +148,6 @@ impl Lower {
                     .is_some_and(|id| self.locals.contains(id)) =>
             {
                 Ok(parse_quote!(#path.load(__code)))
-            }
-            Expr::Field(_) if self.row.is_some() => {
-                let column = self
-                    .column(expr)
-                    .ok_or_else(|| Error::new_spanned(&*expr, "expected a row field"))?;
-                Ok(parse_quote!(#column.load(__code)))
             }
             Expr::Assign(store) => self.store(&store.left, None, &mut store.right),
             Expr::Binary(binary) if assignment(&binary.op) => {
