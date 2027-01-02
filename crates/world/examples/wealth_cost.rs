@@ -2,8 +2,8 @@ use anyhow::Result;
 use bad_econ_core::model::prelude::*;
 use bad_econ_core::{
     Device,
-    gpu::random::mix,
     storage::words::{narrowed, native, quotient, ticks},
+    system::mix,
 };
 use bad_econ_core::{
     Ticks,

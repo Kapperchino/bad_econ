@@ -17,17 +17,17 @@ use bad_econ_agents::{
 use bad_econ_core::model::prelude::*;
 use bad_econ_core::table::Reading;
 use bad_econ_core::{
-    gpu::random::mix,
+    groups::picked,
+    system::Draw,
+    table::{At, Link, Ref},
+};
+use bad_econ_core::{
     storage::{
         codes::{Code, code_word},
         layout::{HIGH_WORD, LOW_WORD},
         words::*,
     },
-};
-use bad_econ_core::{
-    groups::picked,
-    lookup::Lookup,
-    table::{At, Link, Ref},
+    system::mix,
 };
 use bad_econ_domain::{
     Economy, Good, HousingState,
@@ -57,14 +57,13 @@ pub(super) enum AgeBand {
 
 pub(super) const ADULTHOOD: u32 = 18 * DAYS_PER_YEAR;
 pub(super) const FERTILITY_END: u32 = 45 * DAYS_PER_YEAR;
-pub(super) const DRAW_SCALE: f32 = 16777216.0;
 const CHILDHOOD: u32 = DAYS_PER_YEAR;
 const ADOLESCENCE: u32 = 15 * DAYS_PER_YEAR;
 const OLD_AGE: u32 = 65 * DAYS_PER_YEAR;
 const INDEPENDENCE_END: u32 = 19 * DAYS_PER_YEAR;
-const DEATH_DRAW: usize = 0;
-const BIRTH_DRAW: usize = 2;
-const TWIN_DRAW: usize = 4;
+const DEATH_DRAW: u32 = 0;
+const BIRTH_DRAW: u32 = 2;
+const TWIN_DRAW: u32 = 4;
 const WORK_DAY: u64 = NORMAL_WORK_MINUTES as u64;
 const MECHANIZED_RISK: u32 = 1250;
 const WIDE_SCALE: u64 = POLICY_SCALE as u64;
@@ -129,9 +128,9 @@ pub(super) fn consumed_food(household: &ActorView) -> u32 {
 }
 
 #[calculation]
-pub(super) fn probability_draw(high: f32, low: f32) -> Ticks {
-    let high = ((high * DRAW_SCALE) as u64) * const { PROBABILITY_SCALE };
-    let low = ((low * DRAW_SCALE) as u64) * const { PROBABILITY_SCALE };
+pub(super) fn probability_draw(high: u32, low: u32) -> Ticks {
+    let high = ((high >> 8) as u64) * const { PROBABILITY_SCALE };
+    let low = ((low >> 8) as u64) * const { PROBABILITY_SCALE };
     let value = (high >> 24) + ((((high & 0xffffffu64) << 24) + low) >> 48);
     ticks(value as u32, (value >> 32) as u32)
 }
@@ -565,7 +564,7 @@ impl<'a> HouseholdDay<'a> {
         self.row.set_food_need(ticks(target, 0));
     }
 
-    pub fn age_people(&mut self, profiles: &Profiles<Reading>, samples: &Lookup<Fates>) {
+    pub fn age_people(&mut self, profiles: &Profiles<Reading>, fates: &Draw<Fates>) {
         let config = self.config;
         let mut living = self.profile(LaborRecords::Kept).living;
         let consumed = consumed_food(&self.row.view());
@@ -681,7 +680,7 @@ impl<'a> HouseholdDay<'a> {
                     self.policy.parameters.famine,
                     self.policy.vulnerability(group),
                 );
-                let draw = fine_fate(samples, index, DEATH_DRAW);
+                let draw = fine_fate(fates, index, DEATH_DRAW);
                 let cold = cold_risk(
                     cold_exposure,
                     self.policy.parameters.cold,
@@ -735,7 +734,7 @@ impl<'a> HouseholdDay<'a> {
                     && person.sex() == 0
                     && cooldown == 0
                     && cause == LIVING;
-                let birth_draw = fine_fate(samples, index, BIRTH_DRAW);
+                let birth_draw = fine_fate(fates, index, BIRTH_DRAW);
                 let fertility = select(
                     (const { config.economy == Economy::Industrial })
                         && max(exposure, cold_exposure) > 0,
@@ -744,7 +743,7 @@ impl<'a> HouseholdDay<'a> {
                 );
                 if fertile && lt(birth_draw, fertility) && self.residence.birth() == 0 {
                     self.residence
-                        .set_birth(1 + ((fate(samples, index, TWIN_DRAW) >= 0.5) as u32));
+                        .set_birth(1 + (fates.for_subject(index, TWIN_DRAW) >> 31));
                     person.set_birth_cooldown(self.policy.parameters.spacing);
                 }
             }
@@ -791,10 +790,7 @@ mod tests {
             method: peril.method,
         }
         .risk(annual, 144_000);
-        let draw = probability_draw(
-            (peril.high >> 8) as f32 / 16777216.0,
-            (peril.low >> 8) as f32 / 16777216.0,
-        );
+        let draw = probability_draw(peril.high, peril.low);
         peril.risk = risk;
         peril.draw = draw;
         peril.daily = rate(annual);

@@ -1,5 +1,5 @@
 use crate::model::prelude::*;
-use bad_econ_compute::gpu::random::mix;
+use crate::system::mix;
 
 const STRIDE: u32 = 0x9e37_79b9;
 

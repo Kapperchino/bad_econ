@@ -1,15 +1,13 @@
 use super::kernels::{OccupationalExposure, probability_draw};
-use super::{DemographyParameters, LIVING, PERSON_DRAWS, PopulationModel};
+use super::{DemographyParameters, LIVING, PopulationModel};
 use bad_econ_agents::public::earner::NO_WORKER;
 use bad_econ_core::model::prelude::*;
 use bad_econ_core::storage::layout::LOW_WORD;
 use bad_econ_core::storage::words::*;
 use bad_econ_core::table::Reading;
 use bad_econ_core::{
-    bundle,
-    lookup::{Lookup, Numbers},
-    parameters,
-    system::Clock,
+    bundle, parameters,
+    system::{Clock, Draw, Purpose},
     table,
     table::Ref,
 };
@@ -90,23 +88,17 @@ pub(super) fn member(residents: &Residents, person: u32) -> ResidentRow {
     residents.edit(Ref::<Resident>::new(person))
 }
 
-#[derive(Clone)]
-pub struct Fates;
+pub(super) struct Fates;
 
-impl Numbers for Fates {
-    type Number = f32;
+impl Purpose for Fates {
+    const NAME: &'static str = "resident life events";
 }
 
 #[calculation]
-pub(super) fn fate(samples: &Lookup<Fates>, person: u32, #[fixed] draw: usize) -> f32 {
-    samples.at(person * const { PERSON_DRAWS as u32 } + const { draw as u32 })
-}
-
-#[calculation]
-pub(super) fn fine_fate(samples: &Lookup<Fates>, person: u32, #[fixed] draw: usize) -> Ticks {
+pub(super) fn fine_fate(fates: &Draw<Fates>, person: u32, draw: u32) -> Ticks {
     probability_draw(
-        fate(samples, person, draw),
-        fate(samples, person, const { draw + 1 }),
+        fates.for_subject(person, draw),
+        fates.for_subject(person, draw + 1),
     )
 }
 

@@ -1,6 +1,6 @@
 use super::eligibility::{Marketplace, Stock, Trader, makes, opened};
 use crate::*;
-use bad_econ_core::{Device, gpu::random::mix};
+use bad_econ_core::{Device, system::mix};
 use bad_econ_core::{
     bundle,
     gift::Give,

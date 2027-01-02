@@ -8,11 +8,11 @@ use crate::{
     tables::{Band, PurseView, Trial},
 };
 use bad_econ_core::model::prelude::*;
-use bad_econ_core::{
-    gpu::random::mix,
-    storage::words::{Ticks, native, quotient, quotient_up},
-};
 use bad_econ_core::{groups::Spread, table::At};
+use bad_econ_core::{
+    storage::words::{Ticks, native, quotient, quotient_up},
+    system::mix,
+};
 use bad_econ_domain::TRIALS;
 
 #[value]

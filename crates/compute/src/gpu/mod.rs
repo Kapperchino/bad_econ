@@ -9,7 +9,6 @@ pub mod ledger;
 pub mod memory;
 pub mod packed;
 pub mod profiling;
-pub mod random;
 mod shelf;
 pub mod sightings;
 pub mod tensor;

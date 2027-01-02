@@ -3,10 +3,8 @@ use super::{
     picked,
 };
 use crate::model::prelude::*;
-use bad_econ_compute::{
-    gpu::random::mix,
-    storage::words::{divide, narrowed, native, quotient, ratio},
-};
+use crate::system::mix;
+use bad_econ_compute::storage::words::{divide, narrowed, native, quotient, ratio};
 
 const GAP_BITS: u32 = 14;
 const SLOPE_BITS: u32 = 16;

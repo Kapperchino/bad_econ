@@ -7,7 +7,7 @@ use bad_econ_agents::{
     public::earner::able_workers,
 };
 use bad_econ_core::fault;
-use bad_econ_core::gpu::random::mix;
+use bad_econ_core::system::mix;
 use bad_econ_core::{
     groups, model,
     table::{At, Unique},

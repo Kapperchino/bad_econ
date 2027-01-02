@@ -10,7 +10,7 @@ use super::{
 };
 use crate::market::eligibility::{Marketplace, Trader};
 use crate::*;
-use bad_econ_core::{Device, gpu::random::mix};
+use bad_econ_core::{Device, system::mix};
 use bad_econ_core::{
     list::{Invoices, List, Listed, Listing, Packed},
     model,

@@ -1396,7 +1396,7 @@ Both trials matched the previous release and the original Metal baseline on day 
 | Identifier | Value |
 | --- | --- |
 | Scenario | `a548bbcd17b373bd480a818d38d774c5825c95d5d83b857980764d27f25943f3` |
-| State hash version | `bad-econ/state/CubekV2/v60` |
+| Historical state hash revision | 60 |
 | Metal day 4 | `7b8238a4ec815f156a2a92a014b1f40bad00bf4f986f2b769e9907e2017f6a81` |
 | Metal day 24 | `f7d9260ea7118c373a13d3d0199747a6dce5aefc5d4909ff475c17eeea75a518` |
 | Vulkan day 24 (RTX 5090 reference run) | `c97d995fcdee6d5dbc1d838574b4824b05e0dd8fd24e8ca87bf65e913a0df6f7` |

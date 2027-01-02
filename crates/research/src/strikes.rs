@@ -4,7 +4,7 @@ use super::{
 };
 use bad_econ_core::model::prelude::*;
 use bad_econ_core::storage::{codes::Code, words::zero};
-use bad_econ_core::{lookup::Lookup, model, system::Res, table::Ref};
+use bad_econ_core::{model, system::Draw, table::Ref};
 use bad_econ_domain::research::RESEARCH_SCALE;
 use bad_econ_world::tables::Actors;
 
@@ -22,7 +22,7 @@ pub fn call_strikes(
     rules: StrikeRules,
     actors: Actors,
     hazards: Hazards,
-    samples: Res<Lookup<Walkouts>>,
+    walkouts: Draw<Walkouts>,
 ) {
     let rule = rules.at(Ref::<StrikeRule>::beside::<Strike>(row.id()));
     let positive =
@@ -31,7 +31,7 @@ pub fn call_strikes(
     let score = (positive as i32) - (negative as i32);
     let probability = sigmoid(score, &hazards);
     let participation = Code::<StrikeParticipation>::select(
-        samples.get().at(row.id().row()) < probability as f32 / PROBABILITY_SCALE as f32,
+        walkouts.unit(0) < probability as f32 / PROBABILITY_SCALE as f32,
         Code::<StrikeParticipation>::of(StrikeParticipation::Striking),
         Code::<StrikeParticipation>::of(StrikeParticipation::Working),
     );

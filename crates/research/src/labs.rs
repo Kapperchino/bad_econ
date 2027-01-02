@@ -7,9 +7,8 @@ use bad_econ_core::storage::{codes::Code, layout::LOW_WORD, words::*};
 use bad_econ_core::{
     bitwise,
     index::Partition,
-    lookup::Lookup,
     model,
-    system::Res,
+    system::Draw,
     table::{At, Reading, Ref, Unique},
 };
 use bad_econ_domain::{
@@ -209,7 +208,7 @@ pub fn attempt_discoveries(
     profiles: Profiles<Reading>,
     pursued: Partition<project_rule::lab>,
     hazards: Hazards,
-    samples: Res<Lookup<Discoveries>>,
+    discoveries: Draw<Discoveries>,
 ) {
     let lab = row.own();
     let rule = rules.at(Ref::<LabRule>::beside::<Lab>(row.id()));
@@ -237,7 +236,9 @@ pub fn attempt_discoveries(
             let minutes = times32(effort, teams);
             bad_econ_world::posting::research_time(&mut researcher.employee(), minutes);
             project.add_attempts(ticks(teams, 0));
-            if samples.get().at(held.row()) < probability as f32 / PROBABILITY_SCALE as f32 {
+            if discoveries.unit_for_subject(held.row(), 0)
+                < probability as f32 / PROBABILITY_SCALE as f32
+            {
                 outcome.set(AttemptOutcome::Discovered);
                 project.add_discoveries(ticks(1, 0));
                 known.discovered |= brief.outcomes();

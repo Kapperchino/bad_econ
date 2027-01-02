@@ -1,5 +1,6 @@
 use crate::model::prelude::*;
-use bad_econ_compute::{gpu::random::mix, storage::words::quotient};
+use crate::system::mix;
+use bad_econ_compute::storage::words::quotient;
 
 const PARTIES: u32 = 16;
 const STRIDE: u32 = 0x9e37_79b9;

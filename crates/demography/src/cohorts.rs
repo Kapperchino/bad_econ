@@ -3,11 +3,11 @@ use bad_econ_agents::households::freezing_need;
 use bad_econ_core::fault;
 use bad_econ_core::model::prelude::*;
 use bad_econ_core::table::{At, Reading, Ref};
+use bad_econ_core::{groups::binomial, proven, system::Draw};
 use bad_econ_core::{
-    gpu::random::mix,
     storage::{codes::code_word, layout::LOW_WORD, words::*},
+    system::mix,
 };
-use bad_econ_core::{groups::binomial, lookup::Lookup, proven, system::Draw};
 use bad_econ_domain::{
     Economy, HousingState,
     demography::{ADOLESCENCE_DAYS, DAYS_PER_YEAR, PROBABILITY_SCALE, WORKFORCE_DITHER},
@@ -279,22 +279,16 @@ pub(super) fn advance(
     life: &Draw<Life>,
     wallets: &Wallets,
     policy: &PolicyTables,
-    samples: &Lookup<Fates>,
 ) {
     let row = household.id().row();
     let living = household.living_members.extract(LOW_WORD);
     if living > 0 {
         let fortune = wallets.look(&household.view());
-        let seed = match &fortune.spread {
-            None => (samples.at(row) * DRAW_SCALE) as u32,
-            Some(_) => {
-                let identity = profiles.at(Ref::beside(household.id())).identity();
-                life.for_subject(
-                    identity.extract(LOW_WORD) ^ mix(config.checkout_seed),
-                    identity.extract(bad_econ_core::storage::layout::HIGH_WORD),
-                )
-            }
-        };
+        let identity = profiles.at(Ref::beside(household.id())).identity();
+        let seed = life.for_subject(
+            identity.extract(LOW_WORD) ^ mix(config.checkout_seed),
+            identity.extract(bad_econ_core::storage::layout::HIGH_WORD),
+        );
         let food = household.nutrition_need.extract(LOW_WORD);
         let eaten = consumed_food(&household.view());
         let heat = freezing_need(config, living);

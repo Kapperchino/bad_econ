@@ -7,13 +7,13 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::io::{self, BufWriter, Write};
 
-const CHECKPOINT_VERSION: u32 = 66;
+const CHECKPOINT_VERSION: u32 = 67;
 
 const _: () = {
     use super::{BASE_FIELDS, Field, Good};
 
     assert!(
-        CHECKPOINT_VERSION == 66,
+        CHECKPOINT_VERSION == 67,
         "review the checkpoint layout for the new version"
     );
     assert!(Good::COUNT == 23);

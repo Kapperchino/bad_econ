@@ -20,6 +20,14 @@ fn checkpoint_rejects_tampering_and_keeps_last_audited_boundary() -> Result<()> 
     assert!(simulation.advance().is_err());
     simulation.phase(Phase::Observation, Trace::Discard)?;
     assert_eq!(simulation.checkpoint()?, checkpoint);
+    let mut previous = serde_json::to_value(&checkpoint)?;
+    previous["version"] = serde_json::json!(66);
+    let error = serde_json::from_value::<Checkpoint>(previous).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("unsupported checkpoint format 66")
+    );
     let mut json = serde_json::to_value(&checkpoint)?;
     json["state"]["values"][0] = serde_json::json!(0);
     assert!(

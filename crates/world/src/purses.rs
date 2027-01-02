@@ -34,12 +34,12 @@ use bad_econ_core::{
     world::{Plot, Store, TableShape, Version, World as CoreWorld},
 };
 use bad_econ_core::{
-    gpu::random::mix,
     storage::{
         codes::Code,
         layout::LOW_WORD,
         words::{Ticks, minimum, narrowed, native, positive, quotient, quotient_up, zero},
     },
+    system::mix,
 };
 use bad_econ_domain::{
     BAND_WORDS, CASH_WORDS, HOUSEHOLD_BANDS, PURSE_WORDS, Scenario, State, TRIAL_WORDS, TRIALS,

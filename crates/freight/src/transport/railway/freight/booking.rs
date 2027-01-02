@@ -6,7 +6,7 @@ use super::{
 };
 use crate::transport::Consignment;
 use bad_econ_core::fault;
-use bad_econ_core::gpu::random::mix;
+use bad_econ_core::system::mix;
 use bad_econ_core::{
     gift::Give,
     list::{List, Listed},

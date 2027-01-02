@@ -47,7 +47,7 @@
   "coupled_values": {
     "Available": {
       "iterations": 256,
-      "profile": "CubekF32V2",
+      "profile": "AnalyticsF32V3",
       "values": [
         {
           "high": 7999998,
@@ -68,7 +68,7 @@
   "goods_values": {
     "Available": {
       "iterations": 256,
-      "profile": "CubekF32V2",
+      "profile": "AnalyticsF32V3",
       "values": [
         {
           "high": 2000000,
@@ -85,7 +85,7 @@
   "gross_requirements": {
     "Available": {
       "iterations": 256,
-      "profile": "CubekF32V2",
+      "profile": "AnalyticsF32V3",
       "values": [
         {
           "high": 7000000,
@@ -131,7 +131,7 @@
       }
     ]
   },
-  "profile": "CubekF32V2",
+  "profile": "AnalyticsF32V3",
   "research_values": {
     "Available": [
       {

@@ -47,7 +47,7 @@ use reporting::{
 use runtime::day::{self, DaySchedule, DayTurn};
 use runtime::lifecycle::{self, PhaseChecks};
 pub use runtime::memory::{MemoryEstimate, affordable_groups};
-use runtime::memory::{STATE_COPIES, TICK_BYTES};
+use runtime::memory::{PERSON_BYTES, STATE_COPIES, TICK_BYTES};
 
 pub struct Simulation {
     audit: Audit,
@@ -152,7 +152,7 @@ impl Simulation {
             initial.values.bytes() as u64
                 + ledger_ticks(&scenario, initial.actors.len()) as u64
                     * (STATE_COPIES * TICK_BYTES)
-                + initial.people.len() as u64 * 144
+                + initial.people.len() as u64 * PERSON_BYTES
                 + initial.actors.len() as u64 * 160,
         );
         device.memory_budget.admit_estimate("scenario", required)?;

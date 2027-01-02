@@ -1,4 +1,4 @@
-use bad_econ_core::gpu::random::mix;
+use bad_econ_core::system::mix;
 use bad_econ_core::{groups, parameters};
 use bad_econ_domain::{Statute, labor::LaborRelations, legislation::SETTING_SCALE};
 use bad_econ_world::*;

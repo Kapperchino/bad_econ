@@ -21,4 +21,4 @@ pub use request::{
 pub use solver::DeviceSolution;
 pub use valuation::{CapabilityDependencies, CapabilityInputs, ValuationRecord, ValuationRequest};
 
-pub const ANALYTICAL_PROFILE: &str = "CubekF32V2";
+pub const ANALYTICAL_PROFILE: &str = "AnalyticsF32V3";

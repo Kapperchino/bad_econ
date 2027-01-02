@@ -22,8 +22,8 @@ const WORD_BYTES: u64 = 4;
 const ACTOR_TABLE_BYTES: u64 = 128;
 const ACTOR_SCRATCH_BYTES: u64 = 80;
 const ACTOR_BLOCK: u64 = 128;
-const COHORT_BYTES: u64 = 16 * 8 + 4;
-const PERSON_BYTES: u64 = 164;
+const COHORT_BYTES: u64 = 16 * TICK_BYTES;
+pub(crate) const PERSON_BYTES: u64 = 144;
 const CONTROL_BYTES: u64 = 12;
 const RUNTIME_RESERVE_BYTES: u64 = 128 * 1024 * 1024;
 

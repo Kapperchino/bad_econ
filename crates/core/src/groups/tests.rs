@@ -1,5 +1,6 @@
 use super::*;
 use crate::model::prelude::*;
+use crate::system::mix;
 use crate::{
     bundle,
     index::Partition,
@@ -15,7 +16,6 @@ use crate::{
 use anyhow::{Context, Result};
 use bad_econ_compute::{
     Device,
-    gpu::random::mix,
     storage::{
         codes::Code,
         words::{Ticks, equal, narrowed, native, plus, quotient, zero},

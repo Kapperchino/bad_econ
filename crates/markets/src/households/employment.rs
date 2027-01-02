@@ -4,8 +4,8 @@ use crate::{
     *,
 };
 use bad_econ_core::fault;
-use bad_econ_core::gpu::random::mix;
 use bad_econ_core::groups::picked;
+use bad_econ_core::system::mix;
 use bad_econ_core::{
     proof::advance,
     table::{At, Reading, Ref},

@@ -10,12 +10,12 @@ use crate::{
 };
 use bad_econ_core::model::prelude::*;
 use bad_econ_core::{
-    gpu::random::mix,
-    storage::words::{native, quotient, quotient_up},
-};
-use bad_econ_core::{
     groups::Layer,
     table::{At, Reading},
+};
+use bad_econ_core::{
+    storage::words::{native, quotient, quotient_up},
+    system::mix,
 };
 use bad_econ_domain::Good;
 

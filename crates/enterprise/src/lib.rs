@@ -47,10 +47,10 @@ pub use transitions::{transitions, transitions_in_rows};
 use vacancies::Ventures;
 
 use bad_econ_agents::{households::moving_fare, property};
-use bad_econ_core::gpu::random::mix;
 use bad_econ_core::model::prelude::*;
 use bad_econ_core::storage::words::*;
 use bad_econ_core::storage::{codes::code_word, layout::LOW_WORD};
+use bad_econ_core::system::mix;
 use bad_econ_domain::{
     ActorKind, Good, GroupTarget,
     enterprise::{EnterpriseState, EntrepreneurialInterest, EstateStatus},

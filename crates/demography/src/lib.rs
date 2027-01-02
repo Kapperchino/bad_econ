@@ -31,7 +31,6 @@ use systems::*;
 use tables::*;
 
 const LIVING: u32 = 0;
-const PERSON_DRAWS: usize = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RegisteredPerson {
@@ -260,13 +259,6 @@ impl PopulationModel {
         match config.people {
             Some(_) => Self::Cohorts,
             None => Self::Individuals,
-        }
-    }
-
-    fn mortality_draws(self, people: usize, households: usize) -> [usize; 2] {
-        match self {
-            Self::Individuals => [people, PERSON_DRAWS],
-            Self::Cohorts => [households, 1],
         }
     }
 }

@@ -23,7 +23,6 @@ pollster.workspace = true
 serde.workspace = true
 wgpu = { version = "=30.0.1", features = ["naga-ir", "vulkan-portability"] }
 naga = { workspace = true, features = ["wgsl-in"] }
-rand = "=0.10.3"
 sha2.workspace = true
 sysinfo.workspace = true
 

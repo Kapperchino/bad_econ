@@ -1,9 +1,9 @@
 use bad_econ_core::model::prelude::*;
 use bad_econ_core::storage::codes::Code;
 use bad_econ_core::{
-    Ticks,
-    lookup::Numbers,
-    parameters, table,
+    Ticks, parameters,
+    system::Purpose,
+    table,
     table::{Ref, Unique},
 };
 use bad_econ_domain::{
@@ -164,16 +164,14 @@ pub struct Hazard {
     chance: u32,
 }
 
-#[derive(Clone)]
 pub struct Discoveries;
 
-#[derive(Clone)]
-pub struct Walkouts;
-
-impl Numbers for Discoveries {
-    type Number = f32;
+impl Purpose for Discoveries {
+    const NAME: &'static str = "project discoveries";
 }
 
-impl Numbers for Walkouts {
-    type Number = f32;
+pub struct Walkouts;
+
+impl Purpose for Walkouts {
+    const NAME: &'static str = "strike participation";
 }

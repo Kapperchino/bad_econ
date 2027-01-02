@@ -2,14 +2,14 @@ use super::{Fortune, HOUSEHOLD_CASH, Wallets, cohorts};
 use crate::tables::{Band, PurseView};
 use bad_econ_core::fault;
 use bad_econ_core::model::prelude::*;
+use bad_econ_core::{groups::Spread, table::At};
 use bad_econ_core::{
-    gpu::random::mix,
     storage::{
         layout::LOW_WORD,
         words::{Ticks, narrowed, native, plus, positive, quotient_up, times, zero},
     },
+    system::mix,
 };
-use bad_econ_core::{groups::Spread, table::At};
 
 #[value]
 pub struct Relief {

@@ -844,7 +844,7 @@ target/quick/examples/crew_storage --people 1000000000 --groups 1050000 --days 1
 
 ### Live GPU employment storage
 
-Each crew row has four inline slots. The GPU allocates a block of 20 more slots for a row when any of those slots is used. This applies to the eight saved employment fields and to daily hiring and pay fields. A pool that runs out of space grows before the GPU replays the day from the audited state. The limit of 24 distinct contracts per row is independent of the number of people those contracts cover. Checkpoint format 66 still serializes all 24 slots. Loading a checkpoint with overflow records temporarily builds a full logical table.
+Each crew row has four inline slots. The GPU allocates a block of 20 more slots for a row when any of those slots is used. This applies to the eight saved employment fields and to daily hiring and pay fields. A pool that runs out of space grows before the GPU replays the day from the audited state. The limit of 24 distinct contracts per row is independent of the number of people those contracts cover. Checkpoints serialize all 24 slots. Loading a checkpoint with overflow records temporarily builds a full logical table.
 
 The following ten-day Metal runs at `ed922874` use seed 42, 100,000 household rows and the example’s default firm and order targets. Both storage columns include employment, other links and daily scratch space for a single live table. The live size also includes the sparse index and allocated overflow capacity. The dense size uses the same row allocation with all 24 slots for every row. Neither figure includes a copy of the audited state, checkpoint download buffers or the rest of the simulation.
 
@@ -862,7 +862,7 @@ target/quick/examples/crew_storage --people 1000000000 --groups 100000 --days 10
 
 ### Live GPU household storage
 
-The GPU keeps four slots in every household row, including the slot for people with no savings. A row that needs another slot draws a block of four from the same kind of pool used for employment records. A single block holds the extra savings bands together with their inventories, income, employment, arrears, meals and hardship histories. The pool reserves up to 25% spare capacity, capped by the available rows before alignment. Checkpoint format 66 still stores all eight slots. Restoring a checkpoint temporarily builds the full table.
+The GPU keeps four slots in every household row, including the slot for people with no savings. A row that needs another slot draws a block of four from the same kind of pool used for employment records. A single block holds the extra savings bands together with their inventories, income, employment, arrears, meals and hardship histories. The pool reserves up to 25% spare capacity, capped by the available rows before alignment. Checkpoints store all eight slots. Restoring a checkpoint temporarily builds the full table.
 
 The ten-day runs below use seed 42 and the storage example’s default firm and order targets. Each size covers one live table. It excludes the audited copy and temporary buffers. The first dense column isolates the cost of keeping eight slots per household. The second also includes the trailing firms that the previous layout allocated. The reduction uses the second column.
 
@@ -1112,7 +1112,7 @@ The measured scenarios exercise baseline growth and a shortage caused by removin
 
 ## What a household row preserves
 
-The GPU stores up to eight weighted cohorts per household row. The first contains people with no savings. Every cohort records cash, workers, expected income, bread, coal, wood, meals served, heat received, rent arrears and hunger and cold histories together. Checkpoint format 66 uses 221 32-bit words per grouped household for this table. Format 65 lacks the fuel and heat columns and cannot be loaded. Extra cohorts are combined by the smallest weighted squared difference between neighboring cohorts in savings order. The distance uses log per-person amounts together with employed, hungry and cold shares. Cash and quantities settle as integers.
+The GPU stores up to eight weighted cohorts per household row. The first contains people with no savings. Every cohort records cash, workers, expected income, bread, coal, wood, meals served, heat received, rent arrears and hunger and cold histories together. Checkpoint format 67 keeps the 221 words per grouped household introduced in format 66. The [new random sequences](../README.md) require a fresh checkpoint. Extra cohorts are combined by the smallest weighted squared difference between neighboring cohorts in savings order. The distance uses log per-person amounts together with employed, hungry and cold shares. Cash and quantities settle as integers.
 
 Crews pay workers in the corresponding cohorts. Food planning apportions the opening income forecast according to the earnings of each cohort. When there is no earnings history, the weights are the number of people. Each additional loaf has a savings threshold after allowing for wages. A household needs both a food reserve and spare cash to budget for nonessential purchases.
 

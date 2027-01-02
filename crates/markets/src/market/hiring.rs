@@ -5,7 +5,7 @@ use crate::{
     *,
 };
 use anyhow::Result;
-use bad_econ_core::gpu::random::mix;
+use bad_econ_core::system::mix;
 use bad_econ_core::{
     groups::GroupMembers,
     list::{List, Listed, Listing},

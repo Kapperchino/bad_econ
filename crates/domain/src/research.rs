@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const RESEARCH_SCALE: u32 = 1000;
 pub const HAZARD_LIMIT: u32 = 16 * RESEARCH_SCALE;
-pub const RESEARCH_PROFILE: &str = "ResearchCubekV4";
+pub const RESEARCH_PROFILE: &str = "ResearchV5";
 
 pub use super::finance::Consent;
 

@@ -16,6 +16,13 @@ pub fn name_seed(name: &str) -> u32 {
     })
 }
 
+#[device_fn]
+pub fn mix(mut value: u32) -> u32 {
+    value = (value ^ (value >> 16)) * 0x85ebca6bu32;
+    value = (value ^ (value >> 13)) * 0xc2b2ae35u32;
+    value ^ (value >> 16)
+}
+
 #[derive(KernelType, Clone, Copy)]
 #[expand(derive(Clone, Copy))]
 struct Mixed {
@@ -97,7 +104,11 @@ impl<P: Purpose> Draw<P> {
     }
 
     pub fn unit(&self, index: u32) -> f32 {
-        f32::cast_from(self.word(index) >> comptime!(u32::BITS - UNIT_BITS))
+        self.unit_for_subject(self.subject, index)
+    }
+
+    pub fn unit_for_subject(&self, subject: u32, index: u32) -> f32 {
+        f32::cast_from(self.for_subject(subject, index) >> comptime!(u32::BITS - UNIT_BITS))
             * comptime!(1.0 / (1u32 << UNIT_BITS) as f32)
     }
 
@@ -129,5 +140,79 @@ impl<P: Purpose> SystemParam for Draw<P> {
             unit.place().item,
             name_seed(name),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Draw, Purpose};
+    use crate::{
+        model::prelude::*,
+        system, table,
+        testing::device,
+        world::{TableStore, World},
+    };
+    use anyhow::Result;
+
+    struct Lottery;
+
+    impl Purpose for Lottery {
+        const NAME: &'static str = "lottery";
+    }
+
+    #[table]
+    pub struct Ticket {
+        word: u32,
+        unit: f32,
+        other: f32,
+        next: f32,
+    }
+
+    #[system(over = Ticket)]
+    fn choose(mut ticket: TicketRow, draw: Draw<Lottery>) {
+        let other = ticket.id().row() ^ 1;
+        ticket.set_word(draw.word(0));
+        ticket.set_unit(draw.unit(0));
+        ticket.set_other(draw.unit_for_subject(other, 0));
+        ticket.set_next(draw.unit_for_subject(other, 1));
+    }
+
+    fn draws(width: u32, seed: u64, day: u32) -> Result<Vec<u32>> {
+        let device = device(width)?;
+        let count = 1026;
+        let mut world = World::holding(&device, [TableStore::cleared::<Ticket>(&device, count)]);
+        world.moment.seed = seed;
+        world.moment.day = day;
+        world.play().run(choose);
+        let tickets = world.read::<Ticket>()?;
+        for row in 0..count {
+            let unit = tickets.unit(row);
+            assert!((0.0..1.0).contains(&unit));
+            assert_eq!(unit, (tickets.word(row) >> 8) as f32 / 16_777_216.0);
+            assert_eq!(tickets.other(row), tickets.unit(row ^ 1));
+        }
+        assert!((0..count).any(|row| tickets.next(row) != tickets.other(row)));
+        Ok((0..count).map(|row| tickets.word(row)).collect())
+    }
+
+    #[test]
+    fn subject_draws_replay_across_workgroups_and_concurrent_launches_on_gpu() -> Result<()> {
+        let expected = draws(64, 42, 9)?;
+        assert_eq!(expected, draws(128, 42, 9)?);
+        assert_ne!(expected, draws(64, 42, 10)?);
+        assert_ne!(expected, draws(64, 43, 9)?);
+        assert_ne!(expected, draws(64, 42 + (1 << 32), 9)?);
+        std::thread::scope(|scope| -> Result<()> {
+            let workers = (0..4)
+                .map(|seed| scope.spawn(move || draws(64, seed, 9)))
+                .collect::<Vec<_>>();
+            for (seed, worker) in workers.into_iter().enumerate() {
+                assert_eq!(
+                    worker.join().expect("draw worker")?,
+                    draws(128, seed as u64, 9)?
+                );
+            }
+            Ok(())
+        })
     }
 }

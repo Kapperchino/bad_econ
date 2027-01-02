@@ -5,10 +5,6 @@ use crate::market::{
 };
 use crate::*;
 use bad_econ_core::{
-    gpu::random::mix,
-    storage::codes::{Code, code_word},
-};
-use bad_econ_core::{
     groups::binomial,
     list::{List, Listed, Listing, Packed},
     model, record,
@@ -16,6 +12,10 @@ use bad_econ_core::{
     table,
     table::{At, Reading, Ref},
     tally::{Post, Sums, Tally},
+};
+use bad_econ_core::{
+    storage::codes::{Code, code_word},
+    system::mix,
 };
 use bad_econ_domain::{Economy, MOVING_FARE, Parting, codes::word_codes, enterprise::FoodAccess};
 use bad_econ_world::{

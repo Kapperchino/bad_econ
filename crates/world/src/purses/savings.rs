@@ -5,12 +5,12 @@ use super::{
 use crate::tables::{Band, PurseRow, PurseView, purse};
 use bad_econ_core::model::prelude::*;
 use bad_econ_core::{
-    gpu::random::mix,
-    storage::words::{Ticks, native, quotient_up},
-};
-use bad_econ_core::{
     groups::{Layer, Parted, Spread},
     table::{At, Reads},
+};
+use bad_econ_core::{
+    storage::words::{Ticks, native, quotient_up},
+    system::mix,
 };
 use bad_econ_domain::HOUSEHOLD_BANDS;
 

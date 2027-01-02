@@ -1,5 +1,6 @@
 use super::{Attribute, Tie};
 use crate::model::prelude::*;
+use crate::system::mix;
 use crate::{
     list::{List, Listed, Listing, Packed},
     model,
@@ -13,7 +14,7 @@ use crate::{
     table::TableName,
     tally::{Post, Tally},
 };
-use bad_econ_compute::{gpu::random::mix, parallel::group::key_bits, storage::codes::Code};
+use bad_econ_compute::{parallel::group::key_bits, storage::codes::Code};
 use bad_econ_words::codes::word_codes;
 use std::marker::PhantomData;
 

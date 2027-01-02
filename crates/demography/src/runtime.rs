@@ -3,7 +3,6 @@ use super::*;
 use bad_econ_core::Buffer;
 use bad_econ_core::{gpu::tensor::same_buffer, storage::layout::decode};
 use bad_econ_core::{
-    lookup::{Lookup, LookupLaunch},
     schedule::Schedule,
     table::TableName,
     world::{Version, World as CoreWorld},
@@ -24,7 +23,6 @@ pub struct DemographyRuntime {
     pub model: PopulationModel,
     pub(super) members: Arc<Vec<u32>>,
     pub(super) initial_population: u64,
-    pub(super) seed: u64,
 }
 
 #[derive(Clone)]
@@ -78,7 +76,6 @@ impl DemographyRuntime {
                 model: PopulationModel::of(scenario.config()),
                 members: Arc::new(members),
                 initial_population: state.initial_population,
-                seed: scenario.config().seed,
             },
         })
     }
@@ -95,27 +92,11 @@ impl DemographyRuntime {
         self.policy.parameters.enacting(legislation)
     }
 
-    fn mortality(&self, world: &World) -> Result<LookupLaunch<Fates>> {
-        let samples = bad_econ_core::gpu::random::samples(
-            &world.device,
-            self.seed,
-            u64::from(world.moment.day),
-            bad_econ_core::gpu::random::Stream::Demography,
-            self.model
-                .mortality_draws(world.rows::<Resident>(), self.members.len()),
-        )?;
-        Ok(Lookup::over(&samples))
-    }
-
     pub fn schedule<C: Hosts<Self>>(schedule: &mut Schedule<C>, scenario: &Scenario) {
         schedule
             .tune(|context: &mut C| {
                 let turn = context.turn();
                 Ok(turn.runtime.parameters(&turn.world.config().legislation))
-            })
-            .resource::<Lookup<Fates>>(|context: &mut C| {
-                let turn = context.turn();
-                turn.runtime.mortality(turn.world)
             })
             .stage("observe_households", observe_households)
             .within(Phase::Observation, Slot::Prepare)
@@ -203,7 +184,7 @@ impl Populace {
     }
 
     fn admit(&self, device: &Device, people: usize, households: usize) -> Result<()> {
-        let words = people * (2 * self.residents.layout.row_words() + PERSON_DRAWS)
+        let words = people * 2 * self.residents.layout.row_words()
             + households * self.residences.layout.row_words();
         device.admit(
             "person registry capacity exhausted",

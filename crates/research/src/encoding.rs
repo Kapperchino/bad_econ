@@ -34,7 +34,6 @@ pub(super) struct EncodedResearch {
     pub definitions: Definitions,
     pub tables: ResearchTables,
     pub state: Vec<u32>,
-    pub draws: usize,
     pub configuration_hash: String,
 }
 
@@ -119,7 +118,9 @@ fn configuration_hash(
     state: &[u32],
 ) -> Result<String> {
     let mut hash = Sha256::new();
-    hash.update(b"bad-econ/research-configuration/ResearchCubekV4\0");
+    hash.update(b"bad-econ/research-configuration/");
+    hash.update(RESEARCH_PROFILE.as_bytes());
+    hash.update([0]);
     hash.update(serde_json::to_vec(config)?);
     configuration
         .iter()
@@ -212,15 +213,6 @@ impl EncodedResearch {
         };
         configuration[..Header::WORDS].copy_from_slice(bytemuck::cast_slice(&[header]));
         state.resize(state.len().max(1), 0);
-        let draws = [
-            labs.labs.len(),
-            labs.projects.len(),
-            machines.len(),
-            stocks.len(),
-            strikes.len(),
-        ]
-        .into_iter()
-        .fold(1, usize::max);
         Ok(Self {
             configuration_hash: configuration_hash(&config, &configuration, &state)?,
             tables: header.tables,
@@ -233,7 +225,6 @@ impl EncodedResearch {
                 strikes,
             },
             state,
-            draws,
         })
     }
 }

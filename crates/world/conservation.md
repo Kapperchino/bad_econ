@@ -538,7 +538,7 @@ fn relabel(unrelated: impl System) {
 
 ## Static data
 
-The build checks the material slots, output and retained value of built-in building recipes. It also pins the actor field count, inventory offsets and serialized record widths for checkpoint version 66. Restoring an external checkpoint still checks its version, lengths, profile and checksum.
+The build checks the material slots, output and retained value of built-in building recipes. It also pins the actor field count, inventory offsets and serialized record widths for checkpoint version 67. Restoring an external checkpoint still checks its version, lengths, profile and checksum.
 
 ## Arithmetic, production and time
 

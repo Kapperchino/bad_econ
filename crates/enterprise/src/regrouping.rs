@@ -1,13 +1,13 @@
 use crate::habits::{Living, Purchases, Work, loss, union_loss};
 use bad_econ_agents::households::{WorkerDay, daily_capacity};
 use bad_econ_core::fault;
-use bad_econ_core::gpu::random::mix;
 use bad_econ_core::model::prelude::*;
 use bad_econ_core::storage::{
     codes::{Code, code_word},
     layout::{HIGH_WORD, LOW_WORD},
     words::*,
 };
+use bad_econ_core::system::mix;
 use bad_econ_core::{
     balanced, bundle,
     groups::{Grouping, Regrouping, Role, Room},

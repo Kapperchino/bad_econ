@@ -10,5 +10,5 @@ pub use bad_econ_compute::system::{
     touch_write,
 };
 pub use clock::{Clock, ClockInput, ClockInputLaunch, Moment};
-pub use draw::{Draw, Purpose, name_seed};
+pub use draw::{Draw, Purpose, mix, name_seed};
 pub use instance::SystemInstance;

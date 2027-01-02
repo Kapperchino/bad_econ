@@ -9,13 +9,8 @@ mod tables;
 
 use anyhow::{Context, Result, anyhow};
 use audit::*;
-use bad_econ_core::Buffer;
 use bad_econ_core::{
-    Device,
-    gpu::random::{self, Stream},
-};
-use bad_econ_core::{
-    lookup::Lookup,
+    Buffer, Device,
     schedule::Schedule,
     table::{ColumnMarker, Extents, Storage, Table, TableName},
     world::{Store, TableShape, TableStore, Version, World as CoreWorld},
@@ -38,9 +33,7 @@ const STATE: &str = "research";
 #[derive(Clone)]
 pub struct ResearchRuntime {
     mills: MillModel,
-    seed: u64,
     layout: ResearchTables,
-    draws: usize,
     configuration_hash: String,
     capacity_limits: Arc<[CapacityLimit]>,
 }
@@ -230,9 +223,7 @@ impl Laboratories {
             rules: definitions(device, &encoded.definitions),
             runtime: ResearchRuntime {
                 mills: scenario.config().mill_model(),
-                seed: scenario.config().seed,
                 layout: encoded.tables,
-                draws: encoded.draws,
                 configuration_hash: encoded.configuration_hash,
                 capacity_limits,
             },
@@ -268,10 +259,6 @@ impl ResearchRuntime {
         (observe(&stage)? == snapshot.summary)
             .then_some(())
             .context("research checkpoint summary mismatch")
-    }
-
-    fn samples(&self, device: &Device, day: u32, stream: Stream) -> Result<Buffer> {
-        random::samples(device, self.seed, u64::from(day), stream, [self.draws])
     }
 
     pub fn with_actors(&self, actors: &ActorRows) -> Result<Self> {
@@ -312,12 +299,6 @@ impl ResearchRuntime {
                 Ok(WorkdayRule {
                     limit: context.economy().config().legislation.workday(),
                 })
-            })
-            .resource::<Lookup<Walkouts>>(|context: &mut C| {
-                drawn(context, Stream::Strikes).map(|samples| Lookup::over(&samples))
-            })
-            .resource::<Lookup<Discoveries>>(|context: &mut C| {
-                drawn(context, Stream::Research).map(|samples| Lookup::over(&samples))
             })
             .stage("apply_methods", apply_methods)
             .within(Phase::Opening, Slot::Close)
@@ -396,12 +377,6 @@ fn running<C: Hosts<Option<ResearchRuntime>>>(context: &mut C) -> Result<&mut Re
         .runtime
         .as_mut()
         .context("the scenario runs no research")
-}
-
-fn drawn<C: Hosts<Option<ResearchRuntime>>>(context: &mut C, stream: Stream) -> Result<Buffer> {
-    let device = context.economy().device.clone();
-    let day = context.economy().moment.day;
-    running(context)?.samples(&device, day, stream)
 }
 
 #[cfg(test)]

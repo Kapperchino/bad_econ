@@ -4,7 +4,10 @@ use super::{
     transitions::commit_registry,
 };
 use crate::reporting::observation::{DayAudit, observe_with_control};
-use crate::{Simulation, runtime::day::admit_memory};
+use crate::{
+    Simulation,
+    runtime::{day::admit_memory, memory::PERSON_BYTES},
+};
 use anyhow::{Context, Result};
 use bad_econ_core::gpu::ledger::Scope;
 use bad_econ_core::{stream::StreamStore, world::TableStore};
@@ -18,7 +21,6 @@ use bad_econ_world::world::World;
 use std::{cell::Cell, sync::Arc};
 
 const REBUILD_VALUE_BYTES: u64 = 24;
-const REBUILD_PERSON_BYTES: u64 = 144;
 
 pub(super) fn ring_validation<'a>(
     entries: Option<&'a TableStore>,
@@ -176,7 +178,7 @@ fn rebuild_enterprises(simulation: &mut Simulation, records: &[PendingRecord]) -
     let estimated = (state.actors.len() + request_count(records)) as u64
         * simulation.world.scenario.fields() as u64
         * REBUILD_VALUE_BYTES
-        + (state.people.len() + newborn_count(records)) as u64 * REBUILD_PERSON_BYTES;
+        + (state.people.len() + newborn_count(records)) as u64 * PERSON_BYTES;
     simulation
         .world
         .device

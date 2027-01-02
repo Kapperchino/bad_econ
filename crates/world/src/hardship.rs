@@ -251,7 +251,7 @@ mod tests {
                 rise: 1_000u32,
                 relief: 1_000u32,
             };
-            ordeal = ordeal.endured(&strain, famine.living, bad_econ_core::gpu::random::mix(day));
+            ordeal = ordeal.endured(&strain, famine.living, bad_econ_core::system::mix(day));
         }
         famine.people = ordeal.people;
         famine.severity = ordeal.severity();

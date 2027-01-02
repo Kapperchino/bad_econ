@@ -2,11 +2,11 @@ use super::ladder::{supply, want};
 use super::square::{Plot, SquareBuffers};
 use super::terms::{Fare, PriceOrder, Sharing, Trade, Welcome, gap, trade};
 use crate::model::prelude::*;
+use crate::system::mix;
 use crate::{Ticks, stream::FieldSpan, system};
 use bad_econ_compute::GpuBuffer;
 use bad_econ_compute::{
     Device,
-    gpu::random::mix,
     parallel::{
         Reduction, ScanMode,
         crew::{Chunk, DIGIT_BITS, RowPass, RowSorter, Tally, hand_over},

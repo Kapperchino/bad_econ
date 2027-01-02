@@ -11,7 +11,7 @@ use super::{
 use crate::market::eligibility::{Marketplace, Trader};
 use crate::{configuration::Configuration, *};
 use anyhow::Result;
-use bad_econ_core::gpu::random::mix;
+use bad_econ_core::system::mix;
 use bad_econ_core::table::Reading;
 use bad_econ_core::{
     list::{List, Listed, Listing},

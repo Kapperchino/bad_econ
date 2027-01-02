@@ -4,9 +4,8 @@ use bad_econ_core::model::prelude::*;
 use bad_econ_core::storage::{layout::LOW_WORD, words::*};
 use bad_econ_core::{
     list::{List, Listed, Listing},
-    lookup::Lookup,
     model, record,
-    system::{Draw, Purpose, Res},
+    system::{Draw, Purpose},
     table::{Reading, Ref},
     tally::{Fill, Sheet},
 };
@@ -36,9 +35,9 @@ pub(super) fn age_residents(
     row: &Actor,
     homes: Homes,
     profiles: Profiles<Reading>,
-    samples: Res<Lookup<Fates>>,
+    fates: Draw<Fates>,
 ) {
-    HouseholdDay::new(&homes, row).age_people(&profiles, samples.get());
+    HouseholdDay::new(&homes, row).age_people(&profiles, &fates);
 }
 
 pub(super) struct Life;
@@ -56,17 +55,9 @@ pub(super) fn age_cohorts(
     actors: Actors,
     wallets: Wallets,
     policy: PolicyTables,
-    samples: Res<Lookup<Fates>>,
 ) {
     cohorts::advance(
-        &config,
-        &profiles,
-        &actors,
-        &mut row,
-        &life,
-        &wallets,
-        &policy,
-        samples.get(),
+        &config, &profiles, &actors, &mut row, &life, &wallets, &policy,
     );
 }
 

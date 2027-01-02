@@ -15,7 +15,7 @@ use anyhow::Result;
 use bad_econ_core::Buffer;
 use bad_econ_core::fault;
 use bad_econ_core::table::Reading;
-use bad_econ_core::{Device, gpu::random::mix};
+use bad_econ_core::{Device, system::mix};
 use bad_econ_core::{
     bundle,
     groups::Groups,

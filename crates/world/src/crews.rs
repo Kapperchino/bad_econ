@@ -13,12 +13,12 @@ use bad_econ_core::{
     world::{TableStore, Version, World as CoreWorld},
 };
 use bad_econ_core::{
-    gpu::random::mix,
     storage::{
         codes::Code,
         layout::LOW_WORD,
         words::{narrowed, native, quotient, ticks},
     },
+    system::mix,
 };
 use bad_econ_domain::{
     CREW_DUTIES, CREW_SEATS, CREW_WORDS, Field, HOME_SEATS, HOME_WORDS, MILL_SEATS, SEAT_WORDS,
